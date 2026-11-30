@@ -2,7 +2,6 @@
 name: intent
 description: "Writes, aligns, audits, checks and verifies intent trees (.tree): what a product, a contract or a function should do, at any zoom, for humans to confirm and agents to prove."
 argument-hint: "[map | write | align | audit | check | verify [static] | tests] [area, path or feature]"
-disable-model-invocation: true
 metadata:
   short-description: "Intent trees humans align on and agents check"
 ---

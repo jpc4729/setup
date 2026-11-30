@@ -2,7 +2,6 @@
 name: skills-claude
 description: "Writes, reviews or fixes a skill to Claude Code standards."
 argument-hint: "[new <idea> | review <path> | fix <path>]"
-disable-model-invocation: true
 metadata:
   short-description: "Write or review a skill, Claude Code style"
 ---

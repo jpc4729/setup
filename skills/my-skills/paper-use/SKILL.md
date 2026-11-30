@@ -2,7 +2,6 @@
 name: paper-use
 description: "Structures, builds, mirrors and audits Paper design files: pages with owners, tokens, prototypes on top of shipped code, and the designer loops."
 argument-hint: "[request, page or flow]"
-disable-model-invocation: true
 metadata:
   short-description: "Structure, mirror and audit Paper files"
 ---

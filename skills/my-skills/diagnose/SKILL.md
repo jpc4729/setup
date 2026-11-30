@@ -2,7 +2,6 @@
 name: diagnose
 description: "Finds a bug's cause from a command that shows the failure, then fixes it there."
 argument-hint: "[symptom, failing command or issue]"
-disable-model-invocation: true
 metadata:
   short-description: "Bug cause from a failing command"
 ---

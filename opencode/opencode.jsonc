@@ -75,16 +75,12 @@
       "*": "ask"
     },
     // The model can't load these skills, and `/name` still runs them. The
-    // first six are the `user-invocable-only` entries of Claude's
+    // first two are the `user-invocable-only` entries of Claude's
     // skillOverrides; `thermo-nuclear-code-quality-review` is its `off`
     // entry, which opencode can't hide from `/`.
     "skill": {
-      "grilling": "deny",
       "ponytail": "deny",
-      "ponytail-audit": "deny",
       "ponytail-debt": "deny",
-      "ponytail-review": "deny",
-      "security-audit": "deny",
       "thermo-nuclear-code-quality-review": "deny"
     },
 

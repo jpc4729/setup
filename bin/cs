@@ -198,6 +198,8 @@ _cs_rows() {
   # picker lists them: no claude -p or SDK session, none without a prompt. The
   # title is your last name for it, else its last AI title, else its last prompt.
   # The first rg reads only the head of each file; the second reads at most 20 files.
+  # awk keeps only the match of each file and key that the loop uses, as a zsh
+  # loop over thousands of matches is slower than the rg.
   files=($HOME/.claude(|-*)/projects/${src//[^[:alnum:]]/-}-*/*.jsonl(N.om))
   # A glob sorts only its own files, so sort again with those of the other home.
   if [[ -n $home ]]; then
@@ -211,7 +213,8 @@ _cs_rows() {
   fi
   (( $#files && ${+commands[rg]} && ${+commands[jq]} )) || files=()
   (( $#files )) &&
-    for r in ${(f)"$(rg -m3 -o --with-filename --no-line-number '"(cwd|entrypoint)":"[^"]*"' $files)"}; do
+    for r in ${(f)"$(rg -m3 -o --with-filename --no-line-number '"(cwd|entrypoint)":"[^"]*"' $files |
+      awk -F: '{ k = $1 FS substr($2, 2, 3) } !(k in seen) { seen[k]; print }')"}; do
       t=${r%%:*}
       r=${r#*:}
       case $r in
@@ -236,7 +239,8 @@ _cs_rows() {
     [[ $entry[$t] != sdk* && $folder[$t] == $src/* && -d $folder[$t] ]] && picked+=($t)
   done
   (( $#picked )) &&
-    for r in ${(f)"$(rg -o --with-filename --no-line-number '"(customTitle|aiTitle|lastPrompt)":"(\\.|[^"\\])*"' $picked)"}; do
+    for r in ${(f)"$(rg -o --with-filename --no-line-number '"(customTitle|aiTitle|lastPrompt)":"(\\.|[^"\\])*"' $picked |
+      awk -F: '{ last[$1 FS substr($2, 2, 3)] = $0 } END { for (k in last) print last[k] }')"}; do
       t=${r%%:*}
       r=${r#*:}
       case $r in
@@ -275,38 +279,58 @@ _cs_rows() {
   # Without --no-optional-locks, git status takes index.lock, and a git commit
   # of an agent in that checkout can fail at the same moment. The default
   # branch is origin/HEAD, which all checkouts of a repo share.
-  for d; do
-    st=(${(f)"$(git --no-optional-locks -C "$d" status --porcelain=v2 --branch 2>/dev/null)"})
-    ab=(${=${${(M)st:#\# branch.ab *}#\# branch.ab }})
-    note=(${${st:#\#*}:+$amber±${#${st:#\#*}}})
-    (( ${ab[1]#+} )) && note+=("$green↑${ab[1]#+}")
-    (( ${ab[2]#-} )) && note+=("$rose↓${ab[2]#-}")
-    notes[$d]="${note:+$note$reset}"
-    heads[$d]=${${(M)st:#\# branch.head *}#\# branch.head }
-    (( ${info[(Ie)base]} + ${info[(Ie)merged]} )) || continue
-    k=${d:h}
-    : ${base[$k]:=$(git -C "$d" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)}
-    [[ -n $base[$k] && $heads[$d] != ${base[$k]#*/} ]] || continue
-    # lr: the commits behind, then ahead of, the default branch.
-    lr=(${=$(git -C "$d" rev-list --left-right --count "$base[$k]...HEAD" 2>/dev/null)})
-    note=()
-    if (( ${info[(Ie)base]} )); then
-      s=
-      (( lr[2] )) && s+=" +$lr[2]"
-      (( lr[1] )) && s+=" -$lr[1]"
-      [[ -n $s ]] && note+=("${base[$k]#*/}$s")
-    fi
-    # Only a pushed branch: a new one has no upstream, or the default branch as
-    # its upstream when it was made from origin/<default>, and it also has no
-    # commit that the default branch lacks.
-    up=${${(M)st:#\# branch.upstream *}#\# branch.upstream }
-    if (( ${info[(Ie)merged]} )) && [[ -n $up && $up != $base[$k] ]]; then
-      if (( $#lr == 2 && ! lr[2] && lr[1] )); then note+=(merged)
-      elif [[ -z ${(M)st:#\# branch.ab *} ]]; then note+=(gone)
+  # git status runs for up to 16 checkouts at once, each in a process
+  # substitution, which prints no job message; the loop reads them in order.
+  # gitfd[n] is the open fd of checkout n, and empty once read, so that an
+  # interrupt leaves no fd open in this shell.
+  local -a gitfd
+  local -i fd n=0
+  {
+    for (( i = 1; i <= $#; i++ )); do
+      d=${@[i]}
+      while (( n < $# && n < i + 15 )); do
+        (( n++ ))
+        exec {fd}< <(git --no-optional-locks -C "${@[n]}" status --porcelain=v2 --branch 2>/dev/null)
+        gitfd[n]=$fd
+      done
+      fd=$gitfd[i]
+      gitfd[i]=
+      IFS= read -rd '' -u $fd r
+      exec {fd}<&-
+      st=(${(f)r})
+      ab=(${=${${(M)st:#\# branch.ab *}#\# branch.ab }})
+      note=(${${st:#\#*}:+$amber±${#${st:#\#*}}})
+      (( ${ab[1]#+} )) && note+=("$green↑${ab[1]#+}")
+      (( ${ab[2]#-} )) && note+=("$rose↓${ab[2]#-}")
+      notes[$d]="${note:+$note$reset}"
+      heads[$d]=${${(M)st:#\# branch.head *}#\# branch.head }
+      (( ${info[(Ie)base]} + ${info[(Ie)merged]} )) || continue
+      k=${d:h}
+      : ${base[$k]:=$(git -C "$d" symbolic-ref -q --short refs/remotes/origin/HEAD 2>/dev/null)}
+      [[ -n $base[$k] && $heads[$d] != ${base[$k]#*/} ]] || continue
+      # lr: the commits behind, then ahead of, the default branch.
+      lr=(${=$(git -C "$d" rev-list --left-right --count "$base[$k]...HEAD" 2>/dev/null)})
+      note=()
+      if (( ${info[(Ie)base]} )); then
+        s=
+        (( lr[2] )) && s+=" +$lr[2]"
+        (( lr[1] )) && s+=" -$lr[1]"
+        [[ -n $s ]] && note+=("${base[$k]#*/}$s")
       fi
-    fi
-    (( $#note )) && notes[$d]+="${notes[$d]:+ }$dim$note$reset"
-  done
+      # Only a pushed branch: a new one has no upstream, or the default branch as
+      # its upstream when it was made from origin/<default>, and it also has no
+      # commit that the default branch lacks.
+      up=${${(M)st:#\# branch.upstream *}#\# branch.upstream }
+      if (( ${info[(Ie)merged]} )) && [[ -n $up && $up != $base[$k] ]]; then
+        if (( $#lr == 2 && ! lr[2] && lr[1] )); then note+=(merged)
+        elif [[ -z ${(M)st:#\# branch.ab *} ]]; then note+=(gone)
+        fi
+      fi
+      (( $#note )) && notes[$d]+="${notes[$d]:+ }$dim$note$reset"
+    done
+  } always {
+    for fd in ${gitfd:#}; exec {fd}<&-
+  }
 
   [[ $layout == tree ]] && { _cs_tree "$@"; return; }
   # The flat layout: each checkout, then each session, none with parents.

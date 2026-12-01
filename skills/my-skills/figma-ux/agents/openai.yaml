@@ -1,0 +1,5 @@
+interface:
+  display_name: "Figma UX"
+  short_description: "UX and UI design work in Figma, designer style"
+policy:
+  allow_implicit_invocation: false

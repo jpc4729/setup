@@ -8,6 +8,7 @@ Skills that I wrote, or that I adapted, changed or took ideas from another skill
 
 - `context-doctor`: trims agent context files to what earns its tokens.
 - `diagnose`: finds a bug's cause from a command that shows the failure. Inspired by [diagnosing-bugs](https://github.com/mattpocock/skills/tree/main/skills/engineering/diagnosing-bugs) from Matt Pocock's skills, MIT.
+- `figma-ux`: does UX and UI design work in Figma and FigJam through the Figma MCP server, the way a product designer works, from research to handoff. Its `scripts/contrast.py` measures WCAG contrast.
 - `handoff`: turns a conversation into a handoff document and a kickoff prompt. Adapted from [handoff](https://github.com/mattpocock/skills/tree/main/skills/productivity/handoff) from Matt Pocock's skills, MIT.
 - `intent`: writes intent trees, then checks the code against them.
 - `paper-use`: builds, mirrors and audits Paper design files.
@@ -33,6 +34,6 @@ Skills from upstream, pinned in [`../skills-lock.json`](../skills-lock.json), ea
 
 ## Start rules
 
-- Each skill in `my-skills` but `sharpen-prompt`, `ui-principles` and `wtf-pr` starts only when you type its name: `disable-model-invocation: true` for Claude Code, Cursor and Grok, and `allow_implicit_invocation: false` for Codex. opencode ignores those flags.
-- `grilling`, the four `ponytail` skills and `security-audit` start only when you type their name.
+- Each skill in `my-skills`, and `grilling`, starts only when you type its name: `disable-model-invocation: true` for Claude Code, Cursor and Grok, and `allow_implicit_invocation: false` for Codex. opencode ignores those flags, and denies each skill that `claude/settings.json` sets to `user-invocable-only`.
+- The model can start `agent-browser`, the four `ponytail` skills and `security-audit` by itself. Claude Code loads only their names.
 - `thermo-nuclear-code-quality-review` is off in every tool but Cursor, which has no switch for it.

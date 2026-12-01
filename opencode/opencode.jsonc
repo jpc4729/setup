@@ -79,8 +79,15 @@
     // skillOverrides; `thermo-nuclear-code-quality-review` is its `off`
     // entry, which opencode can't hide from `/`.
     "skill": {
-      "ponytail": "deny",
-      "ponytail-debt": "deny",
+      "diagnose": "deny",
+      "figma-ux": "deny",
+      "grilling": "deny",
+      "intent": "deny",
+      "paper-use": "deny",
+      "sharpen-prompt": "deny",
+      "skills-claude": "deny",
+      "ui-principles": "deny",
+      "wtf-pr": "deny",
       "thermo-nuclear-code-quality-review": "deny"
     },
 

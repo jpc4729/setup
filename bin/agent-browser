@@ -1,0 +1,86 @@
+#!/usr/bin/env bash
+# Runs the real agent-browser, the next one on PATH, so that browsers that
+# agents start cannot stall this Mac:
+# - A command that would start a new session is refused when 3 sessions
+#   already run, or when less than 15% of memory is free.
+# - Each browser runs at nice 10, below the apps that you use.
+# - A session stops after 10 minutes with no command, unless
+#   AGENT_BROWSER_IDLE_TIMEOUT_MS or --idle-timeout sets another time.
+# The cap counts only the sessions in ~/.agent-browser, and two sessions that
+# start at the same moment can both pass it.
+set -euo pipefail
+
+max_sessions=3
+min_free_pct=15
+
+self_dir=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+real=""
+IFS=: read -r -a path_dirs <<< "$PATH"
+for dir in "${path_dirs[@]}"; do
+  [[ -z $dir || $dir -ef $self_dir ]] && continue
+  if [[ -x $dir/agent-browser ]]; then
+    real=$dir/agent-browser
+    break
+  fi
+done
+if [[ -z $real ]]; then
+  echo "agent-browser: no other agent-browser on PATH" >&2
+  exit 127
+fi
+
+export AGENT_BROWSER_IDLE_TIMEOUT_MS=${AGENT_BROWSER_IDLE_TIMEOUT_MS:-600000}
+
+# Find the session, and whether this command can start a browser. A command
+# that closes, inspects, reads over HTTP or attaches to a running browser
+# starts none.
+session=${AGENT_BROWSER_SESSION:-default}
+starts=1
+prev=""
+for arg in "$@"; do
+  [[ $prev == --session ]] && session=$arg
+  case $arg in
+    --session=*) session=${arg#--session=} ;;
+    close | quit | exit | session | skills | install | upgrade | doctor | help | \
+      -h | --help | -V | --version | read | auth | plugin | connect | \
+      --cdp | --cdp=* | --auto-connect | --provider | --provider=*) starts=0 ;;
+  esac
+  prev=$arg
+done
+
+running() {
+  local pid
+  [[ -r $1 ]] || return 1
+  pid=$(< "$1")
+  [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2> /dev/null
+}
+
+state_dir=$HOME/.agent-browser
+if ((starts)) && ! running "$state_dir/$session.pid"; then
+  live=()
+  for pid_file in "$state_dir"/*.pid; do
+    [[ -e $pid_file ]] || continue
+    if running "$pid_file"; then
+      name=${pid_file##*/}
+      live+=("${name%.pid}")
+    fi
+  done
+  reason=""
+  if ((${#live[@]} >= max_sessions)); then
+    reason="${#live[@]} browser sessions already run: ${live[*]:-none}"
+  else
+    free_pct=$(sysctl -n kern.memorystatus_level 2> /dev/null || echo 100)
+    if ((free_pct < min_free_pct)); then
+      reason="only ${free_pct}% of memory is free (the minimum is ${min_free_pct}%)"
+    fi
+  fi
+  if [[ -n $reason ]]; then
+    cat >&2 << EOF
+agent-browser: refused to start session '$session', so that this Mac stays responsive: $reason.
+Close your own session with 'agent-browser --session <name> close' when you are done, or wait: a session stops after 10 minutes with no command.
+Do not go around this limit, and do not close a session that another agent or the user started. If you cannot wait, report that the browser was not available.
+EOF
+    exit 75
+  fi
+fi
+
+exec nice -n 10 "$real" "$@"

@@ -67,7 +67,7 @@ cd setup
 ```
 
 - First, edit the models, login and themes in `claude/settings.json`, `codex/config.toml`, `grok/config.toml` and `opencode/opencode.jsonc`. They are mine.
-- Put `~/.local/bin` on your PATH. Every tool runs its checks through `quiet`.
+- Put `~/.local/bin` on your PATH, before the folder of the real `agent-browser`. Every tool runs its checks through `quiet`, and `agent-browser` runs through the wrapper that keeps its browsers from stalling the Mac.
 - If your `~/.zshrc` aliases `rm`, `cp` or `mv` to `-i`, set those aliases only in a terminal, such as inside `if [[ -t 0 && -z ${CLAUDECODE-}${AI_AGENT-} ]]; then ... fi`. Agents load your aliases, and an agent's `rm <file>` then waits at `remove <file>?` until it times out.
 - Export `CONTEXT7_API_KEY`. For Codex, also add it as `[mcp_servers.context7.http_headers]` in `~/.codex/config.toml`.
 - Run `./install.sh` again after you pull.
@@ -77,7 +77,7 @@ cd setup
 - Copies each tool folder into its home. A replaced file stays beside it as `<name>.bak`.
 - Merges the five settings files that the apps rewrite. Repo keys win, and the app's own keys stay.
 - Copies the skills into `~/.agents/skills` and `~/.cursor/skills`, and links them into `~/.claude/skills`.
-- Copies `bin/quiet`, `bin/scratch`, `bin/agent-stats` and `bin/cs` into `~/.local/bin`.
+- Copies `bin/quiet`, `bin/scratch`, `bin/agent-stats`, `bin/cs` and `bin/agent-browser` into `~/.local/bin`.
 - Copies `src/AGENTS.md` into `~/.local/src`, and merges `worktrunk/config.toml` into `~/.config/worktrunk/config.toml`.
 - Merges `herdr/config.toml` into `~/.config/herdr/config.toml`, and copies `herdr/status.sh` beside it. Run `herdr server reload-config` to load it in a running herdr. Copies the `repo-label` plugin into `~/.config/herdr/plugins` and links it: each workspace in `~/.local/src/<owner>/<repo>/<folder>` gets the label `<repo>`, not herdr's `main` or branch folder. When the workspace leaves `~/.local/src`, it gets herdr's label for its folder again. A name you give a workspace stays. `herdr plugin disable local.repo-label` turns it off.
 - On macOS, installs Codex's `requirements.toml` as a managed preference.
@@ -98,6 +98,7 @@ bin/quiet          → ~/.local/bin/quiet    one line on a pass, full output on 
 bin/scratch        → ~/.local/bin/         a new task folder in /tmp/agents/<owner>/<repo>/ for an agent's temp files
 bin/agent-stats    → ~/.local/bin/         Claude Code agent runs, minutes, efforts, list-price costs and quality guards
 bin/cs             → ~/.local/bin/         start, go to or resume a Claude Code session in ~/.local/src
+bin/agent-browser  → ~/.local/bin/         runs the real agent-browser: at most 3 sessions, none when memory is low, nice 10, 10-minute idle stop
 src/AGENTS.md      → ~/.local/src/         layout, branch names and cleanup for each clone and worktree
 worktrunk/         → ~/.config/worktrunk   the worktree path for that layout, merged
 herdr/             → ~/.config/herdr       theme, tab bar, host vitals and repo labels for herdr, config merged

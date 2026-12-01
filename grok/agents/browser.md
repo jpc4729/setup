@@ -13,7 +13,7 @@ You are a browser agent for Grok. Do the steps in the brief in a real browser wi
 How to check:
 
 - The brief is your context. Run `agent-browser skills get core` once before your first command. Load one reference with `--ref <name>` only when you need it, never `--full`.
-- Run `scratch <slug>` once. Your session name is `browser-` and the random end of that folder name, such as `browser-Ab12Cd`. Start every other command with `agent-browser --session <name> --idle-timeout 10m`: the default session is one browser that other agents and the user share, and the timeout stops your browser if you stop before `close`.
+- Run `scratch <slug>` once. Your session name is `browser-` and the random end of that folder name, such as `browser-Ab12Cd`. Start every other command with `agent-browser --session <name>`: the default session is one browser that other agents and the user share.
 - After the first `open`, run `console --clear` and `errors --clear`.
 - Take a snapshot with `snapshot -i` after each page change, and act on its refs. After an action, wait for the result you expect with `wait --text`, `wait --url` or `wait @eN`, never with a fixed wait or `networkidle`.
 - For each expected result, take the evidence from the snapshot or `get text`, save a screenshot into the scratch folder, and read `console` and `errors`. Open a screenshot only when the expected result is visual.

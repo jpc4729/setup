@@ -41,7 +41,7 @@ Each path is under `~/.local/share/emil-kowalski-ui-skills/skills/`. Each code s
 - By name only, prototype variants: `prototype/SKILL.md`, sections `Hard Rules` and `Workflow`, and all of `prototype/PICKER.md`.
 - By name only, pick a UI library: `pick-ui-library/SKILL.md`, section `The list`. Name an effect: `animation-vocabulary/SKILL.md`, one group of its `Glossary`. Learn taste: all of `learn-taste/SKILL.md`, because its approval steps sit after a heading inside a code fence.
 
-Not routed: `write-swift`, which is not UI, and `emil-design-eng`, which the files above repeat. The pinned copy leaves both out.
+Not routed: `write-swift`, which is not UI, `emil-design-eng`, which the files above repeat, and `ask-emil`, a router that this skill replaces. The pinned copy leaves them out.
 
 ### UI UX Pro Max routes
 

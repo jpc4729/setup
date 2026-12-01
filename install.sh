@@ -176,7 +176,8 @@ fetch_pinned() { # <folder in ~/.local/share> <sha> <owner/repo> <tar args>...
     rm -rf "$tmp"
   fi
 }
-fetch_pinned emil-kowalski-ui-skills f7ce8c02d6e3c8f0d980a44c57bcc41a40254349 emilkowalski/skills \
+fetch_pinned emil-kowalski-ui-skills cdc447ac47ade70daa931b5134a56f9ba0b26e95 emilkowalski/skills \
+  --exclude '*/.claude-plugin/*' --exclude '*/skills/ask-emil/*' \
   --exclude '*/skills/write-swift/*' --exclude '*/skills/emil-design-eng/*'
 fetch_pinned ui-ux-pro-max f823ab5fb970de820e5a0626a0786aba9aee0543 nextlevelbuilder/ui-ux-pro-max-skill \
   --exclude '*/scripts/tests/*' '*/LICENSE' '*/.claude/skills/ui-ux-pro-max/*'

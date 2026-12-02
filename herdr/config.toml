@@ -7,6 +7,9 @@ auto_switch = false
 [ui]
 show_agent_labels_on_pane_borders = true
 agent_panel_sort = "priority"
+# A lone pane gets a frame too, so its top border can show the session title
+# that the repo-label plugin (sessions.sh) reports. "auto" frames only splits.
+pane_borders = "always"
 
 # The herdr server that draws the tab bar runs the command, so under
 # `herdr --remote` the remote box's own config and status.sh apply.
@@ -15,6 +18,18 @@ tab_bar_right = [
   { type = "hostname" },
 ]
 tab_bar_right_separator = " · "
+
+# The repo-label plugin (sessions.sh) reports session_1 to session_4: one agent
+# session title each. A row with no value is not drawn.
+[ui.sidebar.spaces]
+rows = [
+  ["state_icon", "workspace"],
+  ["branch", "git_status"],
+  ["$session_1"],
+  ["$session_2"],
+  ["$session_3"],
+  ["$session_4"],
+]
 
 [ui.sound]
 enabled = false

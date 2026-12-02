@@ -1,33 +1,43 @@
 id = "local.repo-label"
 name = "Repo label"
-version = "0.1.0"
+version = "0.2.0"
 min_herdr_version = "0.9.5"
-description = "Label a workspace in ~/.local/src/<owner>/<repo>/<folder> as <repo>"
+description = "Label a workspace in ~/.local/src/<owner>/<repo>/<folder> as <repo>, show its agent session titles, and keep each repo's workspaces together"
 platforms = ["linux", "macos"]
 
+# Each hook runs label.sh, then sessions.sh.
 [[startup]]
-command = ["sh", "label.sh"]
+command = ["sh", "-c", "sh label.sh; sh sessions.sh"]
 
 [[events]]
 on = "workspace.created"
-command = ["sh", "label.sh"]
+command = ["sh", "-c", "sh label.sh; sh sessions.sh"]
 
-# A pane that changes folder sends only pane.updated, which cannot run a plugin
-# hook in herdr 0.9.5. These events come soon after, such as when you start an
-# agent there or focus the pane. Do not hook workspace.renamed: each rename
-# that label.sh makes sends it.
+# A pane that changes folder or title sends only pane.updated, which cannot run
+# a plugin hook in herdr 0.9.5. These events come soon after, such as when you
+# start an agent there, focus the pane, or an agent ends its turn. Do not hook
+# workspace.renamed, workspace.updated or workspace.reordered: the renames,
+# reports and moves that these scripts make send them.
 [[events]]
 on = "workspace.focused"
-command = ["sh", "label.sh"]
+command = ["sh", "-c", "sh label.sh; sh sessions.sh"]
 
 [[events]]
 on = "pane.created"
-command = ["sh", "label.sh"]
+command = ["sh", "-c", "sh label.sh; sh sessions.sh"]
 
 [[events]]
 on = "pane.focused"
-command = ["sh", "label.sh"]
+command = ["sh", "-c", "sh label.sh; sh sessions.sh"]
+
+[[events]]
+on = "pane.closed"
+command = ["sh", "-c", "sh label.sh; sh sessions.sh"]
+
+[[events]]
+on = "pane.agent_detected"
+command = ["sh", "-c", "sh label.sh; sh sessions.sh"]
 
 [[events]]
 on = "pane.agent_status_changed"
-command = ["sh", "label.sh"]
+command = ["sh", "-c", "sh label.sh; sh sessions.sh"]

@@ -107,7 +107,10 @@ herdr/             → ~/.config/herdr       theme, tab bar, host vitals, repo l
 herdr-app/         → ~/.config/herdr-app   spaces by repo with session titles for the Herdr desktop app, layout made from its own
 docs/                                      the cs demo and the VHS tape that makes it
 AGENTS.md                                  rules for an agent that edits this repo
+.githooks/commit-msg                       Conventional Commits subject, 72 characters at most
 ```
+
+To turn on the commit hook in a clone, run `git config core.hooksPath .githooks`.
 
 ## Rules
 

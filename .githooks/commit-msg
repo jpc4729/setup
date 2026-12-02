@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+msg_file="${1:-}"
+if [[ -z "${msg_file}" || ! -f "${msg_file}" ]]; then
+  echo "ERROR: commit-msg hook requires the commit message file path." >&2
+  exit 1
+fi
+
+subject="$(awk 'NF && $1 !~ /^#/ { print; exit }' "${msg_file}")"
+if [[ -z "${subject}" ]]; then
+  echo "ERROR: empty commit message subject." >&2
+  exit 1
+fi
+
+if [[ "${subject}" == Merge* ]]; then
+  exit 0
+fi
+
+pattern='^(feat|fix|docs|style|refactor|perf|test|chore|ci|build|revert)(\([a-z0-9._/-]+\))?(!)?: .+$'
+if ! [[ "${subject}" =~ ${pattern} ]]; then
+  echo "ERROR: invalid commit message format." >&2
+  echo "Use: <type>(<scope>): <description>" >&2
+  echo "Example: feat(zsh): add changelog automation workflow" >&2
+  echo "Allowed types: feat, fix, docs, style, refactor, perf, test, chore, ci, build, revert" >&2
+  echo "Received: ${subject}" >&2
+  exit 1
+fi
+
+# Subject ≤72, counted on the whole line, type and scope included.
+limit=72
+if ((${#subject} > limit)); then
+  echo "ERROR: commit subject is ${#subject} characters; the limit is ${limit}." >&2
+  echo "Move the detail into the body, one blank line below the subject." >&2
+  echo "Received: ${subject}" >&2
+  exit 1
+fi

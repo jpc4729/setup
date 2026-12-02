@@ -132,6 +132,27 @@ elif command -v herdr > /dev/null; then
 else
   echo "install.sh: herdr is missing, so the repo-label plugin is not linked" >&2
 fi
+# The Herdr desktop app: the repo-spaces sidebar mod and the notes for agents.
+# The app writes every other file in its folder.
+copy herdr-app "$HOME/.config/herdr-app"
+# The repos layout is the app's shipped main layout with repo-spaces in place of
+# spaces, made from the app's own copy so that its updates reach it at the next
+# install. The app writes main.json at its first start.
+herdr_main="$HOME/.config/herdr-app/layouts/main.json"
+if [[ -n "$dry" ]]; then
+  echo "make $HOME/.config/herdr-app/layouts/repos.json from $herdr_main"
+elif [[ -f "$herdr_main" ]]; then
+  if jq 'if [.. | objects | select(.id == "spaces" and .content.mod == "spaces")] | length == 1
+    then (.. | objects | select(.id == "spaces") | .content.mod) = "repo-spaces"
+    else error("no one spaces block") end' "$herdr_main" > "$herdr_main.repos"; then
+    mv "$herdr_main.repos" "${herdr_main%/*}/repos.json"
+  else
+    rm -f "$herdr_main.repos"
+    echo "install.sh: $herdr_main has no one spaces block, so the repos layout is not made" >&2
+  fi
+else
+  echo "install.sh: start the Herdr app once, then run this again to make its repos layout" >&2
+fi
 codex_requirements
 
 # Codex and Grok read ~/.agents/skills. Claude gets one symlink per skill into

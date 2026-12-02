@@ -26,12 +26,12 @@ The same flow for every task. A small task skips the plan.
         |
         v
 +----------------+   smallest check while working,
-| 4. Check       |   lint, format, types at the end
+| 4. Check       |   lint, format, types, full tests at the end
 +----------------+
         |
         v
-+----------------+   small: Claude reads its diff
-| 5. Review once |   plan or costly: 1 verifier, 1 fix round
++----------------+   always: 1 reviewer; plan or costly: also 1 verifier
+| 5. Review once |   1 fix round; a defect left goes first in the report
 +----------------+   no scores, no loops
         |
         v

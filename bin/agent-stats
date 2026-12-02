@@ -106,7 +106,7 @@ def scan(path, main, start):
     prompts = {}
     cwds = set()
     spawned_verifier = False
-    verdict = None
+    verdict = last_verdict = None
     with open(path, encoding="utf-8", errors="replace") as f:
         for line in f:
             try:
@@ -151,10 +151,11 @@ def scan(path, main, start):
                             "subagent_type"
                         ) == "verifier":
                             spawned_verifier = True
-                    elif verdict is None and block.get("type") == "text":
+                    elif block.get("type") == "text":
                         m = VERDICT.search(block.get("text") or "")
                         if m:
-                            verdict = m.group(1).lower()
+                            last_verdict = m.group(1).lower()
+                            verdict = verdict or last_verdict
             elif main and kind == "user":
                 if isinstance(o.get("cwd"), str):
                     cwds.add(o["cwd"])
@@ -171,6 +172,7 @@ def scan(path, main, start):
         "cwds": cwds,
         "spawned_verifier": spawned_verifier,
         "verdict": verdict,
+        "last_verdict": last_verdict,
     }
 
 
@@ -347,6 +349,7 @@ def main():
     session_runs = Counter()
     session_verifier_runs = Counter()
     verdicts = Counter()
+    last_verdicts = Counter()
     for (path, is_main, session, agent_type), r in zip(jobs, results):
         if r["first"] is None:
             continue
@@ -366,6 +369,7 @@ def main():
         if agent_type == "verifier":
             session_verifier_runs[session] += 1
             verdicts[r["verdict"] or "no verdict"] += 1
+            last_verdicts[r["last_verdict"] or "no verdict"] += 1
 
     main_requests = []
     agent_models = defaultdict(Counter)
@@ -459,7 +463,8 @@ def main():
     out.append(
         f"5a. Verifier first verdict of {n_verdicts}: not ready {pct(verdicts['not ready'], n_verdicts)} "
         f"({verdicts['not ready']}), ready {pct(verdicts['ready'], n_verdicts)} ({verdicts['ready']}), "
-        f"none {verdicts['no verdict']}"
+        f"none {verdicts['no verdict']}; last verdict not ready "
+        f"{pct(last_verdicts['not ready'], n_verdicts)} ({last_verdicts['not ready']})"
     )
     corrections = sum(prompts.values())
     out.append(

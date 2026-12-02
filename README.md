@@ -14,16 +14,17 @@ My agent setup, Claude Code first. I build and tune it in Claude Code. Codex, Cu
           |                   |                   |                   |
         scout              planner              worker             verifier
           |                   |                   |                   |
-  Sonnet 5.5 · medium  Opus 5.5 · high     Opus 5.5 · medium   Opus 5.5 · high
+  Sonnet 5.5 · medium  Opus 5.5 · high     Opus 5.5 · high     Opus 5.5 · high
           |                   |                   |                   |
-   facts before a       1-5 tickets for     builds a ticket     one reviews the
-  question to you      work with 2+ parts    or a task          whole diff once,
-     read-only                                                     read-only
+   facts before a       1-5 tickets for     builds a ticket   checks claims on
+  question to you      work with 2+ parts    or a task       a plan or a costly
+     read-only                                                 diff, read-only
           |                   |                   |                   |
           +-------------------+-------+-----------+-------------------+
                                       |
-                 main session runs the checks, one fix round,
-                         a report, and never a score
+              main session runs the checks and the full tests,
+            a reviewer on each diff except a typo or comment fix,
+                 one fix round, a report, and never a score
 
   by kind of work: researcher (Sonnet 5.5 · high) for the web, reviewer (Opus 5.5 ·
          high) for defects, browser (Sonnet 5.5 · high) for a real browser
@@ -44,7 +45,7 @@ My agent setup, Claude Code first. I build and tune it in Claude Code. Codex, Cu
 role       Claude Code          Codex                  Cursor       Grok               opencode
 main       Opus 5.5 · xhigh     GPT-6.1 Sol · xhigh    your pick    grok-4.6 · high    glm-5.3-flash · high
 scout      Sonnet 5.5 · medium  GPT-6.1 Sol · medium   Sonnet 5.5   grok-4.6 · high    glm-5.3-flash · high
-worker     Opus 5.5 · medium    GPT-6.1 Sol · high     Opus 5.5     grok-4.6 · xhigh   glm-5.3 · high
+worker     Opus 5.5 · high      GPT-6.1 Sol · high     Opus 5.5     grok-4.6 · xhigh   glm-5.3 · high
 verifier   Opus 5.5 · high      GPT-6 Astra · medium   Opus 5.5     grok-4.6 · xhigh   glm-5.3 · high
 planner    Opus 5.5 · high      GPT-6 Astra · medium   Opus 5.5     grok-4.6 · xhigh   glm-5.3 · high
 clerk      Haiku 5.5 · high     none                   none         none               none
@@ -113,11 +114,11 @@ AGENTS.md                                  rules for an agent that edits this re
 Every tool gets the same short core:
 
 - Do exactly what you ask, at the quality a strict senior reviewer would approve.
-- Check the smallest thing while working, then run the repo's checks on the changed files only.
-- Follow the repo's test rule. When it has none, decide if a test is worth it, from similar code and the repo's standards, through the public interface by default, with no dummy tests.
+- Check the smallest thing while working, then run the repo's checks on the changed files and its full test suite.
+- Follow the repo's test rule. When it has none, add a test for each bug fix and each new branch of logic, where the repo keeps tests of that kind, through the public interface.
 - Do each step, also outside the repo, and stop only at a critical step: data that nothing can bring back, money, a production or shared system, something sent as you, credentials or access, or what only you have.
 - Reply in ASD-STE100 Simplified Technical English, with evidence and no bold.
-- Run one flow for every task: understand, plan, build, check, review once, report. A small task skips the plan.
+- Run one flow for every task: understand, plan, build, check, review once, report. A small task skips the plan. Each diff gets one `reviewer`, except a typo or comment fix, and a defect left after one fix round goes first in the report.
 - Start a workflow, loop or cloud task only when you ask, with 3 retry rounds at most.
 
 Git:
@@ -163,11 +164,11 @@ Git:
 
 - `scout`: finds the facts before a question to you. Read-only.
 - `worker`: does delegated work: research, search, multi-step tasks and code changes.
-- `verifier`: checks finished work claim by claim, with no bias to find problems. One line per claim, then a verdict. One `verifier` reviews the whole diff of a plan. Without a plan, one starts only when a mistake is costly: a schema or stored data, money, login or permissions, concurrency, or an API that others use.
+- `verifier`: checks finished work claim by claim, with no bias to find problems. One line per claim, then a verdict. One `verifier` checks the whole diff of a plan. Without a plan, one starts only when a mistake is costly: a schema or stored data, money, login or permissions, concurrency, or an API that others use.
 - `planner`: writes 1 to 5 tickets when the work has two or more parts, and a fresh `worker` builds each one. Where the planner is read-only, as in Codex, Grok and opencode, it returns the plan and the main session saves it.
 - `clerk`: Claude only. One narrow task on Haiku 5.5, such as a summary, a list or a count.
 - `researcher`: answers one question from the web and current docs, and gives each fact with its URL and the date of the source. Read-only.
-- `reviewer`: finds the defects in a diff or an area of code, most severe first, each with its evidence. It does not fix. Unlike `verifier`, it starts from no list of claims.
+- `reviewer`: finds the defects in a diff or an area of code, most severe first, each with its evidence. It does not fix. Unlike `verifier`, it starts from no list of claims. One reviews each final diff, except a typo or comment fix, and then checks the fixes once, as `FIXED` or `OPEN`.
 - `browser`: checks a web page or app in a real browser with the `agent-browser` CLI, and gives PASS or FAIL for each expected result. It changes no code.
 - In Claude Code, `scout`, `planner` and `reviewer` can start a `clerk`, and `worker` and `verifier` a `clerk` or a `browser`. The `nested-agents.sh` hook refuses any other agent type and any `model` override. A `clerk`, `researcher` or `browser` starts nothing.
 - The parent gives subagents wide reads, big split changes and reviews, and checks each diff they return. The final review reads the diffs of plan tickets.

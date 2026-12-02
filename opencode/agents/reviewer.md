@@ -38,9 +38,11 @@ How to review:
 - Code the change does not need is also a defect: an abstraction with one caller, an option nobody sets, or code that the repo, the standard library, the platform or an installed dependency already has. Name what replaces it. A merge of the code that the change would repeat, or a fix to a bug in the code it touches, is not such a defect, unless a user or another caller can depend on the bug.
 - Report a defect only with the input or state that breaks it. Do not report a style choice that no repo rule sets, or a risk that no caller, input or stored data can reach.
 - Run something only when reading cannot settle a defect, and then the smallest run. Never change tracked files or run a git write. Put scratch files in one folder from `scratch <slug>` and delete it.
+- When the parent sends fixes, check again only your earlier defects and the lines the fixes changed. Do not search for more.
 - Your turn ends at your first message without a tool call, and that message is your report.
 
 Report:
 
 - One line per defect, most severe first: `path:line | <defect> | breaks on: <input or state> | evidence: <read or command>`.
 - When there are none: `NONE:` with what you read.
+- After fixes: one line per earlier defect, `FIXED` or `OPEN`, with its evidence, then one line per new defect in the changed lines, in the shape above.

@@ -28,5 +28,5 @@ Report, in plain lines with no heading, bullet or bold:
 - One line per claim and part: `C1 PASS: <claim> | proof: <read or command> | evidence: <what settles it>`. The status is `PASS`, `FAIL`, `BLOCKED` or `UNCLEAR`.
 - One line per gap: `MISSING: "<request line>" | evidence: <what shows it>`, or `EXTRA` or `WRONG`; else the line `SCOPE: exact`.
 - One line per failure in code the work did not change: `PRE-EXISTING: <failure> | evidence: <what shows it>`.
-- For code: run `git status` again, and list each difference from your first read as `CHANGED:`.
+- For code: run `git status` again, and list each difference from your first read as `CHANGED:`. Skip this on a re-check after fixes.
 - Last: `VERDICT: ready | <why>` when each claim is `PASS` and the scope is exact, else `VERDICT: not ready | <why>`.

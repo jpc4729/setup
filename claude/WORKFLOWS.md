@@ -30,9 +30,10 @@ The same flow for every task. A small task skips the plan.
 +----------------+
         |
         v
-+----------------+   always: 1 reviewer; plan or costly: also 1 verifier
-| 5. Review once |   1 fix round; a defect left goes first in the report
-+----------------+   no scores, no loops
++----------------+   1 reviewer (none for a typo or comment fix),
+| 5. Review once |   plan or costly: also 1 verifier; 1 fix round,
++----------------+   re-checked; a defect left goes first in the report
+        |            no scores, no loops
         |
         v
 +----------------+   changes, checks, findings,

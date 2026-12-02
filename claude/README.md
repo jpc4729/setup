@@ -2,7 +2,7 @@
 
 Claude Code's home. `./install.sh` copies this folder into `~/.claude` and merges `settings.json`. This README and `WORKFLOWS.md` stay in the repo. Edit here, never in `~/.claude`, then run `./install.sh` again.
 
-The idea: fast while building, strict before done. Every task ends with the full test suite and one `reviewer`, and a `verifier` also runs with a plan or when a mistake costs much. Hard limits live in settings, such as deny rules, not in more text.
+The idea: fast while building, strict before done. Every task ends with the full test suite and one `reviewer`, except a typo or comment fix, and a `verifier` also runs with a plan or when a mistake costs much. Hard limits live in settings, such as deny rules, not in more text.
 
 ## Use it
 
@@ -25,7 +25,7 @@ The idea: fast while building, strict before done. Every task ends with the full
 
 - Senior quality in the fewest steps: correct first, then fast.
 - The codebase is Claude's own, an idea from Anthropic's Fable 5.2 guide: Claude merges the code that a change would repeat, fixes bugs in the code it touches unless a user or another caller can depend on one, keeps every other behavior and names each change past the task. Product behavior, scope, priority and spend stay your choice.
-- One flow for every task: understand, plan, build, check, review once, report. A small task skips the plan, and Claude builds it itself. With a plan, a fresh `worker` builds each ticket, gets a decision or a failed check back once in the same session, and Claude writes a `Result:` line under each done ticket, so the plan holds the state of the work. One `reviewer` hunts for defects in the whole diff, and with a plan or a costly change one `verifier` also checks it. A subagent starts fresh with a brief, and a fork is only for side research.
+- One flow for every task: understand, plan, build, check, review once, report. A small task skips the plan, and Claude builds it itself. With a plan, a fresh `worker` builds each ticket, gets a decision or a failed check back once in the same session, and Claude writes a `Result:` line under each done ticket, so the plan holds the state of the work. One `reviewer` hunts for defects in the whole diff and checks the fixes once, and with a plan or a costly change one `verifier` also checks it. A subagent starts fresh with a brief, and a fork is only for side research.
 - Claude asks only what the facts cannot settle, in one round with its picks, and goes on. It waits only when a wrong pick is costly and hard to undo.
 - One review and one fix round, never a score or a loop. When the last review still finds a defect, the report says so first and does not call the work done. One task a session: Claude tells you to `/clear` between unrelated tasks. After a compaction, it reads the plan file and the changed files again and goes on.
 - Claude reads the change before it runs anything. Checks run through `quiet`, only on the changed files, and on the whole repo only when the change can break code outside them. At the end, the repo's full test suite runs, as its CI runs it.

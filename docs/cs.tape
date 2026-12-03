@@ -13,7 +13,7 @@ Set TypingSpeed 90ms
 # other variables give stock fzf, git and rg, and no personal shell or herdr state.
 # rehash, as zsh has hashed an installed cs from before the setup made the demo one.
 Hide
-Type@5ms `export HOME=/tmp/cs-demo/home PATH=/tmp/cs-demo/bin:$PATH SHELL=/bin/zsh PROMPT='%F{blue}%~%f %# '; unset FZF_DEFAULT_OPTS FZF_DEFAULT_OPTS_FILE XDG_CONFIG_HOME GIT_CONFIG_GLOBAL RIPGREP_CONFIG_PATH ZDOTDIR HERDR_ENV HERDR_PANE_ID CLAUDE_CONFIG_DIR; bash docs/cs-demo.sh || exit 1; rehash; cd ~ && clear`
+Type@5ms `export HOME=/tmp/cs-demo/home PATH=/tmp/cs-demo/bin:$PATH SHELL=/bin/zsh PROMPT='%F{blue}%~%f %# '; unset FZF_DEFAULT_OPTS FZF_DEFAULT_OPTS_FILE XDG_CONFIG_HOME XDG_STATE_HOME GIT_CONFIG_GLOBAL RIPGREP_CONFIG_PATH ZDOTDIR HERDR_ENV HERDR_PANE_ID CLAUDE_CONFIG_DIR; bash docs/cs-demo.sh || exit 1; rehash; cd ~ && clear`
 Enter
 Sleep 5s
 Show

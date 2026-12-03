@@ -9,7 +9,9 @@
 # the profile in the prompt, the one with the lowest use when cs opens, or the
 # one that tab and shift-tab select; an open session goes to its herdr pane; a
 # recent one resumes in its folder with the account that owns it. ctrl-t on any
-# row opens a new shell in its folder.
+# row opens a new shell in its folder. ctrl-s pins the repo of the row, or
+# unpins it: pinned repos come first, in the order you pinned them, with ★, and
+# stay pinned in ~/.local/state/cs/pins.
 # The other args go to claude, except, in any place, --<name> for the account
 # ~/.claude-<name>, such as --work, or --config <path> for any config home: it
 # is then the profile in the prompt. Sessions in a home that is not
@@ -85,12 +87,19 @@ cs() {
       --bind="result:transform:$tmp/ctl result"
       --bind="resize:transform:$tmp/ctl resize"
       --bind="ctrl-/:transform:$tmp/ctl preview"
+      --id-nth=2 --bind="ctrl-s:transform:$tmp/ctl pin {9}"
       --bind="tab:transform:$tmp/ctl profile 1"
       --bind="shift-tab:transform:$tmp/ctl profile -1")
-    [[ $layout == tree ]] && opts+=(--exact --no-sort
-      --bind="change:transform:$tmp/ctl change"
-      --bind="right:transform:$tmp/ctl right {6} {7} {8}"
-      --bind="left:transform:$tmp/ctl left {6} {7} {8}")
+    # A pin tracks its row until the cursor moves, so a query untracks it first,
+    # and the cursor goes to the top match.
+    if [[ $layout == tree ]]; then
+      opts+=(--exact --no-sort
+        --bind="change:untrack-current+transform:$tmp/ctl change"
+        --bind="right:transform:$tmp/ctl right {6} {7} {8}"
+        --bind="left:transform:$tmp/ctl left {6} {7} {8}")
+    else
+      opts+=(--bind=change:untrack-current)
+    fi
     (( ${info[(Ie)pr]} )) &&
       pr='(cd {2} && gh pr view --json number,state,title,url -t "#{{.number}} {{.state}} {{.title}}  {{.url}}{{\"\\n\\n\"}}" 2> /dev/null); '
     # fzf takes a socket only with a .sock name, and fails to start on a path
@@ -343,8 +352,9 @@ _cs_rows() {
 # locals of _cs_rows: src, kids, used, heads and notes. It writes records, and
 # _cs_view makes the table from them. Each repo comes in order: first the repos
 # with a session that waits for you (blocked or done), then the one with the
-# latest session, then by name. Under it, the sessions in its folder, then each
-# checkout, the primary clone first, with the sessions in it. A repo with one
+# latest session, then by name; _cs_view puts the pinned repos above them all.
+# Under it, the sessions in its folder, then each checkout, the primary clone
+# first, with the sessions in it. A repo with one
 # checkout and no session of its own is one row. A checkout shows its branch,
 # and ⚠ with the folder when the branch does not match the folder name. A repo
 # opens to its checkouts and its own sessions, and a checkout to its sessions.
@@ -768,10 +778,10 @@ _cs_hint() {
   _cs_size $2
   (( $#rows > 1 )) && x="${k}tab$t profile    " y="${k}tab$t profile  " z="${k}tab$t "
   if [[ $1 == tree ]]; then a="$k→$t open    $k←$t close    " b="$k→$t open  $k←$t close  " c="$k→←$t open  " d="$k→←$t "; fi
-  for s in "$a${k}enter$t start, go to or resume claude    $x${k}ctrl-t$t open a shell there" \
-    "$b${k}enter$t go  $y${k}ctrl-t$t shell" \
-    "$c${k}enter$t go  $y${k}^t$t shell" \
-    "$d$k⏎$t $z$k^t$t"; do
+  for s in "$a${k}enter$t start, go to or resume claude    $x${k}ctrl-t$t open a shell there    ${k}ctrl-s$t pin" \
+    "$b${k}enter$t go  $y${k}ctrl-t$t shell  ${k}ctrl-s$t pin" \
+    "$c${k}enter$t go  $y${k}^t$t shell  ${k}^s$t pin" \
+    "$d$k⏎$t $z$k^t $k^s$t"; do
     (( ${(m)#${(S)s//$'\e['*m}} <= L )) && break
   done
   print -r -- "$s"
@@ -785,22 +795,43 @@ _cs_hint() {
 # its symbol, the age, the git column, and last more of the name. The name comes
 # first, so that it stays in place when a column comes or goes. fzf searches only
 # the text it shows, so what a row does not show goes past the edge of the list.
+# The pinned repos of _cs_pins come first, in its order, with ★ on their top row.
+# Each row it prints has the first 8 fields of its record, with the table as the
+# third, and then its <owner>/<repo>, which ctrl-s pins.
 _cs_view() {
   emulate -L zsh
   local text dim faint bold cyan th amber green rose violet band reset
   _cs_palette
-  local dir=$1 r s c row ind mark sc isopen hide p all ptitle=PATH REPLY
+  local dir=$1 r s c k row ind mark sc isopen hide p all ptitle=PATH REPLY
   local tot='nw+(sw?sw+2:0)+(gw?gw+2:0)+(ag?ag+2:0)+(aw?aw+2:0)+(pw?pw+2:0)'
-  local -a f up rows open=(${(f)"$(<$dir/open)"})
-  local -i C H L side nw sw gw ag aw pw ow n a b
+  local -a f up rows ranked pins parts open=(${(f)"$(<$dir/open)"})
+  local -i C H L side nw sw gw ag aw pw ow n a b i
   _cs_size $dir
   [[ -e $dir/all ]] && all=1
+  _cs_pins
+  pins=($reply)
+  # Each record gets two fields: its repo, and 1 when it is the top row of a
+  # pinned repo. A repo or checkout row and the rows under it move with the rank
+  # of their repo in the pins file; the session rows of the flat layout stay last.
   for r in ${(0)"$(<$dir/rows)"}; do
+    f=("${(@ps:\t:)r}")
+    parts=(${(s:/:)f[18]})
+    k=${(j:/:)parts[1,2]}
+    n=$(( $#pins + 2 )) s=
+    if [[ $f[1] == [cp] ]] || (( f[9] )); then
+      n=${pins[(Ie)$k]}
+      (( n )) && [[ $f[1] == [cp] ]] && (( ! f[9] )) && s=1
+      (( n )) || n=$(( $#pins + 1 ))
+    fi
+    (( i++ ))
+    ranked+=("${(l:6::0:)n}${(l:9::0:)i} $r"$'\t'"$k"$'\t'"$s")
+  done
+  for r in ${${(o)ranked}#* }; do
     f=("${(@ps:\t:)r}")
     up=(${(s:|:)f[7]})
     [[ -n $all || -z ${up:|open} ]] || continue
     rows+=("$r")
-    n=$(( 2 * f[9] + 2 + ${(m)#f[11]} + ( ${#f[12]} ? 3 + ${(m)#f[12]} : 0 ) ))
+    n=$(( 2 * f[9] + 2 + ${(m)#f[11]} + ( ${#f[20]} ? 2 : 0 ) + ( ${#f[12]} ? 3 + ${(m)#f[12]} : 0 ) ))
     (( n > nw )) && nw=$n
     [[ -n $f[13] && ( -z $f[8] || ( -z $all && ${open[(Ie)$f[6]]} -eq 0 ) ) ]] && sw=9
     n=${#${(S)f[15]//$'\e['*m}}
@@ -844,11 +875,11 @@ _cs_view() {
     mark='  '
     [[ -n $f[8] ]] && mark='▸ '
     [[ -n $isopen ]] && mark='▾ '
-    p="$ind$mark$f[11]${f[12]:+ · $f[12]}"
+    p="$ind$mark$f[11]${f[20]:+ ★}${f[12]:+ · $f[12]}"
     hide=
     (( ${(m)#p} > nw )) && hide=" $f[11] $f[12]"
     _cs_cell "$p" $nw
-    a=$(( n + 2 )) b=$(( a + ${#f[11]} ))
+    a=$(( n + 2 )) b=$(( a + ${#f[11]} + ( ${#f[20]} ? 2 : 0 ) ))
     case $f[10] in
       r) sc=$cyan
         [[ $f[12] == (main|master) ]] && sc=$dim
@@ -885,8 +916,17 @@ _cs_view() {
     printf -v row '%s%*s' "$row" $n ''
     (( f[9] )) || [[ -z $isopen ]] || row=$band${row//$reset/$reset$band}$reset
     f[3]=$row$faint$hide$reset
-    printf '%s\0' "${(pj:\t:)f[1,8]}"
+    printf '%s\0' "${(pj:\t:)f[1,8]}"$'\t'"$f[19]"
   done
+}
+
+# The file of pinned repos, in REPLY, and its repos, in reply: one <owner>/<repo>
+# of ~/.local/src a line, in the order they show. The file can be edited by
+# hand, so spaces and carriage returns go, and so do empty and repeated lines.
+_cs_pins() {
+  REPLY=${XDG_STATE_HOME:-$HOME/.local/state}/cs/pins
+  reply=()
+  [[ -r $REPLY ]] && reply=(${(u)${${(f)"$(<$REPLY)"}//[[:space:]]/}:#})
 }
 
 # One key or event of cs, in the folder $1 of cs, whose rows file holds all
@@ -904,7 +944,9 @@ _cs_view() {
 # fixed then holds it, and with fewer than two profiles it does nothing. A resize
 # or a preview that grows ends with a full redraw, as fzf leaves old cells in the
 # scrollbar column beside fixed preview lines; a redraw shows a blank frame, so
-# no other change gets one.
+# no other change gets one. pin adds the repo $3 to the pins file, or removes it,
+# and the cursor follows its row through the reload, by the target that
+# --id-nth names.
 # change-prompt comes last, in its colon form, so that a name can hold ) or +.
 _cs_key() {
   emulate -L zsh
@@ -964,6 +1006,14 @@ _cs_key() {
       done
       print -rl -- ${open:#$target} > $dir/open
       print -r -- "pos($i)+$reload" ;;
+    pin)
+      [[ -n $3 ]] || return 0
+      _cs_pins
+      mkdir -p -- ${REPLY:h} || return 0
+      f=($reply)
+      if (( ${f[(Ie)$3]} )); then f=(${f:#${(b)3}}); else f+=("$3"); fi
+      print -rl -- $f > $REPLY.$$ && mv -f -- $REPLY.$$ $REPLY
+      print -r -- "track-current+$reload" ;;
   esac
 }
 

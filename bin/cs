@@ -8,7 +8,8 @@
 # repo folder in the tree layout, starts a new Claude Code session there, with
 # the profile in the prompt, the one with the lowest use when cs opens, or the
 # one that tab and shift-tab select; an open session goes to its herdr pane; a
-# recent one resumes in its folder with the account that owns it. ctrl-t on any
+# recent one resumes in its folder with the account that owns it, or, when tab
+# or a flag chose another profile, _cs_copy copies it there first. ctrl-t on any
 # row opens a new shell in its folder. ctrl-s pins the repo of the row, or
 # unpins it: pinned repos come first, in the order you pinned them, with ★, and
 # stay pinned in ~/.local/state/cs/pins.
@@ -61,7 +62,7 @@ cs() {
   # the cursor stays where it was when you type, so _cs_key moves it to the first
   # match. Also with no sort, a fuzzy match in another repo would come first, so
   # a query is exact.
-  local tmp ret feed pick job
+  local tmp ret feed pick job fixed
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-cs.XXXXXX") || return 1
   {
     _cs_rows "$src" "$layout" "$info" "${(M)acct:#/*}" "${dirs[@]}" > $tmp/rows
@@ -128,6 +129,7 @@ cs() {
     ret=$?
     _cs_chosen $tmp
     pick=$REPLY
+    [[ -e $tmp/fixed ]] && fixed=1
   } always {
     # cs can stay open for days, and the pid of an ended job can be another process.
     [[ -n $job && ! -e $tmp/ended ]] && kill $job 2> /dev/null
@@ -139,7 +141,9 @@ cs() {
   case $f[1] in
     s) [[ -n ${HERDR_ENV-} ]] || { print -u2 'cs: go to an open session from inside herdr'; return 1; }
       herdr agent focus "$f[2]" > /dev/null; return ;;
-    r) pick=${f[4]:-default}
+    # The preselection alone does not move a session: only tab or a flag does.
+    r) if [[ -n $fixed && $pick != ${f[4]:-default} ]]; then _cs_copy "$f[2]" "$pick" || return 1
+      else pick=${f[4]:-default}; fi
       set -- --resume "${f[2]:t:r}" "$@" ;;
   esac
   # Claude Code keys the login to CLAUDE_CONFIG_DIR, so the default home needs it
@@ -162,6 +166,39 @@ _cs_acct() {
   if [[ $REPLY == $HOME/.claude ]]; then REPLY=
   elif [[ ${REPLY:h} == $HOME && ${REPLY:t} == .claude-?* && ${REPLY:t} != .claude-default ]]; then REPLY=${${REPLY:t}#.claude-}
   fi
+}
+
+# Copies the session of the transcript $1 into the config home of the profile
+# $2, so that claude --resume finds it there: the transcript to the same place
+# under projects, and the folder of its subagents and tool results beside it.
+# A transcript only grows. A copy there that is the start of $1 is replaced; one
+# that starts with $1 is newer and stays. A copy that differs from $1 has turns
+# of its own, so it stays and the resume stops.
+_cs_copy() {
+  emulate -L zsh
+  zmodload -F zsh/stat b:zstat
+  local from=$1 to big small
+  local -a a b
+  local -i n
+  case $2 in
+    default) to=$HOME/.claude ;;
+    /*) to=$2 ;;
+    *) to=$HOME/.claude-$2 ;;
+  esac
+  to+=/projects/${from#${from%/projects/*}/projects/}
+  if [[ -e $to ]]; then
+    zstat -A a +size -- $from || return 1
+    zstat -A b +size -- $to || return 1
+    if (( b[1] >= a[1] )); then n=$a[1] big=$to small=$from; else n=$b[1] big=$from small=$to; fi
+    # head takes no count of 0, and an empty file is the start of any file.
+    (( n == 0 )) || head -c $n -- $big | cmp -s - $small ||
+      { print -u2 "cs: $to differs from $from: resume it with the profile that owns it"; return 1; }
+    (( b[1] >= a[1] )) && return 0
+  fi
+  # The folder goes first, so that a failed copy leaves no transcript that a
+  # later run would take as complete.
+  if [[ -d ${from:r} ]]; then mkdir -p -- ${to:r} && cp -Rp -- ${from:r}/. ${to:r}/ || return 1; fi
+  mkdir -p -- ${to:h} && cp -p -- $from $to
 }
 
 # Records for cs, after the folder, the layout, the extra branch data and a
@@ -674,7 +711,8 @@ _cs_pct() {
 # the week when they are equal. AGE shows when a value is older than 15 minutes.
 # A preview too narrow for all columns gives up RESETS, then AGE, then SESSION,
 # after the name column has shrunk to 12. Each row starts with two columns, which
-# hold ▸ on the selected profile when the row kind $2 starts a new session.
+# hold ▸ on the selected profile when the row kind $2 starts a new session, or
+# when it resumes one and tab or a flag fixed the selection.
 _cs_limits_block() {
   emulate -L zsh
   zmodload zsh/datetime
@@ -685,7 +723,7 @@ _cs_limits_block() {
   local -a f ids names session week resets ages rows=(${(f)"$(<$1/limits)"})
   local -i W=${FZF_PREVIEW_COLUMNS:-80} sw=7 ww=4 tw=6 aw=3 nw=7 pw pm old i
   (( $#rows )) || return 0
-  if [[ $2 == [cp] ]]; then
+  if [[ $2 == [cp] || $2 == r && -e $1/fixed ]]; then
     _cs_chosen $1
     pick=$REPLY
   fi

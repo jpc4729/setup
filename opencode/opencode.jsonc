@@ -79,6 +79,7 @@
     // skillOverrides; `thermo-nuclear-code-quality-review` is its `off`
     // entry, which opencode can't hide from `/`.
     "skill": {
+      "changelist": "deny",
       "diagnose": "deny",
       "figma-ux": "deny",
       "grilling": "deny",

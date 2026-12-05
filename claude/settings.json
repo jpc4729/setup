@@ -322,6 +322,7 @@
   },
   "respectGitignore": false,
   "skillOverrides": {
+    "changelist": "user-invocable-only",
     "diagnose": "user-invocable-only",
     "figma-ux": "user-invocable-only",
     "intent": "user-invocable-only",

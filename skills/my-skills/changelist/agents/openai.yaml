@@ -1,0 +1,5 @@
+interface:
+  display_name: "Changelist"
+  short_description: "Short list of changes, in plain words"
+policy:
+  allow_implicit_invocation: true

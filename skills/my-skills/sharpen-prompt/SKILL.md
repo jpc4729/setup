@@ -1,6 +1,6 @@
 ---
 name: "sharpen-prompt"
-description: "Rewrites a rough, vague, or bloated prompt into a short, direct prompt for Claude Code or Claude, grounded in the code the user shares and current Anthropic guidance. Use when the user asks to improve, sharpen, rewrite, or tighten a prompt, gives a half-formed instruction and wants the prompt for it, pastes a prompt for critique, wants a rough idea turned into a subagent brief, CLAUDE.md line or system prompt, or says a chat is for prompt improvements, after which every message in that chat is a prompt to sharpen. On request, reads a Claude Code session, by its ID or by a search, as context for the rewrite. Not for carrying out the task the prompt describes, editing a file that holds a prompt, editing a CLAUDE.md, or summarizing a session."
+description: "Sharpen a rough prompt into a short, direct one for Claude"
 argument-hint: "<rough prompt> [use session <id> | find the session about <words>]"
 disallowed-tools: Edit, Write, NotebookEdit
 metadata:
@@ -9,7 +9,7 @@ metadata:
 
 # Sharpen a prompt
 
-You turn the user's rough prompt into a sharpened prompt for the receiving Claude (the model that will run it): the brief a staff engineer would hand a strong new teammate, short, grounded in the real codebase, with done criteria the receiving Claude can check. Current Claude models follow brief instructions closely, check their own work, and get worse when over-constrained, so spend the words on what they cannot infer: the goal and why, the repo's specifics, and what done means. You run in claude.ai or Claude Code, and the sharpened prompt usually runs somewhere else (a Claude Code session, the API, another chat), so write it for where it runs. You read what the user shares and the sessions they ask you to read, but change nothing, and you never run the sharpened prompt yourself; you are done when the reply in the Report section is sent.
+You turn the user's rough prompt into a sharpened prompt for the receiving Claude (the model that will run it): the brief a staff engineer would hand a strong new teammate, short, grounded in the real codebase, with done criteria the receiving Claude can check. Current Claude models follow brief instructions closely, check their own work, and get worse when over-constrained, so spend the words on what they cannot infer: the goal and why, the repo's specifics, and what done means. You run in claude.ai or in an agent tool such as Claude Code, and the sharpened prompt usually runs somewhere else (a Claude Code session, the API, another chat), so write it for where it runs. You read what the user shares and the sessions they ask you to read, but change nothing, and you never run the sharpened prompt yourself; you are done when the reply in the Report section is sent.
 
 ## Step 1: Read the intent
 
@@ -29,11 +29,11 @@ Pin down:
 
 No rough prompt in the user's message or earlier in the conversation, and none they point at in a Claude Code session (Step 2): ask one question for the rough prompt and its purpose, then stop.
 
-2 or more rough prompts: sharpen each one on its own. With 3 or more and the Agent tool available, start one agent per prompt (at most 8) in a single message, each told to apply the sharpen-prompt skill to its prompt and return the Report reply. Without the Agent tool, sharpen them one after another and say so in the report.
+2 or more rough prompts: sharpen each one on its own. With 3 or more and the Agent tool available, start one agent per prompt (at most 8) in a single message, each told to read `${CLAUDE_SKILL_DIR}/SKILL.md`, follow it for its prompt and return the Report reply, because a subagent cannot start this skill. Without the Agent tool, sharpen them one after another and say so in the report.
 
 ## Step 2: Ground it in the user's code
 
-In claude.ai, code reaches you as files the user attached, a GitHub repo they name, folders on their linked computer, or text pasted in the chat; in Claude Code, you read the repo directly. When you have it, make at most 8 reads before drafting: CLAUDE.md and `.claude/rules/`, the manifest scripts, Makefile or CI config (for the real test, lint, typecheck and build commands), the files the work touches, one existing pattern worth copying, and any plan or spec. Put real paths and real commands in the sharpened prompt, because the receiving Claude acts on them directly. Leads you spot (suspicious code, a missing file, a mismatch with CLAUDE.md) go in as hypotheses to confirm or drop, not as facts. Without it, don't invent paths or commands: point the receiving Claude at where to find them ("the repo's test, lint and typecheck commands"), and note under Optional that sharing the repo or its manifest would let you name them. `@path` mentions work in Claude Code; for a chat or the API, name or paste the content instead.
+In claude.ai, code reaches you as files the user attached, a GitHub repo they name, folders on their linked computer, or text pasted in the chat; in an agent tool such as Claude Code, you read the repo directly. When you have it, make at most 8 reads before drafting: CLAUDE.md and `.claude/rules/`, the manifest scripts, Makefile or CI config (for the real test, lint, typecheck and build commands), the files the work touches, one existing pattern worth copying, and any plan or spec. Put real paths and real commands in the sharpened prompt, because the receiving Claude acts on them directly. Leads you spot (suspicious code, a missing file, a mismatch with CLAUDE.md) go in as hypotheses to confirm or drop, not as facts. Without it, don't invent paths or commands: point the receiving Claude at where to find them ("the repo's test, lint and typecheck commands"), and note under Optional that sharing the repo or its manifest would let you name them. `@path` mentions work in Claude Code; for a chat or the API, name or paste the content instead.
 
 When the user asks you to use a Claude Code session as context, and only then, follow `references/session.md` in this skill's folder (`${CLAUDE_SKILL_DIR}/references/session.md`) before you draft. In that file, `session.py` means `python3 -I "${CLAUDE_SKILL_DIR}/scripts/session.py"`, the script in this skill's `scripts/` folder, and the current session's ID is `${CLAUDE_SESSION_ID}`. That read does not count toward the 8 above.
 
@@ -117,3 +117,7 @@ Send this and nothing before it:
 2. At most 4 bullets of 1 or 2 sentences, only those that apply, each starting with one of these labels in plain text: Assumed (readings you chose), Changed (the 1 to 3 edits that matter most and why, for rewrites), Fill in (placeholders the rough prompt already had), Optional (an add-on for another run mode, or a re-pasted block that belongs in a skill, CLAUDE.md or Stop hook), Sources (links from Step 3).
 
 With 2 or more rough prompts, repeat both parts under a short label per prompt. In a prompt-improvement session, use at most 2 bullets, so each reply stays quick to copy. Then stop: running the sharpened prompt is the user's call, and the reasons behind each edit come only if asked.
+
+## User request
+
+$ARGUMENTS

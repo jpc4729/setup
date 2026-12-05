@@ -22,7 +22,7 @@ done
 
 # The apps rewrite these files themselves, so they are merged, not copied:
 # the keys here win, and every key the app wrote survives.
-merged="claude/settings.json codex/config.toml grok/config.toml cursor/mcp.json cursor/cli-config.json"
+merged="claude/settings.json codex/config.toml grok/config.toml"
 
 # A merge never deletes a key, so this jq filter deletes what claude/settings.json
 # set before and has dropped: the advisor, the history limit, the compaction env
@@ -101,7 +101,6 @@ merge() {
 
 copy claude "$HOME/.claude"
 copy codex "$HOME/.codex"
-copy cursor "$HOME/.cursor"
 copy grok "$HOME/.grok"
 copy opencode "$HOME/.config/opencode"
 copy src "$HOME/.local/src"
@@ -156,14 +155,12 @@ fi
 codex_requirements
 
 # Codex and Grok read ~/.agents/skills. Claude gets one symlink per skill into
-# it. Cursor gets real copies, because it skips a symlinked skill.
-# A skill folder of the same name is replaced; other skills are left alone.
+# it. A skill folder of the same name is replaced; other skills are left alone.
 for dir in "$repo"/skills/vendored/*/ "$repo"/skills/my-skills/*/; do
   name="$(basename "$dir")"
-  for home in "$HOME/.agents/skills" "$HOME/.cursor/skills"; do
-    [[ -n "$dry" ]] || mkdir -p "$home/$name"
-    rsync -a ${dry:+"$dry"} --delete --exclude .DS_Store "$dir" "$home/$name/"
-  done
+  home="$HOME/.agents/skills"
+  [[ -n "$dry" ]] || mkdir -p "$home/$name"
+  rsync -a ${dry:+"$dry"} --delete --exclude .DS_Store "$dir" "$home/$name/"
   link="$HOME/.claude/skills/$name"
   if [[ -e "$link" && ! -L "$link" ]]; then
     echo "install.sh: $link is a real folder; left alone" >&2
@@ -204,33 +201,32 @@ fetch_pinned ui-ux-pro-max f823ab5fb970de820e5a0626a0786aba9aee0543 nextlevelbui
   --exclude '*/scripts/tests/*' '*/LICENSE' '*/.claude/skills/ui-ux-pro-max/*'
 
 # Skills you start by name. The `user-invocable-only` entries of Claude's
-# skillOverrides are the one list. Codex, Cursor and Grok have no such setting,
+# skillOverrides are the one list. Codex and Grok have no such setting,
 # so each installed copy gets the flag each one honors: `disable-model-invocation`
-# for Cursor and Grok, `policy.allow_implicit_invocation` for Codex. opencode
+# for Grok, `policy.allow_implicit_invocation` for Codex. opencode
 # denies the same names in opencode.jsonc.
 while IFS= read -r name; do
-  for skill in "$HOME/.agents/skills/$name" "$HOME/.cursor/skills/$name"; do
-    if [[ -n "$dry" ]]; then
-      echo "start $skill only by name"
-      continue
-    fi
-    [[ -f "$skill/SKILL.md" ]] || continue
-    awk '
-      NR == 1 && $0 == "---" { print; print "disable-model-invocation: true"; fm = 1; next }
-      fm && $0 == "---" { fm = 0 }
-      fm && /^disable-model-invocation:/ { next }
-      { print }
-    ' "$skill/SKILL.md" > "$skill/SKILL.md.tmp"
-    mv "$skill/SKILL.md.tmp" "$skill/SKILL.md"
-    mkdir -p "$skill/agents"
-    yaml="$skill/agents/openai.yaml"
-    [[ -f "$yaml" ]] || : > "$yaml"
-    awk '
-      /^[[:space:]]*allow_implicit_invocation:/ { next }
-      { print }
-      /^policy:/ { print "  allow_implicit_invocation: false"; done = 1 }
-      END { if (!done) { print "policy:"; print "  allow_implicit_invocation: false" } }
-    ' "$yaml" > "$yaml.tmp"
-    mv "$yaml.tmp" "$yaml"
-  done
+  skill="$HOME/.agents/skills/$name"
+  if [[ -n "$dry" ]]; then
+    echo "start $skill only by name"
+    continue
+  fi
+  [[ -f "$skill/SKILL.md" ]] || continue
+  awk '
+    NR == 1 && $0 == "---" { print; print "disable-model-invocation: true"; fm = 1; next }
+    fm && $0 == "---" { fm = 0 }
+    fm && /^disable-model-invocation:/ { next }
+    { print }
+  ' "$skill/SKILL.md" > "$skill/SKILL.md.tmp"
+  mv "$skill/SKILL.md.tmp" "$skill/SKILL.md"
+  mkdir -p "$skill/agents"
+  yaml="$skill/agents/openai.yaml"
+  [[ -f "$yaml" ]] || : > "$yaml"
+  awk '
+    /^[[:space:]]*allow_implicit_invocation:/ { next }
+    { print }
+    /^policy:/ { print "  allow_implicit_invocation: false"; done = 1 }
+    END { if (!done) { print "policy:"; print "  allow_implicit_invocation: false" } }
+  ' "$yaml" > "$yaml.tmp"
+  mv "$yaml.tmp" "$yaml"
 done < <(jq -r '.skillOverrides // {} | to_entries[] | select(.value == "user-invocable-only") | .key' "$repo/claude/settings.json")

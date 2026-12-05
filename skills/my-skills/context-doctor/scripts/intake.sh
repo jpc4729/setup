@@ -702,6 +702,18 @@ while IFS= read -r f; do
   ls_add "$f" "$(byte_count "$f")"
 done <<< "$(find -L .grok/rules .claude/rules .cursor/rules -type f -name '*.md' \
   -print 2> /dev/null | sort || true)"
+# Grok 2.x also reads each .mdc directly in .cursor/rules/, whole only with
+# alwaysApply: true, only its metadata with globs or a description, and nothing
+# with neither; and a root .cursorrules.
+while IFS= read -r f; do
+  [[ -n "$f" ]] || continue
+  if frontmatter_of "$f" | grep -qE '^alwaysApply:[[:space:]]*true'; then
+    ls_add "$f (always)" "$(byte_count "$f")"
+  elif frontmatter_of "$f" | grep -qE '^(globs|description):[[:space:]]*[^[:space:]]'; then
+    ls_add "$f (scoped)" 0
+  fi
+done <<< "$(find -L .cursor/rules -maxdepth 1 -type f -name '*.mdc' -print 2> /dev/null | sort || true)"
+[[ -f .cursorrules ]] && ls_add .cursorrules "$(byte_count .cursorrules)"
 ls_print grok
 
 ls_reset
@@ -901,7 +913,7 @@ while IFS= read -r rules; do
   if [[ "$tool" == ".cursor" ]]; then
     while IFS= read -r f; do
       [[ -n "$f" ]] || continue
-      defect "$f is .md; Cursor reads .mdc only, and Grok reads .md only, in this directory; check which tool must load it before a rename or delete"
+      defect "$f is .md; the Grok Build desktop app reads only .mdc here, and the Grok CLI loads a .md whole; check which tool must load it before a rename or delete"
     done <<< "$(find -L "$rules" -type f -name '*.md' | sort || true)"
     while IFS= read -r f; do
       [[ -n "$f" ]] || continue
@@ -918,8 +930,10 @@ while IFS= read -r rules; do
         defect "$f has no paths frontmatter; it loads every session — check it against AGENTS.md"
     done <<< "$(find -L "$rules" -type f -name '*.md' | sort || true)"
 
-    # Grok reads *.md under all three rules trees and never a .mdc, so a .md twin
-    # is a second load and a .mdc twin is the paired adapter this skill endorses.
+    # Grok reads *.md under all three rules trees, so a .md twin is a second
+    # load. A .mdc twin is the paired adapter this skill endorses, unless it sits
+    # directly in .cursor/rules/ with alwaysApply: true: Grok then loads it whole
+    # beside the .md.
     while IFS= read -r f; do
       [[ -n "$f" ]] || continue
       rel="${f#"$rules"/}"
@@ -931,7 +945,9 @@ while IFS= read -r rules; do
       done
       mdc="$base/.cursor/rules/${stem}.mdc"
       [[ -f "$mdc" ]] || continue
-      if is_import_pointer "$mdc"; then
+      if [[ "$stem" != */* ]] && frontmatter_of "$mdc" | grep -qE '^alwaysApply:[[:space:]]*true'; then
+        defect "${mdc#./} sets alwaysApply: true beside $f; Grok loads both; give the .mdc globs or a description, or keep one source"
+      elif is_import_pointer "$mdc"; then
         echo "- $mdc  pointer (bridge into $f)"
       elif [[ "$(body_digest "$mdc")" == "$(body_digest "$f")" ]]; then
         echo "- $mdc  paired adapter (body matches $f)"

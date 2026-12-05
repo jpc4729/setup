@@ -1,6 +1,6 @@
 ---
 name: verify-setup
-description: "Writes or updates this repo's `.claude/skills/verify/SKILL.md`: how an agent starts the app, reaches each main surface and captures evidence."
+description: "Write or update the repo's recipe to prove a change works"
 argument-hint: "[surface to add or fix; default all]"
 disable-model-invocation: true
 metadata:
@@ -9,7 +9,7 @@ metadata:
 
 # Verify setup
 
-Write the recipe that the `verifier`, the `worker` and `/run` follow to prove a change in this repo. When the file exists, read it first and change only what is wrong or missing. With an argument, do only that surface.
+Write the recipe, `.claude/skills/verify/SKILL.md`, that the `verifier` agent and `/run` follow to start the app in this repo, reach each main surface and capture evidence that a change works. When the file exists, read it first and change only what is wrong or missing. With an argument, do only that surface; with none, do every surface. You are done when the report in `## Report` is out.
 
 ## The loop
 
@@ -28,3 +28,7 @@ Write the recipe that the `verifier`, the `worker` and `/run` follow to prove a 
 ## Report
 
 - The path, each surface with the step that proved it, and each item under `Not covered`.
+
+## User request
+
+$ARGUMENTS

@@ -38,7 +38,7 @@ enabled = false
 # [mcp_servers.context7.http_headers], untracked, and the merge leaves it alone.
 #
 # Do not also install a context7 plugin or stdio MCP — this is the only Codex
-# registration. Claude/Cursor/Grok use their plugins instead (not this file).
+# registration. Claude uses its plugins and Grok its config.toml (not this file).
 [mcp_servers.context7]
 url = "https://mcp.context7.com/mcp"
 

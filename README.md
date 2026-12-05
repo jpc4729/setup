@@ -1,6 +1,6 @@
 # setup
 
-My agent setup, Claude Code first. I build and tune it in Claude Code. Codex, Cursor, Grok and opencode get the same rules, git approval rules, subagents and 21 skills, each in its own syntax and on its analogous models.
+My agent setup, Claude Code first. I build and tune it in Claude Code. Codex, Grok and opencode get the same rules, git approval rules, subagents and skills, each in its own syntax and on its analogous models. Grok is the unified Grok Build CLI 2.x. This setup does not configure the Grok Build desktop app, formerly Cursor.
 
 ```text
               CLAUDE CODE SUBAGENTS · OPUS 5.5 + SONNET 5.5 + HAIKU 5.5
@@ -42,19 +42,19 @@ My agent setup, Claude Code first. I build and tune it in Claude Code. Codex, Cu
 - Each tool gives each role its analogous model:
 
 ```text
-role       Claude Code          Codex                  Cursor       Grok               opencode
-main       Opus 5.5 · xhigh     GPT-6.1 Sol · xhigh    your pick    grok-4.6 · high    glm-5.3-flash · high
-scout      Sonnet 5.5 · medium  GPT-6.1 Sol · medium   Sonnet 5.5   grok-4.6 · high    glm-5.3-flash · high
-worker     Opus 5.5 · high      GPT-6.1 Sol · high     Opus 5.5     grok-4.6 · xhigh   glm-5.3 · high
-verifier   Opus 5.5 · high      GPT-6 Astra · medium   Opus 5.5     grok-4.6 · xhigh   glm-5.3 · high
-planner    Opus 5.5 · high      GPT-6 Astra · medium   Opus 5.5     grok-4.6 · xhigh   glm-5.3 · high
-clerk      Haiku 5.5 · high     none                   none         none               none
-researcher Sonnet 5.5 · high    GPT-6.1 Sol · medium   Sonnet 5.5   grok-4.6 · high    glm-5.3-flash · high
-reviewer   Opus 5.5 · high      GPT-6 Astra · medium   Opus 5.5     grok-4.6 · xhigh   glm-5.3 · high
-browser    Sonnet 5.5 · high    GPT-6.1 Sol · medium   Sonnet 5.5   grok-4.6 · high    glm-5.3-flash · high
+role       Claude Code          Codex                  Grok               opencode
+main       Opus 5.5 · xhigh     GPT-6.1 Sol · xhigh    grok-4.6 · high    glm-5.3-flash · high
+scout      Sonnet 5.5 · medium  GPT-6.1 Sol · medium   grok-4.6 · high    glm-5.3-flash · high
+worker     Opus 5.5 · high      GPT-6.1 Sol · high     grok-4.6 · xhigh   glm-5.3 · high
+verifier   Opus 5.5 · high      GPT-6 Astra · medium   grok-4.6 · xhigh   glm-5.3 · high
+planner    Opus 5.5 · high      GPT-6 Astra · medium   grok-4.6 · xhigh   glm-5.3 · high
+clerk      Haiku 5.5 · high     none                   none               none
+researcher Sonnet 5.5 · high    GPT-6.1 Sol · medium   grok-4.6 · high    glm-5.3-flash · high
+reviewer   Opus 5.5 · high      GPT-6 Astra · medium   grok-4.6 · xhigh   glm-5.3 · high
+browser    Sonnet 5.5 · high    GPT-6.1 Sol · medium   grok-4.6 · high    glm-5.3-flash · high
 ```
 
-- Cursor uses the main model you pick in the app. Grok's subagents use its default model and set only the effort.
+- Grok's subagents use its default model and set only the effort.
 
 ## Install
 
@@ -76,8 +76,8 @@ cd setup
 ## What install.sh does
 
 - Copies each tool folder into its home. A replaced file stays beside it as `<name>.bak`.
-- Merges the five settings files that the apps rewrite. Repo keys win, and the app's own keys stay.
-- Copies the skills into `~/.agents/skills` and `~/.cursor/skills`, and links them into `~/.claude/skills`.
+- Merges the three settings files that the apps rewrite. Repo keys win, and the app's own keys stay.
+- Copies the skills into `~/.agents/skills`, and links them into `~/.claude/skills`.
 - Copies `bin/quiet`, `bin/scratch`, `bin/agent-stats`, `bin/cs` and `bin/agent-browser` into `~/.local/bin`.
 - Copies `src/AGENTS.md` into `~/.local/src`, and merges `worktrunk/config.toml` into `~/.config/worktrunk/config.toml`.
 - Merges `herdr/config.toml` into `~/.config/herdr/config.toml`, and copies `herdr/status.sh` beside it. Run `herdr server reload-config` to load it in a running herdr. Copies the `repo-label` plugin into `~/.config/herdr/plugins` and links it: each workspace in `~/.local/src/<owner>/<repo>/<folder>` gets the label `<repo>`, not herdr's `main` or branch folder. When the workspace leaves `~/.local/src`, it gets herdr's label for its folder again. A name you give a workspace stays. The plugin also lists the agent sessions of each workspace under its branch in the spaces list, one row each with its state symbol and the title that the agent sets, such as the Claude Code session title, and up to 4 rows, the last `+N more`. It puts each title in the top border of its pane, and the config frames a lone pane too so that it has one; a name you give a pane with `herdr pane rename` stays. It keeps the workspaces of one repo together in the list, and one you drag out of its block goes back. A title changes when its session changes state, such as at the end of a turn, because herdr runs no plugin hook when only a title changes. herdr groups only the workspaces that `herdr worktree` opens, so the plugin does this in place of collapsible groups. `herdr plugin disable local.repo-label` turns it off.
@@ -91,7 +91,6 @@ cd setup
 ```text
 claude/            → ~/.claude             the reference: rules, settings, eight agents, hooks, status line, worklog mod (off)
 codex/             → ~/.codex              rules, config, seven agents, policy, command rules
-cursor/            → ~/.cursor             rules, seven agents, MCP, permissions
 grok/              → ~/.grok               rules, config, seven agents
 opencode/          → ~/.config/opencode    rules, config, seven agents
 skills/my-skills/  → ~/.agents/skills      skills I wrote or adapted
@@ -168,7 +167,7 @@ Git:
 - `scout`: finds the facts before a question to you. Read-only.
 - `worker`: does delegated work: research, search, multi-step tasks and code changes.
 - `verifier`: checks finished work claim by claim, with no bias to find problems. One line per claim, then a verdict. One `verifier` checks the whole diff of a plan. Without a plan, one starts only when a mistake is costly: a schema or stored data, money, login or permissions, concurrency, or an API that others use.
-- `planner`: writes 1 to 5 tickets when the work has two or more parts, and a fresh `worker` builds each one. Where the planner is read-only, as in Codex, Grok and opencode, it returns the plan and the main session saves it.
+- `planner`: writes 1 to 5 tickets when the work has two or more parts, and a fresh `worker` builds each one. In each tool the planner writes its plan file in `~/.local/state/plans` itself, and the main session shows you the plan path and its tickets.
 - `clerk`: Claude only. One narrow task on Haiku 5.5, such as a summary, a list or a count.
 - `researcher`: answers one question from the web and current docs, and gives each fact with its URL and the date of the source. Read-only.
 - `reviewer`: finds the defects in a diff or an area of code, most severe first, each with its evidence. It does not fix. Unlike `verifier`, it starts from no list of claims. One reviews each final diff, except a typo or comment fix, and then checks the fixes once, as `FIXED` or `OPEN`.
@@ -182,7 +181,6 @@ Git:
 - Claude's ask list is the source. Codex, Grok and opencode copy it in their own syntax, and each risky git write asks you first.
 - Among others, it covers resets, branch switches, rebases, amends, stashes, history rewrites, force and delete pushes, and branch, repo and release deletes.
 - Codex's prefix rules catch only the start of a command. Its rules text covers the rest.
-- The Cursor CLI has no ask list, so these commands prompt like every other command. With `--force`, they run with no prompt.
 - No tool runs a git hook.
 
 ## Why

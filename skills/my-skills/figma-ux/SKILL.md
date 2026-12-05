@@ -58,13 +58,14 @@ R4. Structure carries the intent.
 - Order: one section per flow, and frames in reading order, left to right.
 - Size: a page holds at most 200 frames. Past that, or when the user reports Figma's memory warning, propose a split by flow or platform. Replace a layer that only some variants show with a boolean property, because hidden layers cost memory.
 
-R5. Design every state, not only the happy path. Per screen: default, loading, empty, error, success, partial and long content. Per control: default, hover, focus, pressed, disabled and selected. Add each breakpoint and platform in scope. A missing state is a defect in the report.
+R5. Design every state, not only the happy path: each state that section States of `~/.agents/skills/ui-principles/references/states.md` says a screen or control owes, long content on each screen (section Data edges of the same sheet), pressed and selected on each control that can take them, and each breakpoint and platform in scope. A missing state is a defect in the report.
 
-R6. Accessible by default, to WCAG 2.2 AA:
+R6. Accessible by default, to WCAG 2.2 AA. The text contrast floors are in section Floors of `~/.agents/skills/ui-principles/references/typography.md`, and the target sizes, focus and keyboard order in sections Inputs and Floors of `~/.agents/skills/ui-principles/references/states.md`. Read them before the first design or review step. This skill adds:
 
-- Contrast of at least 4.5:1 for body text and 3:1 for large text and UI parts. No meaning carried by colour alone.
-- Targets of at least 24 by 24 px on the web, with no use of the spacing exception, so that each target also works for touch. 44 by 44 pt on iOS, and 48 by 48 dp with 8 dp between targets on Android.
-- A visible focus state, a focus order that follows reading order, and no focused element hidden by a sticky header, footer or overlay (2.4.11).
+- 3:1 for each UI part and boundary that a user needs to see (1.4.11).
+- No meaning carried by colour alone (1.4.1).
+- No focused element hidden by a sticky header, a sticky footer or an overlay (2.4.11).
+- Targets with no use of the spacing exception, so that each target also works for touch, and 8 dp between targets on Android.
 - A single-pointer alternative to each drag (2.5.7).
 - Sign-in with no memory or puzzle test: paste and password managers allowed, and a passkey or email link where possible (3.3.8).
 - Help in the same place on each screen of a flow (3.2.6), and no second entry of data that the user already gave in the flow (3.3.7).

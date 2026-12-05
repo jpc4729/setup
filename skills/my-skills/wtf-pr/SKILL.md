@@ -1,6 +1,6 @@
 ---
 name: wtf-pr
-description: "Explains what a GitHub pull request does, of any size, in a short fixed layout that a person can act on. Use when the user asks what a PR does, wants a PR breakdown, summary or explanation, or gives a PR number or URL and asks wtf it is. Not a code review: it finds no bugs and judges no style."
+description: "Explain what a GitHub pull request does, in plain words"
 argument-hint: "[PR number, URL or branch]"
 disallowed-tools: Edit, Write, NotebookEdit
 metadata:

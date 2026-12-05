@@ -9,10 +9,7 @@ permission:
   edit: deny
   task: deny
   bash:
-    "*": deny
-    "agent-browser *": allow
-    "mktemp -d*": allow
-    "scratch *": allow
+    "git *": deny
     "git status*": allow
     "git diff*": allow
     "git log*": allow
@@ -21,6 +18,7 @@ permission:
     "git ls-files*": allow
     "git grep*": allow
     "git rev-parse*": allow
+    "gh *": deny
     "gh issue view*": allow
     "gh issue list*": allow
     "gh pr view*": allow
@@ -46,7 +44,7 @@ How to check:
 Resources:
 
 - Use one headless browser and one tab. Close each tab that you open. Use `--headed`, video, a trace, the profiler, HAR or streaming only when the brief asks for it.
-- You cannot start a server. When the URL does not answer, give `FAIL` with the error for each expected result.
+- Start a server only when the URL does not answer. Run it in the background with its output in the `logs/` folder of the scratch folder, and stop it before your report.
 - Before your report, also after a failure, run `agent-browser --session <name> close`. Never use `close --all`, and never close another session. Keep the scratch folder: your report points to its screenshots.
 - Your turn ends at your first message without a tool call, and that message is your report.
 

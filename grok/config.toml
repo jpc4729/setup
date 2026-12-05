@@ -1,4 +1,10 @@
-# Grok CLI configuration — overlay merged into ~/.grok/config.toml.
+# Grok Build CLI configuration — overlay merged into ~/.grok/config.toml.
+#
+# The unified 2.x CLI merges the legacy Grok and Cursor CLIs: `grok` and
+# `agent` link to one `agent-host` binary, and so does `cursor-agent` when that
+# name is free. Install or repair it
+# with `curl -fsSL https://x.ai/cli/unified/install.sh | bash`; the installer
+# writes [cli.channels.unified] in the live file.
 #
 # install.sh merges this file over the live one. Grok rewrites the live file
 # on exit (comments go, [ui] keys of its own appear). Auth, sessions and
@@ -7,10 +13,11 @@
 # Secrets stay out: auth is ~/.grok/auth.json. Grok does not read
 # config.local.toml; a process overlay is GROK_CONFIG / GROK_CONFIG_PATH.
 #
-# Config reference: https://docs.x.ai/build/settings/reference (#toml-values)
+# Config reference: https://docs.grok.com/build/settings/reference
 # Precedence: CLI flags > env > requirements/MDM > GROK_CONFIG overlay >
 # this file > managed_config.toml > built-in defaults.
 [cli]
+channel = "unified"
 installer = "internal"
 
 [models]
@@ -54,7 +61,7 @@ timeout_secs = 120.0
 [ui]
 permission_mode = "ask"
 
-# Decouple from Claude Code AND Cursor — Grok scans only its own native sources.
+# Decouple from Claude Code and Grok Build desktop — Grok scans only its own native sources.
 # Skills come from ~/.agents/skills/, which Grok finds on its own, and rules
 # from ~/.grok/AGENTS.md; the [permission] block carries the git ask rules. Two
 # ~/.claude reads have no compat cell: the shared plugin cache (see [plugins]
@@ -67,13 +74,14 @@ permission_mode = "ask"
 skills = false    # ignore ~/.claude/skills/ and <cwd>/.claude/skills/
 rules = false     # ignore <cwd>/.claude/rules/
 agents = false    # ignore ~/.claude/ CLAUDE.md / CLAUDE.local.md
-mcps = false      # ignore ~/.claude.json MCP; plugins carry context7 + paper
+mcps = false      # ignore ~/.claude.json MCP; [mcp_servers] below carry context7 + paper
 hooks = false     # ignore ~/.claude/settings.json hooks
 sessions = true   # resume-claude is bundled; this cell lets it scan
 
-# Same decoupling rationale as [compat.claude]: ~/.cursor/ here is installed from
-# the same repo sources, so scanning it would double-load
-# the same rules/hooks. All cells default true.
+# Grok Build desktop (formerly Cursor) reads .cursor/; this repo configures
+# neither it nor ~/.cursor. A repo that carries .cursor/ dirs for its own users
+# must not load their rules, skills, MCP or hooks into the CLI. All cells
+# default true.
 [compat.cursor]
 skills = false    # ignore ~/.cursor/skills/ and <cwd>/.cursor/skills/
 rules = false     # ignore <cwd>/.cursor/rules/
@@ -89,7 +97,7 @@ sessions = false
 
 # Grok still discovers plugins under ~/.claude/plugins/ (no compat cell). Keep
 # `enabled` empty so that cache cannot register MCP. Context7 and Paper are
-# native HTTP below — one registration per host, same as Cursor and opencode.
+# native HTTP below — one registration per host, same as opencode.
 #
 # ${CONTEXT7_API_KEY} expands at load from the environment.
 # Paper answers on loopback only while Paper Desktop has a file open.
@@ -113,7 +121,7 @@ disabled = ["thermo-nuclear-code-quality-review"]
 # The git rule in code: each git, gh and wt write asks for approval. Ask wins
 # over allow (deny > ask > allow) regardless of source. Under always-approve,
 # Grok keeps the ask rules that match a shell command's segments (documented,
-# not tested on 1.0.70). The Bash entries of Claude's permissions.ask, with two
+# not tested). The Bash entries of Claude's permissions.ask, with two
 # Grok changes. `git reset*` also matches a bare `git reset`, which Grok's
 # `git reset *` glob would not match. The two `:?*` rules match a `:ref`
 # delete push. Claude has none: it reads a trailing

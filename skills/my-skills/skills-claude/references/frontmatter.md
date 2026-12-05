@@ -11,7 +11,7 @@ Claude Code reads these keys in the frontmatter of a skill's `SKILL.md`.
 - `disable-model-invocation`: when true, only the user can start the skill, by its slash command.
 - `user-invocable`: when false, the slash command is hidden, and only the model can start the skill.
 - `allowed-tools`: tools that the skill grants from the skill call until the user's next message. A listed tool runs with no permission prompt. The key removes no other tool. Write a comma-separated or space-separated string, or a YAML list.
-- `disallowed-tools`: tools that the skill denies until the user's next message. The tools stay in the model's list, and each call is denied, also in `acceptEdits` mode, so keep a prose rule as well. A comma list with spaces, such as `Edit, Write, NotebookEdit`, works. `disallowedTools` is a second name for the same key.
+- `disallowed-tools`: tools that the skill denies until the user's next message. A built-in tool stays in the model's list, a deferred MCP tool is gone from ToolSearch, and each call is denied, also in `acceptEdits` mode, so keep a prose rule as well. A comma list with spaces, such as `Edit, Write, NotebookEdit`, works. `disallowedTools` is a second name for the same key.
 - `model`: a model override, such as `haiku`, `sonnet`, `opus`, `fable`, a full model ID, or `inherit`.
 - `effort`: `low`, `medium`, `high`, `xhigh`, `max`, or an integer.
 - `context`: `inline`, the default, puts the body in the current conversation. With `context: fork` and `agent`, the skill runs as a forked agent of that type. A fork runs in the background and reports back as a task notification, and `background: false` makes the caller wait.
@@ -35,10 +35,12 @@ When the frontmatter does not parse, the skill loads with every key dropped and 
 - `${CLAUDE_PROJECT_DIR}`: the folder of the project.
 - `${CLAUDE_SESSION_ID}`: the ID of the current session.
 - `${CLAUDE_EFFORT}`: the effort level that the skill runs at.
-- `` !`command` ``: Claude Code runs the command when the skill starts, and puts its output in the body. The `disableSkillShellExecution` setting turns this off, so say what to do when the output is missing.
+- `` !`command` ``: Claude Code runs the command when the skill starts, and puts its output in the body. The `disableSkillShellExecution` setting turns this off, and Grok never runs it and gives the line to the model as written, so say what to do when the output is missing.
 
 ## Other homes
 
 - A home ignores a key that it does not know. It is never an error, so a typo in a key fails with no message. `claude plugin validate --strict` does not report it either.
-- `disable-model-invocation: true` works in Claude Code, Cursor and Grok. Codex reads `policy.allow_implicit_invocation: false` in `agents/openai.yaml` instead, so set both.
-- `paths` works in Claude Code and Cursor. `argument-hint`, `allowed-tools`, `model` and `effort` work in Claude Code and Grok.
+- `disable-model-invocation: true` works in Claude Code and Grok. Codex reads `policy.allow_implicit_invocation: false` in `agents/openai.yaml` instead, so set both. OpenCode reads neither: a `deny` for the skill under `permission.skill` in its config hides the skill from the model, and `/name` still runs it.
+- `paths` works only in Claude Code. `argument-hint`, `allowed-tools`, `user-invocable`, `model` and `effort` work in Claude Code and Grok.
+- Grok reads `when-to-use`, not `when_to_use`, and Codex and OpenCode read neither, so a trigger in `when_to_use` reaches only Claude Code.
+- Grok fills `$ARGUMENTS`, `$N`, `${CLAUDE_SKILL_DIR}` and `${CLAUDE_SESSION_ID}` only when the user starts the skill by name. When the model loads the skill, the body reaches it with no placeholder filled.

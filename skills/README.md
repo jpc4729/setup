@@ -1,6 +1,6 @@
 # skills
 
-Every skill in this setup. `./install.sh` copies each skill folder into `~/.agents/skills` and `~/.cursor/skills`, and links it into `~/.claude/skills`, so one copy serves every tool. This README stays in the repo.
+Every skill in this setup. `./install.sh` copies each skill folder into `~/.agents/skills`, and links it into `~/.claude/skills`, so one copy serves every tool. This README stays in the repo.
 
 ## my-skills
 
@@ -35,6 +35,6 @@ Skills from upstream, pinned in [`../skills-lock.json`](../skills-lock.json), ea
 
 ## Start rules
 
-- Each skill in `my-skills`, and `grilling`, starts only when you type its name: `disable-model-invocation: true` for Claude Code, Cursor and Grok, and `allow_implicit_invocation: false` for Codex. opencode ignores those flags, and denies each skill that `claude/settings.json` sets to `user-invocable-only`.
+- Each skill in `my-skills`, and `grilling`, starts only when you type its name: `disable-model-invocation: true` for Claude Code and Grok, and `allow_implicit_invocation: false` for Codex. opencode ignores those flags, and `opencode/opencode.jsonc` denies each skill that `claude/settings.json` sets to `user-invocable-only` and each skill with `disable-model-invocation: true`.
 - The model can start `agent-browser`, the four `ponytail` skills and `security-audit` by itself. Claude Code loads only their names.
-- `thermo-nuclear-code-quality-review` is off in every tool but Cursor, which has no switch for it.
+- `thermo-nuclear-code-quality-review` is off in every tool. opencode still runs it when you type `/thermo-nuclear-code-quality-review`.

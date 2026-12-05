@@ -37,7 +37,7 @@
   // Rules come from ~/.config/opencode/AGENTS.md, which opencode reads before
   // it falls back to ~/.claude/CLAUDE.md. Edit opencode/AGENTS.md.
 
-  // One registration per host, the same posture as Cursor's mcp.json: opencode
+  // One registration per host, the same posture as Grok's config.toml: opencode
   // ships no paper or context7 plugin, so this block is the only registration
   // for either. Both are remote streamable-HTTP, so no npx/node process per
   // session.
@@ -72,11 +72,17 @@
     "edit": "allow",
     "webfetch": "allow",
     "external_directory": {
-      "*": "ask"
+      "*": "ask",
+      // Scratch folders from `scratch <slug>`, as the rules files require.
+      "/tmp/agents/*": "allow",
+      // macOS /tmp is a link to /private/tmp.
+      "/private/tmp/agents/*": "allow"
     },
     // The model can't load these skills, and `/name` still runs them. The
-    // first two are the `user-invocable-only` entries of Claude's
-    // skillOverrides; `thermo-nuclear-code-quality-review` is its `off`
+    // first group is the `user-invocable-only` entries of Claude's
+    // skillOverrides. The second is each skill with
+    // `disable-model-invocation: true`, which opencode does not read.
+    // `thermo-nuclear-code-quality-review` is also skillOverrides' `off`
     // entry, which opencode can't hide from `/`.
     "skill": {
       "changelist": "deny",
@@ -89,7 +95,14 @@
       "skills-claude": "deny",
       "ui-principles": "deny",
       "wtf-pr": "deny",
-      "thermo-nuclear-code-quality-review": "deny"
+
+      "context-doctor": "deny",
+      "handoff": "deny",
+      "retro": "deny",
+      "thermo-nuclear-code-quality-review": "deny",
+      "ui-refs": "deny",
+      "verify-setup": "deny",
+      "wayfinder": "deny"
     },
 
     // This list is the whole of opencode's git enforcement; no home runs a

@@ -1,6 +1,6 @@
 ---
 name: wayfinder
-description: "Charts an idea too big for one session as a map of open decisions in a local file, then resolves one decision per session until the way to the goal is clear."
+description: "Map a big idea's open decisions and settle one per session"
 argument-hint: "[idea | map path [question]]"
 disable-model-invocation: true
 metadata:
@@ -9,7 +9,7 @@ metadata:
 
 # Wayfinder
 
-Find the way to a goal that is too big and too unclear for one session. Decide; do not build. The map is done when nothing is left to decide before the work starts. When you want to start the work, the map is probably done.
+Find the way to a goal that is too big and too unclear for one session. Decide; do not build. The map is done when nothing is left to decide before the work starts. When you want to start the work, the map is probably done. With no argument, work on the only map for this repo, as Work step 1 says; when there is none, ask for the idea.
 
 ## The map
 
@@ -46,7 +46,7 @@ Notes: <constraints, sources to read, standing preferences>
 
 - `ask`: only the user can decide. Ask one question at a time, with the options, the evidence and your pick. Never answer for the user.
 - `research`: a fact from code, docs, data or the web. Find it yourself and record the source.
-- `try`: the question is how something looks or behaves. Make a cheap, rough sample (a sketch, a stub, a sample output) under one `mktemp -d` directory, show it, and let the user decide.
+- `try`: the question is how something looks or behaves. Make a cheap, rough sample (a sketch, a stub, a sample output) in the folder that `scratch <slug>` prints, show it, and let the user decide.
 - `task`: a step that must happen before a decision, such as access, an account or sample data. Do it when you can; else give the user numbered steps. Record what was done and the facts that later questions need.
 
 ## Chart (argument: an idea)
@@ -67,3 +67,7 @@ Notes: <constraints, sources to read, standing preferences>
 6. Stop after one question; `research` questions are the exception. Report the decision and the next open question.
 
 When Open and Fog are empty, the way is clear. Say so, and name the next step: the work itself, or the `planner`, with this map's path, for more than one sitting. Delete the map only when the user asks.
+
+## User request
+
+$ARGUMENTS

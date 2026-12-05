@@ -1,6 +1,6 @@
 ---
 name: paper-use
-description: "Structures, builds, mirrors and audits Paper design files: pages with owners, tokens, prototypes on top of shipped code, and the designer loops."
+description: "Structure, build, mirror and audit Paper design files"
 argument-hint: "[request, page or flow]"
 metadata:
   short-description: "Structure, mirror and audit Paper files"
@@ -8,13 +8,13 @@ metadata:
 
 # Paper Use
 
-The scope here is structure: file identity, page purpose, canvas order, naming at five levels, token discipline, and the audit that proves the file is clean. Nothing here decides how a design looks.
+This skill structures, builds, mirrors and audits Paper design files through the Paper MCP. Its scope is structure: file identity, page purpose, canvas order, naming at five levels, token discipline, and the audit that proves the file is clean. Nothing here decides how a design looks. A run is done when the ledger of L11 is out, or, for an audit or a review, its report.
 
 ## Scope, and what overrules this
 
 - Visual direction, palette, mood, type scale, review checkpoints → the Paper MCP guide, `get_guide({ topic: "paper-mcp-instructions" })`. It wins on taste.
 - Exporting a design to code → read the exact values with `get_jsx`, `get_computed_styles` and `get_fill_image`, never from a screenshot, pass `includeNodeIds: false` to `get_jsx` for code that ships, and follow the conventions of the target codebase.
-- An established convention in the file overrules the templates here: read the file first, and never restyle a file that has one. The agent instructions page writes the file's conventions down (`references/agent-instructions.md`).
+- An established convention in the file overrules the templates here, and you keep it rather than restyle the file. The agent instructions page writes the file's conventions down (`references/agent-instructions.md`).
 
 ## The core, whatever the project
 
@@ -34,7 +34,7 @@ All work goes through the `paper` MCP server against the file open in the user's
 
 The guide, loaded in step 1 of Session start, owns the design brief format, the `write_html` rules, the review checkpoints, typography units and image generation, and the tool descriptions repeat the hard limits. This section adds only what neither says.
 
-### Session start: every session, in this order, no shortcuts
+### Session start: every session, in this order
 
 1. Load the guide before any other Paper tool, once per session: `get_guide({ topic: "paper-mcp-instructions" })`. Load it again once a long thread may have dropped it. Other topics on demand: `mobile-status-bar`, `image-generation`, and `figma-import` only when a Figma MCP server is connected.
 2. `get_basic_info({ fileId?, pageId? })` reads the pages, artboards, fonts and tokens of any page, not only the one in view.
@@ -45,10 +45,8 @@ The guide, loaded in step 1 of Session start, owns the design brief format, the 
 ### On top of the guide
 
 - The design brief goes out with the L10 structural plan, never instead of it.
-- `get_screenshot` takes a `nodeId`: the artboard or the group, never "the page". Use the default scale 1, and scale 2 only to read small text; for more detail, capture a child node.
-- `update_styles` returns the styles it dropped under `ignoredStyles`. Read that key after every call; a style listed there did not apply.
-- `find_nodes` by computed style, token or text is the only mechanical way to find a hardcoded value.
-- `finish_working_on_nodes` is mandatory in every session that wrote anything.
+- `get_screenshot` takes the `nodeId` of the artboard or the group, never "the page".
+- Read `ignoredStyles` after every `update_styles` call: a style listed there did not apply.
 
 ### Targeting
 
@@ -62,7 +60,7 @@ The guide, loaded in step 1 of Session start, owns the design brief format, the 
 
 Eleven laws. The concern in each is tool-independent; only the mechanism below it is Paper's.
 
-L1: File boundary. One project, one file, named for the project. Paper tokens are file-level and never sync between files, so a second file forks the design system permanently: there is no library and no publishing that could heal it. Never `create_file` for a project that already has one. Split only when a separate product ships. One exception: a redesign of the token set itself gets a disposable clone, `<Project> — <Initiative>`, created only after a yes, declared in the main file's Index, and archived with `archive_resources` once the redesign ships, after a yes that names it: no tool deletes a file (`references/prototypes.md`).
+L1: File boundary. One project, one file, named for the project. Paper tokens are file-level and never sync between files, so a second file forks the design system permanently: there is no library and no publishing that could heal it. Never `create_file` for a project that already has one. Split only when a separate product ships. One exception: a redesign of the token set itself gets a disposable clone, named for the project and the initiative (`references/naming.md`, File), created only after a yes, declared in the main file's Index, and archived with `archive_resources` once the redesign ships, after a yes that names it: no tool deletes a file (`references/prototypes.md`).
 
 L2: A page is one purpose and one owner. Paper gives one level of container above the artboard, so the page carries every separation the project needs. New content goes on the page whose purpose covers it, or on a new page created for a new purpose, never on whatever page happens to be open. Once a product is mirrored, each page is code-owned or design-owned, the Index says which, and an agent never hand-edits a code-owned page. Taxonomy: `references/page-taxonomy.md`.
 
@@ -128,13 +126,13 @@ Nine steps.
 
 ## Naming, in one screen
 
+Read `references/naming.md` before you name a file, a page or an artboard: it holds the grammar, the separators, the ordinals and worked examples.
+
 - File: `<Project>`. Nothing else.
-- Page: `[NN · ]<Purpose>`. A noun phrase for a purpose or a flow. Not a status, not a person, not a date. A platform word only when platforms diverge: `10 · Web — Checkout`. A prototype: `50 · Proto — <Initiative>`. The icon of a page that is not a flow, and the dividers between bands: `references/page-taxonomy.md`.
-- Artboard: `NN · <Surface> — <state>`. Zero-padded ordinal, unique within the page, under 50 characters.
+- Page: an optional ordinal, an optional qualifier, then the purpose, with the separators of `references/naming.md`. The purpose is a noun phrase for a purpose or a flow. Not a status, not a person, not a date. A platform word is the qualifier only when platforms diverge, and `Proto` is the qualifier of a prototype, with the initiative as its purpose. The icon of a page that is not a flow, and the dividers between bands: `references/page-taxonomy.md`.
+- Artboard: a zero-padded ordinal, the surface and its state. The ordinal is unique within the page, and the name is under 50 characters.
 - Layer: the role in domain words, such as `Header`, `Total row`, `Empty state`. Never `Frame 12`, never the style (`Blue box`), never a copy of its own text.
 - Token: the Tailwind v4 namespace for its Paper type, semantic before palette, such as `--color-surface`, `--color-on-surface`, `--text-title-md`, `--spacing-lg`. A `fontSize` token is `--text-*`, never `--font-size-*`. A prototype's token carries `proto-` and its initiative's slug after the namespace: `--color-proto-checkout-accent`. A second theme's token carries the theme: `--color-dark-surface`.
-
-Grammar, separators, ordinals and worked examples: `references/naming.md`.
 
 ## Files
 
@@ -152,3 +150,7 @@ Grammar, separators, ordinals and worked examples: `references/naming.md`.
 - `references/review.md`: the flow review (audit board with screenshots and numbered issues, notes, redesigns stacked under each screen, the decisions board, rounds).
 - `references/iterate.md`: the designer's loops (explore and consolidate, revise from comments, tweak the selection, present).
 - `references/prototypes.md`: code-owned and design-owned pages, the prototype lifecycle, the token trap, the redesign file.
+
+## User request
+
+$ARGUMENTS

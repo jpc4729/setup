@@ -50,4 +50,5 @@ Request words: `plan only`: stop after step 2. `ask first`: in step 1, give opti
 
 - Read anything. Run a git command that writes, or open a pull request, only when I ask for that action. One ask to commit or push covers a run of work. Each other write, such as `fetch`, `pull`, `stash`, `reset` or `rebase`, needs its own ask. Never run a write to ask me through its permission prompt. Write Conventional Commits: `type(scope): summary`.
 - Change the branch in this folder or make a worktree only when I ask: other agents work here too. Tell me when work needs its own branch. Never start an agent with worktree isolation.
+- In a checkout under `~/.local/src`, read `~/.local/src/AGENTS.md` first. It has the folder layout and the branch names.
 - When I refuse a command, or the deny list blocks one, do not try another form of it.

@@ -1,6 +1,6 @@
 ---
 name: intent
-description: "Writes, aligns, audits, checks and verifies intent trees (.tree): what a product, a contract or a function should do, at any zoom, for humans to confirm and agents to prove."
+description: "Write, align, audit, check or verify intent trees (.tree)"
 argument-hint: "[map | write | align | audit | check | verify [static] | tests] [area, path or feature]"
 metadata:
   short-description: "Intent trees humans align on and agents check"
@@ -8,11 +8,13 @@ metadata:
 
 # Intent
 
-An intent tree states what the software should do, branch by branch, in words a human can confirm. Humans read the trees to agree on intent. Agents write them from talk, docs and code, keep them true, and check the software against them. A behaviour missing from the trees either does not exist or nobody has decided it.
+An intent tree states what the software should do, branch by branch, in words a human can confirm. Humans read the trees to agree on intent. Agents write them from talk, docs and code, keep them true, and check the software against them. A run is done when the last step of its mode is done.
 
-Code shows what the software does. A tree states what it should do. The gap between them is the finding. Never encode an unconfirmed assumption as a branch: the tree then looks complete, a human skims past it, and every check proves the wrong thing. Ask instead.
+## A tree states what the software should do
 
-Read `references/notation.md` before you write or edit a tree.
+A behaviour missing from the trees either does not exist or nobody has decided it. Code shows what the software does. A tree states what it should do. The gap between them is the finding. Never encode an unconfirmed assumption as a branch: the tree then looks complete, a human skims past it, and every check proves the wrong thing. Ask instead.
+
+Read `references/notation.md` before you write or edit a tree. `scripts/trees` is the script in this skill's folder, `${CLAUDE_SKILL_DIR}/scripts/trees`. Call it by that full path from the repo root, so the paths you pass it resolve.
 
 ## Decide the shape
 
@@ -79,6 +81,7 @@ With no mode named, pick from the request:
 - "Is it consistent?" → `audit`.
 - "Does it work?" → `check`.
 - "How sure are we?" → `verify`.
+- No argument and no request in this conversation → `map`.
 
 Every mode starts by finding the home: look for an index next to `.tree` files, or a root index that lists homes, before you create anything.
 
@@ -147,7 +150,7 @@ At `outline` depth the checklist holds only the smoke path and the top refusals.
 5. A behaviour that differs by place gets its own tree in the same unit, two blank lines apart.
 6. A child carries `// REFINES: <parent root> > <outcome>` under its root, and lives in the area whose readers own its decisions.
 7. Add the unit to its area card.
-8. Run `scripts/trees lint <file>` from this skill's directory and fix every diagnostic.
+8. Run `scripts/trees lint <file>` and fix every diagnostic.
 
 ### 4. Review
 
@@ -209,3 +212,7 @@ Turn trees into test code the suite runs. First read two or three existing test 
 - An aligned tree wins over code: when they disagree, the code is wrong until the user says otherwise. A draft wins over nothing.
 - Trees hold intent, never status. `// DRAFT:` is the only state a tree carries. What is built, passing or verified lives in `check` and `verify` reports.
 - The index states these rules for every agent that reads the repo. Offer one line for the repo's `AGENTS.md` that points at the home. Never write it unasked.
+
+## User request
+
+$ARGUMENTS

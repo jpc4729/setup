@@ -76,7 +76,7 @@ cd setup
 ## What install.sh does
 
 - Copies each tool folder into its home. A replaced file stays beside it as `<name>.bak`.
-- Merges the three settings files that the apps rewrite. Repo keys win, and the app's own keys stay.
+- Merges the three settings files that the apps rewrite. Repo keys win, and the app's own keys stay, except the keys this repo dropped, such as `personality` in Codex and `permission.deny` in Grok.
 - Copies the skills into `~/.agents/skills`, and links them into `~/.claude/skills`.
 - Copies `bin/quiet`, `bin/scratch`, `bin/agent-stats`, `bin/cs` and `bin/agent-browser` into `~/.local/bin`.
 - Copies `src/AGENTS.md` into `~/.local/src`, and merges `worktrunk/config.toml` into `~/.config/worktrunk/config.toml`.

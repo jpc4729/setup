@@ -55,6 +55,7 @@ browser    Sonnet 5.5 · high    GPT-6.2 Sol · medium   grok-4.6 · high    glm
 ```
 
 - Grok's subagents use its default model and set only the effort.
+- Codex runs `/review` on GPT-6.2 Astra, and the desktop app opens it in a separate chat. Codex replies at low verbosity, has memories and analytics off, and its status line shows the folder, branch, model, effort, context left and usage limits.
 
 ## Install
 
@@ -128,6 +129,7 @@ Git:
 - Reads are free. A git write or a pull request waits for your ask. One ask to commit or push covers a run of work, and each other write needs its own ask.
 - An agent changes the branch in the session's folder or makes a worktree only when you ask.
 - Agents and subagents work in the session's folder and branch, and an agent tells you when work needs its own branch. Claude also denies worktree isolation.
+- Codex sets `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR` and `GIT_MERGE_AUTOEDIT` for its shell, so an agent's git command never waits in an editor. The Codex desktop app writes Conventional Commit messages and pull request text with no generated-by or co-author line. These settings control only the text that the model writes: the app can still add its own `Co-authored-by` trailer.
 
 ## Worktrees
 

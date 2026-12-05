@@ -43,15 +43,15 @@ My agent setup, Claude Code first. I build and tune it in Claude Code. Codex, Gr
 
 ```text
 role       Claude Code          Codex                  Grok               opencode
-main       Opus 5.5 · xhigh     GPT-6.1 Sol · xhigh    grok-4.6 · high    glm-5.3-flash · high
-scout      Sonnet 5.5 · medium  GPT-6.1 Sol · medium   grok-4.6 · high    glm-5.3-flash · high
-worker     Opus 5.5 · high      GPT-6.1 Sol · high     grok-4.6 · xhigh   glm-5.3 · high
-verifier   Opus 5.5 · high      GPT-6 Astra · medium   grok-4.6 · xhigh   glm-5.3 · high
-planner    Opus 5.5 · high      GPT-6 Astra · medium   grok-4.6 · xhigh   glm-5.3 · high
+main       Opus 5.5 · xhigh     GPT-6.2 Astra · high   grok-4.6 · high    glm-5.3-flash · high
+scout      Sonnet 5.5 · medium  GPT-6.2 Sol · medium   grok-4.6 · high    glm-5.3-flash · high
+worker     Opus 5.5 · high      GPT-6.2 Sol · high     grok-4.6 · xhigh   glm-5.3 · high
+verifier   Opus 5.5 · high      GPT-6.2 Astra · high   grok-4.6 · xhigh   glm-5.3 · high
+planner    Opus 5.5 · high      GPT-6.2 Astra · high   grok-4.6 · xhigh   glm-5.3 · high
 clerk      Haiku 5.5 · high     none                   none               none
-researcher Sonnet 5.5 · high    GPT-6.1 Sol · medium   grok-4.6 · high    glm-5.3-flash · high
-reviewer   Opus 5.5 · high      GPT-6 Astra · medium   grok-4.6 · xhigh   glm-5.3 · high
-browser    Sonnet 5.5 · high    GPT-6.1 Sol · medium   grok-4.6 · high    glm-5.3-flash · high
+researcher Sonnet 5.5 · high    GPT-6.2 Sol · medium   grok-4.6 · high    glm-5.3-flash · high
+reviewer   Opus 5.5 · high      GPT-6.2 Astra · high   grok-4.6 · xhigh   glm-5.3 · high
+browser    Sonnet 5.5 · high    GPT-6.2 Sol · medium   grok-4.6 · high    glm-5.3-flash · high
 ```
 
 - Grok's subagents use its default model and set only the effort.

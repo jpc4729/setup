@@ -11,17 +11,18 @@
 
 # Full Access for ordinary work; explicit prompt rules still require approval.
 approval_policy = "on-request"
-model = "gpt-6.1-sol"
-model_reasoning_effort = "xhigh"
+model = "gpt-6.2-astra"
+review_model = "gpt-6.2-astra"
+model_reasoning_effort = "high"
+model_verbosity = "low"
 sandbox_mode = "danger-full-access"
 service_tier = "default"
-personality = "pragmatic"
 
-# 7/10 quality profile: Sol/xhigh for the main session, Sol/high for ordinary
-# agents, Sol/medium for scouting, and Astra/medium for planning and verification.
+# Use Sol for routine subagents. The planner, reviewer and verifier select
+# Astra in their agent files.
 [agents]
 enabled = true
-default_subagent_model = "gpt-6.1-sol"
+default_subagent_model = "gpt-6.2-sol"
 default_subagent_reasoning_effort = "high"
 max_concurrent_threads_per_session = 3
 
@@ -30,6 +31,28 @@ max_concurrent_threads_per_session = 3
 [[skills.config]]
 name = "thermo-nuclear-code-quality-review"
 enabled = false
+
+[analytics]
+enabled = false
+
+[features]
+memories = false
+
+[shell_environment_policy.set]
+GIT_EDITOR = "true"
+GIT_MERGE_AUTOEDIT = "no"
+GIT_SEQUENCE_EDITOR = "true"
+
+[tui]
+show_tooltips = false
+status_line = [
+  "current-dir",
+  "git-branch",
+  "model-with-reasoning",
+  "context-remaining",
+  "five-hour-limit",
+  "weekly-limit",
+]
 
 # Remote streamable-HTTP endpoint: no local npx/node process per session, and
 # sidesteps codex's stdio MCP process leak (openai/codex#26984).
@@ -60,6 +83,9 @@ enabled = false
 enabled = false
 
 [desktop]
+reviewDelivery = "detached"
+git-commit-instructions = "Write a Conventional Commit in the form type(scope): summary. Omit Generated with and Co-Authored-By trailers."
+git-pr-instructions = "Omit generated-by and co-author attribution."
 appearanceDarkCodeThemeId = "dracula"
 appearanceLightCodeThemeId = "vscode-plus"
 

@@ -21,6 +21,6 @@ Report:
   - `CHOICES:` each open choice, its options, and the option the evidence points to, with the evidence.
   - `RISK:` what the work could break and who it affects, or none found.
 '''
-model = "gpt-6.1-sol"
+model = "gpt-6.2-sol"
 model_reasoning_effort = "medium"
 name = "scout"

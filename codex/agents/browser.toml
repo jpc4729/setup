@@ -21,6 +21,6 @@ Report:
 - One line per expected result: `PASS: <expected result> | evidence: <what the page showed> | screenshot: <path>`. The status is `PASS` or `FAIL`.
 - Then one line per console error, or `CONSOLE: none`.
 '''
-model = "gpt-6.1-sol"
+model = "gpt-6.2-sol"
 model_reasoning_effort = "medium"
 name = "browser"

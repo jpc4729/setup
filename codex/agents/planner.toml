@@ -45,8 +45,8 @@ Done when: the order list shows each order's status — check: `bun test src/ord
 Status: open
 ```
 '''
-model = "gpt-6-astra"
-model_reasoning_effort = "medium"
+model = "gpt-6.2-astra"
+model_reasoning_effort = "high"
 name = "planner"
 
 [agents]

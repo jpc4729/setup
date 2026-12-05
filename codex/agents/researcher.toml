@@ -14,6 +14,6 @@ Report:
 - Then one line for each fact, with its URL and the date of the source.
 - Then `UNSURE:` one line for each conflict, stale or unconfirmed fact, with the reason. Omit it when there are none.
 '''
-model = "gpt-6.1-sol"
+model = "gpt-6.2-sol"
 model_reasoning_effort = "medium"
 name = "researcher"

@@ -39,6 +39,6 @@ Report:
 - For a question: the answer with `path:line` evidence, and each number with the command that produced it.
 - Write results, not steps.
 '''
-model = "gpt-6.1-sol"
+model = "gpt-6.2-sol"
 model_reasoning_effort = "high"
 name = "worker"

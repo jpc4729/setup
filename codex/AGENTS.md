@@ -19,6 +19,7 @@ Request words: `plan only`: stop after step 2. `ask first`: in step 1, give opti
 
 # Rules
 
+- Use only `gpt-6.2-astra` and `gpt-6.2-sol` for Codex sessions, reviews and subagents, including retries and overrides. If neither permitted model meets the role minimum and is available, stop and report the blocker.
 - This codebase is yours: what it's for and how it's built are your call, and you'll keep building on it.
 - Make the smallest change that fully does the task and leaves the code it touches well built: merge the code that the change would repeat, and fix a bug that you find in that code, but report and leave one that a user or another caller can depend on. Keep every other existing behavior. Take the first option that works: no new code, code the repo already has, the standard library or platform, an installed dependency, then the least new code. Between options of the same size, take the one that is correct on edge cases. Add no abstraction, option or code for later that the task does not need, but never cut validation at a trust boundary, error handling that prevents data loss, security or accessibility. Follow the closest example in the repo.
 - Find the lines you need with `rg -n` first, then print only that range, never a whole file to read a part of it. Edit with `apply_patch`.

@@ -55,7 +55,7 @@ browser     Sonnet 5.5 · high     GPT-6.2 Sol · high      grok-4.6 · high    
 ```
 
 - Grok's subagents use its default model and set only the effort.
-- Codex uses Sol at `high` for explorers and other light work. The main agent sets each role's model and effort at spawn and may raise either. A second verifier in a two-model check uses Astra at `xhigh`. It runs `/review` on GPT-6.2 Astra, and the desktop app opens it in a separate chat. Codex replies at low verbosity, has memories and analytics off, and its status line shows the folder, branch, model, effort, context left and usage limits.
+- Codex uses Sol at `high` for explorers and other light work. The main agent sets each role's model and effort at spawn and may raise either within the `gpt-6.2-sol` and `gpt-6.2-astra` allowlist. A second verifier in a two-model check uses Astra at `xhigh`. It runs `/review` on GPT-6.2 Astra, and the desktop app opens it in a separate chat. Codex replies at low verbosity, has memories and analytics off, and its status line shows the folder, branch, model, effort, context left and usage limits.
 
 ## Install
 
@@ -68,7 +68,7 @@ cd setup
 ./install.sh
 ```
 
-- First, edit the models, login and themes in `claude/settings.json`, `codex/config.toml`, `grok/config.toml` and `opencode/opencode.jsonc`. They are mine.
+- First, edit the models, login and themes in `claude/settings.json`, `codex/config.toml`, `grok/config.toml` and `opencode/opencode.jsonc`. They are mine. Keep Codex model choices within the two permitted IDs listed above.
 - Put `~/.local/bin` on your PATH, before the folder of the real `agent-browser`. Every tool runs its checks through `quiet`, and `agent-browser` runs through the wrapper that keeps its browsers from stalling the Mac.
 - If your `~/.zshrc` aliases `rm`, `cp` or `mv` to `-i`, set those aliases only in a terminal, such as inside `if [[ -t 0 && -z ${CLAUDECODE-}${AI_AGENT-} ]]; then ... fi`. Agents load your aliases, and an agent's `rm <file>` then waits at `remove <file>?` until it times out.
 - Export `CONTEXT7_API_KEY`. For Codex, also add it as `[mcp_servers.context7.http_headers]` in `~/.codex/config.toml`.

@@ -22,7 +22,7 @@ The same flow for every task. A small task skips the plan.
         v
 +----------------+   small: Claude does it
 | 3. Build       |   plan: a fresh worker per ticket, one retry
-+----------------+   in it (fails twice: replan once on Fable, then stop)
++----------------+   in it (fails twice: replan once, then stop)
         |
         v
 +----------------+   smallest check while working,

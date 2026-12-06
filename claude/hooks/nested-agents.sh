@@ -7,7 +7,9 @@ set -euo pipefail
 # the rule lives here. A `model` override is refused too, because it outranks
 # the agent's own `model`. The main session (no agent_id) may start any agent
 # on Fable, but only with `Fable: <reason>` as the first line of the brief,
-# the Fable rule in CLAUDE.md. No subagent may start an agent on Fable. Every
+# the Fable rule in CLAUDE.md. It starts the planner, which always runs on
+# Fable, with no model or effort override, so a Fable call's `effort: medium`
+# cannot lower it. No subagent may start an agent on Fable. Every
 # other agent keeps its usual Agent tool. Exit 2 blocks the call and shows the
 # reason to the agent that made it. Any other failure, such as bad JSON or no
 # jq, lets the call through: this gate limits spend, and a broken gate must
@@ -18,7 +20,9 @@ reason=$(jq -r '
   (.tool_input.subagent_type // "" | if . == "" then "general-purpose" else . end) as $type
   | (if .agent_type | IN("worker", "verifier") then ["clerk", "browser"] else ["clerk"] end) as $allowed
   | if (.agent_id // "") == "" then
-    if (.tool_input.model // "" | test("fable"; "i") | not) then empty
+    if $type == "planner" and ((.tool_input.model // "") != "" or (.tool_input.effort // "") != "") then
+      "Start the planner without a model or effort override. It always runs on Fable at its own effort."
+    elif (.tool_input.model // "" | test("fable"; "i") | not) then empty
     elif (.tool_input.prompt // "" | split("\n")[0] | test("^Fable: \\S") | not) then
       "Make `Fable: <reason>` the first line of the brief, with a reason from the Fable rule in CLAUDE.md, or start the \($type) without the model override. It runs on its own model."
     else empty end

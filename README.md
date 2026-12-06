@@ -3,9 +3,9 @@
 My agent setup, Claude Code first. I build and tune it in Claude Code. Codex, Grok and opencode get the same rules, git approval rules, subagents and skills, each in its own syntax and on its analogous models. Grok is the unified Grok Build CLI 2.x. This setup does not configure the Grok Build desktop app, formerly Cursor.
 
 ```text
-              CLAUDE CODE SUBAGENTS · OPUS 5.5 + SONNET 5.5 + HAIKU 5.5
+        CLAUDE CODE SUBAGENTS · FABLE 5.2 + OPUS 5.5 + SONNET 5.5 + HAIKU 5.5
 
-                        Opus 5.5 · xhigh · main session
+                        Opus 5.5 · high · main session
                                       |
         one flow for every task: understand, plan, build, check, review once,
                     report. A small task skips the plan.
@@ -14,7 +14,7 @@ My agent setup, Claude Code first. I build and tune it in Claude Code. Codex, Gr
           |                   |                   |                   |
         scout              planner              worker             verifier
           |                   |                   |                   |
-  Sonnet 5.5 · medium  Opus 5.5 · high     Opus 5.5 · high     Opus 5.5 · high
+   Opus 5.5 · medium  Fable 5.2 · high    Opus 5.5 · high     Opus 5.5 · xhigh
           |                   |                   |                   |
    facts before a       1-5 tickets for     builds a ticket   checks claims on
   question to you      work with 2+ parts    or a task       a plan or a costly
@@ -26,12 +26,12 @@ My agent setup, Claude Code first. I build and tune it in Claude Code. Codex, Gr
             a reviewer on each diff except a typo or comment fix,
                  one fix round, a report, and never a score
 
-  by kind of work: researcher (Sonnet 5.5 · high) for the web, reviewer (Opus 5.5 ·
+   by kind of work: researcher (Opus 5.5 · high) for the web, reviewer (Opus 5.5 ·
          high) for defects, browser (Sonnet 5.5 · high) for a real browser
 
   scout, planner and reviewer can start a Haiku 5.5 clerk, and worker and verifier
           a clerk or a browser. No subagent can start any other agent.
-          Map with Sonnet. Read with Haiku. Write and judge with Opus.
+  Plan with Fable. Map, write and judge with Opus. Read with Haiku. Browse with Sonnet.
 ```
 
 ## Claude Code first
@@ -44,12 +44,12 @@ My agent setup, Claude Code first. I build and tune it in Claude Code. Codex, Gr
 ```text
 role        Claude Code          Codex                   Grok               opencode
 main        Opus 5.5 · high       GPT-6.2 Astra · medium  grok-4.6 · high    glm-5.3-flash · high
-scout       Sonnet 5.5 · medium   GPT-6.2 Sol · high      grok-4.6 · high    glm-5.3-flash · high
+scout       Opus 5.5 · medium     GPT-6.2 Sol · high      grok-4.6 · high    glm-5.3-flash · high
 worker      Opus 5.5 · high       GPT-6.2 Sol · xhigh     grok-4.6 · xhigh   glm-5.3 · high
-verifier    Opus 5.5 · high       GPT-6.2 Sol · xhigh     grok-4.6 · xhigh   glm-5.3 · high
-planner     Opus 5.5 · high       GPT-6.2 Astra · high    grok-4.6 · xhigh   glm-5.3 · high
+verifier    Opus 5.5 · xhigh      GPT-6.2 Sol · xhigh     grok-4.6 · xhigh   glm-5.3 · high
+planner     Fable 5.2 · high      GPT-6.2 Astra · high    grok-4.6 · xhigh   glm-5.3 · high
 clerk       Haiku 5.5 · high      none                    none               none
-researcher  Sonnet 5.5 · high     GPT-6.2 Sol · high      grok-4.6 · high    glm-5.3-flash · high
+researcher  Opus 5.5 · high       GPT-6.2 Sol · high      grok-4.6 · high    glm-5.3-flash · high
 reviewer    Opus 5.5 · high       GPT-6.2 Sol · xhigh     grok-4.6 · xhigh   glm-5.3 · high
 browser     Sonnet 5.5 · high     GPT-6.2 Sol · high      grok-4.6 · high    glm-5.3-flash · high
 ```
@@ -178,7 +178,7 @@ Git:
 - `researcher`: answers one question from the web and current docs, and gives each fact with its URL and the date of the source. Read-only.
 - `reviewer`: finds the defects in a diff or an area of code, most severe first, each with its evidence. It does not fix. Unlike `verifier`, it starts from no list of claims. One reviews each final diff, except a typo or comment fix, and then checks the fixes once, as `FIXED` or `OPEN`.
 - `browser`: checks a web page or app in a real browser with the `agent-browser` CLI, and gives PASS or FAIL for each expected result. It changes no code.
-- In Claude Code, `scout`, `planner` and `reviewer` can start a `clerk`, and `worker` and `verifier` a `clerk` or a `browser`. The `nested-agents.sh` hook refuses any other agent type and any `model` override. A `clerk`, `researcher` or `browser` starts nothing.
+- In Claude Code, `scout`, `planner` and `reviewer` can start a `clerk`, and `worker` and `verifier` a `clerk` or a `browser`. The `nested-agents.sh` hook refuses any other agent type and any `model` override, and refuses a `model` or `effort` override on the `planner`, which always runs on Fable. A `clerk`, `researcher` or `browser` starts nothing.
 - The parent gives subagents wide reads, big split changes and reviews, and checks each diff they return. The final review reads the diffs of plan tickets.
 - Details for Claude are in [claude/README.md](claude/README.md).
 

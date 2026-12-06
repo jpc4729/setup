@@ -69,37 +69,195 @@ codex_requirements() {
   fi
 }
 
+settings_readable() {
+  case "$1" in
+    *.toml) yq -p toml -o toml '.' "$2" > /dev/null 2>&1 ;;
+    *) jq -es 'length == 1 and (.[0] | type == "object")' "$2" > /dev/null 2>&1 ;;
+  esac
+}
+
+merge_settings() {
+  local filter selector
+  case "$1" in
+    *.toml)
+      filter="[.] | .[0] as \$live | .[1] as \$enforced | \$live * \$enforced"
+      case "$1" in
+        # Grok moved its git rules to permission.ask.
+        grok/config.toml) filter+=' | del(.permission.deny)' ;;
+        codex/config.toml)
+          # has checks keys literally, unlike yq's wildcard string equality.
+          selector='pick(["name", "path"]) | @json'
+          filter+=" | (select((\$enforced.skills.config | tag) == \"!!seq\") | .skills.config) = (
+            (\$enforced.skills.config | map({\"key\": ($selector), \"value\": true}) | from_entries) as \$managed
+            | [(\$live.skills.config // [])[] | ($selector) as \$key
+                | select(\$managed | has(\$key) | not)] + \$enforced.skills.config
+          ) | del(.personality)"
+          ;;
+      esac
+      yq -p toml -o toml eval-all "$filter" "$2" "$3"
+      ;;
+    claude/settings.json) jq -s ".[0] * .[1] | $claude_drop" "$2" "$3" ;;
+    *) jq -s '.[0] * .[1]' "$2" "$3" ;;
+  esac
+}
+
+file_state() {
+  [[ -f "$1" && ! -L "$1" ]] || return 1
+  if [[ "$settings_os" == Darwin ]]; then stat -f '%d:%i:%u:%g:%Lp' "$1"; else stat -c '%d:%i:%u:%g:%a' "$1"; fi
+}
+
+without_acl() {
+  [[ "$settings_os" == Darwin ]] || return 0
+  local listing
+  listing="$(LC_ALL=C ls -qlde "$1")" && [[ "$listing" != *$'\n'* ]]
+}
+
+settings_error() {
+  echo "install.sh: $1 ($2); left alone" >&2
+  return 1
+}
+
+confirm_snapshot() {
+  # This cannot prevent an app from writing after the check.
+  if [[ "$(file_state "$1")" != "$2" ]] || ! cmp -s "$3" "$1" || [[ "$(file_state "$1")" != "$2" ]]; then
+    settings_error 'settings changed while installing or could not be read' "$1"
+  fi
+}
+
+confirm_replacement() {
+  confirm_snapshot "$1" "$2" "$3" || return 1
+  without_acl "$1" || settings_error 'cannot safely replace a file with an ACL' "$1"
+}
+
 # merge <repo file> <home file>
-merge() {
-  local live="$2" tmp new=""
+merge() (
+  local source="$1" live="$2" parent="${2%/*}" stage expanded snapshot candidate base state="" settings_os
+  local backup="$2.bak" candidate_state next_backup next_state previous="" previous_snapshot previous_state=""
   if [[ -n "$dry" ]]; then
-    echo "merge $1 into $live"
+    echo "merge $source into $live"
     return
   fi
-  mkdir -p "$(dirname "$live")"
-  tmp="$(mktemp)"
-  # Codex expands neither ~ nor $HOME in its config.
-  sed "s|@HOME@|$HOME|g" "$repo/$1" > "$tmp"
-  # 0600: API-key headers get added to these files by hand. A new file still
-  # goes through the merge, so the next run finds nothing to rewrite.
-  [[ -f "$live" ]] || { install -m 600 "$tmp" "$live" && new=1; }
-  # shellcheck disable=SC2016  # $f is a yq variable
-  case "$live" in
-    # grok/config.toml moved its git rules from permission.deny to permission.ask.
-    */.grok/config.toml) yq -p toml -o toml eval-all '. as $f ireduce ({}; . * $f) | del(.permission.deny)' "$live" "$tmp" ;;
-    # codex/config.toml dropped personality.
-    */.codex/config.toml) yq -p toml -o toml eval-all '. as $f ireduce ({}; . * $f) | del(.personality)' "$live" "$tmp" ;;
-    *.toml) yq -p toml -o toml eval-all '. as $f ireduce ({}; . * $f)' "$live" "$tmp" ;;
-    */.claude/settings.json) jq -s ".[0] * .[1] | $claude_drop" "$live" "$tmp" ;;
-    *) jq -s '.[0] * .[1]' "$live" "$tmp" ;;
-  esac > "$tmp.out" || echo "install.sh: $live does not parse; left alone" >&2
-  # cat, not mv: keeps the live file's mode.
-  if [[ -s "$tmp.out" ]] && ! cmp -s "$tmp.out" "$live"; then
-    [[ -n "$new" ]] || cp "$live" "$live.bak"
-    cat "$tmp.out" > "$live"
+  settings_os="$(uname -s)"
+
+  # Settings and backups can contain API-key headers. Stage privately on the
+  # same filesystem so the completed files can be published atomically.
+  umask 077
+  if ! mkdir -p "$parent" || ! stage="$(mktemp -d "$parent/.setup-settings.XXXXXX")"; then
+    settings_error 'could not stage settings' "$live"
+    return 1
   fi
-  rm -f "$tmp" "$tmp.out"
-}
+  # shellcheck disable=SC2329  # Invoked by the EXIT trap.
+  cleanup_stage() {
+    # After backup publication, interruption can leave this as the last link.
+    if [[ -n "$previous" && -f "$previous" && ! "$previous" -ef "$backup" ]]; then
+      echo "install.sh: previous backup kept at $previous" >&2
+      rm -f "$expanded" "$snapshot" "$candidate" "$next_backup" "$previous_snapshot"
+    else
+      rm -rf "$stage"
+    fi
+  }
+  trap cleanup_stage EXIT
+  # Remove inherited permissions before placing any settings bytes in the stage.
+  if [[ "$settings_os" == Darwin ]] && { ! chmod -N "$stage" || ! without_acl "$stage"; }; then
+    settings_error 'could not make settings stage private' "$live"
+    return 1
+  fi
+  expanded="$stage/overlay"
+  snapshot="$stage/snapshot"
+  candidate="$stage/${live##*/}"
+  base="$expanded"
+  # Codex expands neither ~ nor $HOME in its config.
+  if ! jq -jn --rawfile source "$repo/$source" --arg home "$HOME" '$source | split("@HOME@") | join($home)' > "$expanded" ||
+    ! settings_readable "$source" "$expanded"; then
+    settings_error 'could not prepare settings from source' "$source"
+    return 1
+  fi
+
+  if [[ -e "$live" || -L "$live" ]]; then
+    if ! state="$(file_state "$live")" || ! cat "$live" > "$snapshot"; then
+      settings_error 'could not read regular settings' "$live"
+      return 1
+    fi
+    if ! settings_readable "$source" "$snapshot"; then
+      echo "install.sh: $live does not parse; left alone" >&2
+      return 0
+    fi
+    base="$snapshot"
+  fi
+
+  if ! merge_settings "$source" "$base" "$expanded" > "$candidate" || [[ ! -s "$candidate" ]]; then
+    settings_error 'could not merge settings' "$live"
+    return 1
+  fi
+  if [[ -z "$state" ]]; then
+    if ! candidate_state="$(file_state "$candidate")" || [[ "$candidate_state" != *:"$EUID":*:600 ]] || ! without_acl "$candidate"; then
+      settings_error 'staged settings are not private' "$live"
+      return 1
+    fi
+    # link(1) uses the exact path and refuses to replace a concurrent file.
+    link "$candidate" "$live" || settings_error 'could not create settings' "$live"
+    return
+  fi
+  if cmp -s "$candidate" "$snapshot"; then
+    confirm_snapshot "$live" "$state" "$snapshot"
+    return
+  elif [[ "$?" != 1 ]]; then
+    settings_error 'could not compare settings' "$live"
+    return 1
+  fi
+
+  if ! chmod "${state##*:}" "$candidate" || ! candidate_state="$(file_state "$candidate")" ||
+    [[ "${candidate_state#*:*:}" != "${state#*:*:}" ]] || ! without_acl "$candidate"; then
+    settings_error 'could not preserve settings ownership and mode' "$live"
+    return 1
+  fi
+  next_backup="$candidate.bak"
+  if ! cat "$snapshot" > "$next_backup" || ! next_state="$(file_state "$next_backup")" ||
+    [[ "$next_state" != *:"$EUID":*:600 ]] || ! without_acl "$next_backup"; then
+    settings_error 'could not stage private backup' "$backup"
+    return 1
+  fi
+
+  # Keep the previous backup's inode until the live replacement succeeds.
+  if [[ -e "$backup" || -L "$backup" ]]; then
+    previous="$stage/previous/${backup##*/}"
+    previous_snapshot="$stage/previous-snapshot"
+    if ! previous_state="$(file_state "$backup")" || ! without_acl "$backup" ||
+      ! cat "$backup" > "$previous_snapshot" || ! mkdir "$stage/previous" || ! link "$backup" "$previous"; then
+      settings_error 'could not save previous backup' "$backup"
+      return 1
+    fi
+    confirm_snapshot "$previous" "$previous_state" "$previous_snapshot" || return 1
+  fi
+  confirm_replacement "$live" "$state" "$snapshot" || return 1
+  if [[ -z "$previous_state" ]]; then
+    if ! link "$next_backup" "$backup"; then
+      settings_error 'could not create backup' "$backup"
+      return 1
+    fi
+  else
+    confirm_replacement "$backup" "$previous_state" "$previous_snapshot" || return 1
+    if ! mv -f "$next_backup" "$parent/"; then
+      settings_error 'could not publish backup' "$backup"
+      return 1
+    fi
+  fi
+
+  if confirm_replacement "$live" "$state" "$snapshot" && mv -f "$candidate" "$parent/"; then
+    previous=""
+    return 0
+  fi
+  echo "install.sh: could not replace settings ($live); left alone" >&2
+  # Do not restore over a backup that another writer changed.
+  if confirm_replacement "$backup" "$next_state" "$snapshot"; then
+    if [[ -n "$previous_state" ]]; then
+      if mv -f "$previous" "$parent/"; then return 1; fi
+    elif ! rm -f "$backup"; then
+      echo "install.sh: could not remove unused backup ($backup)" >&2
+    fi
+  fi
+  return 1
+)
 
 copy claude "$HOME/.claude"
 copy codex "$HOME/.codex"

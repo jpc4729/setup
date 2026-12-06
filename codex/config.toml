@@ -1,13 +1,5 @@
-# The enforced half of ~/.codex/config.toml. install.sh merges these keys over
-# the live file; every key Codex wrote itself survives.
-#
-# A whole-file copy would break Codex. `codex plugin install` and the ChatGPT
-# desktop app append [plugins."…"], [marketplaces.*] and [mcp_servers.*]
-# sections at runtime, and a copy deletes them. Codex has no config.d and no
-# include: `config.local.toml` appears nowhere in its binary.
-#
-# Keys not named here, the context7 API-key header among them, can go into
-# ~/.codex/config.toml by hand and stay there.
+# install.sh merges these settings into ~/.codex/config.toml. Machine-specific
+# settings such as the Context7 header and optional notify command belong there.
 
 # Full Access for ordinary work; explicit prompt rules still require approval.
 approval_policy = "on-request"
@@ -26,8 +18,7 @@ default_subagent_model = "gpt-6.2-sol"
 default_subagent_reasoning_effort = "high"
 max_concurrent_threads_per_session = 3
 
-# Off, as in Claude's skillOverrides. Codex 0.153 matches `name`; its docs show
-# only `path`, which would pin a home directory.
+# Match Claude's disabled skill by name across install paths.
 [[skills.config]]
 name = "thermo-nuclear-code-quality-review"
 enabled = false
@@ -72,8 +63,7 @@ url = "https://mcp.sentry.dev/mcp"
 # Paper Desktop MCP: plugin only — never also [mcp_servers.paper].
 # MCP URL is http://127.0.0.1:29979/mcp (Paper Desktop must have a file open).
 # Declare no [marketplaces.*] / [plugins.*] here: that would enforce half a pair
-# whose package this repo does not ship. Install Paper with
-# `codex plugin install paper-desktop@paper`.
+# whose package this repo does not ship. See the Paper setup in README.md.
 
 # ChatGPT Apps connectors (the built-in codex_apps server); github stays on.
 [apps.google_drive]

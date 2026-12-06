@@ -91,7 +91,7 @@ merge_settings() {
             (\$enforced.skills.config | map({\"key\": ($selector), \"value\": true}) | from_entries) as \$managed
             | [(\$live.skills.config // [])[] | ($selector) as \$key
                 | select(\$managed | has(\$key) | not)] + \$enforced.skills.config
-          ) | del(.personality)"
+          ) | del(.personality) | del(.apps.figma) | del(.apps.google_drive)"
           ;;
       esac
       yq -p toml -o toml eval-all "$filter" "$2" "$3"

@@ -79,7 +79,8 @@ cd setup
 ## What install.sh does
 
 - Copies each tool folder into its home. A replaced file stays beside it as `<name>.bak`.
-- Merges settings for Claude Code, Codex and Grok. Repo values win for managed keys. Codex retains personal skill rules in order and puts managed rules last. Machine-specific values such as Codex's `notify` command stay in the live file. The installer removes retired keys such as `personality` in Codex and `permission.deny` in Grok.
+- Merges settings for Claude Code, Codex and Grok. Repo values win for managed keys. Codex retains personal skill rules in order and puts managed rules last. Machine-specific values such as Codex's `notify` command stay in the live file. The installer removes retired keys such as `personality` and the name-keyed `apps.figma` and `apps.google_drive` in Codex, and `permission.deny` in Grok.
+- Keeps Codex's context small: the bundled system skills are off, and each ChatGPT app connector is off except GitHub, Search Service, Hotline and the desktop app's Automations.
 - Copies the skills into `~/.agents/skills`, and links them into `~/.claude/skills`.
 - Copies `bin/quiet`, `bin/scratch`, `bin/agent-stats`, `bin/cs` and `bin/agent-browser` into `~/.local/bin`.
 - Copies `src/AGENTS.md` into `~/.local/src`, and merges `worktrunk/config.toml` into `~/.config/worktrunk/config.toml`.

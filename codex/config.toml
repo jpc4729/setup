@@ -16,6 +16,13 @@ default_subagent_model = "gpt-6.2-sol"
 default_subagent_reasoning_effort = "high"
 max_concurrent_threads_per_session = 3
 
+# Keep unused skills out of the model's skill list. Bundled means the system
+# skills in ~/.codex/skills/.system; the model-visible ones are imagegen,
+# openai-docs, skill-creator and skill-installer. A plugin skill is named
+# plugin:skill.
+[skills.bundled]
+enabled = false
+
 # Match Claude's disabled skill by name across install paths.
 [[skills.config]]
 name = "thermo-nuclear-code-quality-review"
@@ -63,12 +70,28 @@ url = "https://mcp.sentry.dev/mcp"
 # Declare no [marketplaces.*] / [plugins.*] here: that would enforce half a pair
 # whose package this repo does not ship. See the Paper setup in README.md.
 
-# ChatGPT Apps connectors (the built-in codex_apps server); github stays on.
-[apps.google_drive]
+# ChatGPT Apps connectors (the built-in codex_apps server): off unless listed.
+# Codex keys an app by its connector id, not its name; find ids in the
+# .app.json of a plugin or in ~/.codex/cache/codex_apps_tools/*.json.
+[apps._default]
 enabled = false
 
-[apps.figma]
-enabled = false
+# GitHub
+[apps.connector_76869538009648d5b282a4bb21c3d157]
+enabled = true
+
+# Web search and page reads.
+[apps.connector_openai_search_service]
+enabled = true
+
+# Crisis helpline lookup: a safety tool, kept on.
+[apps.connector_openai_hotline]
+enabled = true
+
+# Desktop app Automations: the app refuses to create or update an automation
+# when this connector is off.
+[apps.connector_openai_automations]
+enabled = true
 
 [desktop]
 reviewDelivery = "detached"

@@ -134,6 +134,12 @@ apply normal || fail 'first rerun failed'
 cat > "$tmp/scripts/original" << TOML
 personality = "friendly"
 ordinary = ["local"]
+[apps.figma]
+enabled = false
+[apps.google_drive]
+enabled = false
+[apps.connector_local]
+enabled = true
 [skills]
 local_setting = true
 [[skills.config]]
@@ -159,10 +165,11 @@ printf '%s\n' '{"cleanupPeriodDays":5,"local":true}' > "$fixture_home/.claude/se
 printf '%s\n' 'local = true' '[permission]' 'deny = ["retired"]' > "$fixture_home/.grok/config.toml"
 apply normal || fail 'settings merge failed'
 yq -p toml -o json '.' "$live" | jq -e --arg path "$fixture_home/managed/SKILL.md" '
-  (has("personality") | not) and .ordinary == ["managed"] and .skills.local_setting == true and
+  (has("personality") | not) and .apps == {connector_local:{enabled:true}} and
+  .ordinary == ["managed"] and .skills.local_setting == true and
   .skills.config == [{name:"managed*",enabled:true,extra:"keep"},{path:"managed",enabled:true},
     {name:"managed",enabled:false},{path:$path,enabled:false}]
-' > /dev/null || fail 'Codex did not keep exact, ordered personal selectors before managed selectors'
+' > /dev/null || fail 'Codex kept a retired key, or did not keep exact, ordered personal selectors before managed selectors'
 jq -e '. == {managed:true,local:true}' "$fixture_home/.claude/settings.json" > /dev/null || fail 'Claude drop changed'
 yq -p toml -o json '.' "$fixture_home/.grok/config.toml" | jq -e '
   .managed and .local and (.permission | has("deny") | not)

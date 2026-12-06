@@ -40,5 +40,5 @@ Report:
 - Write results, not steps.
 '''
 model = "gpt-6.2-sol"
-model_reasoning_effort = "high"
+model_reasoning_effort = "xhigh"
 name = "worker"

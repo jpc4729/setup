@@ -15,5 +15,5 @@ Report:
 - Then `UNSURE:` one line for each conflict, stale or unconfirmed fact, with the reason. Omit it when there are none.
 '''
 model = "gpt-6.2-sol"
-model_reasoning_effort = "medium"
+model_reasoning_effort = "xhigh"
 name = "researcher"

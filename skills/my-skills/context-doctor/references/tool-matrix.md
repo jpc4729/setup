@@ -88,8 +88,8 @@ Docs: https://code.claude.com/docs/en/skills, https://learn.chatgpt.com/docs/bui
 
 A skill is a directory holding `SKILL.md` with a `name` and a `description`, and every tool here agrees on that much. Everything below that line is forked, and the forks are silent.
 
-- `.agents/skills/` is the one tree that every tool here but Claude Code reads. Codex reads it and `$HOME/.agents/skills` and nothing else — never `~/.claude/skills` — so a library that lives only under a vendor directory is invisible to Codex.
-- The desktop app reads `.agents/skills/` and `.cursor/skills/`, their `~` twins, and `.claude/skills/` and `.codex/skills/` for compatibility. It scans recursively, so grouping skills in category subdirectories costs nothing.
+- Codex CLI and local agents in the ChatGPT desktop app discover project skills in `.agents/skills/` from the working directory up to the repository root and personal skills in `~/.agents/skills/`. The catalog can also include admin skills from `/etc/codex/skills/`, bundled system skills, and skills supplied by plugins.
+- The Grok Build desktop app reads `.agents/skills/` and `.cursor/skills/`, their `~` twins, and `.claude/skills/` and `.codex/skills/` for compatibility. It scans recursively, so grouping skills in category subdirectories costs nothing.
 - Grok reads `.grok/`, `.agents/`, `.claude/` and `.cursor/` skill directories in the cwd, in each parent up to the repo root, and in the home folder, deduplicating by name so the nearest wins. The `skills` cell under `[compat.claude]` or `[compat.cursor]` in `~/.grok/config.toml` turns off the scan of one vendor.
 - OpenCode reads `.opencode/skills/`, `.claude/skills/` and `.agents/skills/`, and the same trees in the home folder, with `~/.config/opencode/skills/` for the first. It never reads `.grok/` or `.cursor/`.
 - Claude Code reads `.claude/skills/` and `~/.claude/skills/` plus plugin and bundled skills. A symlink farm from `.claude/skills/` into `.agents/skills/` is how one body reaches it and Codex at once.

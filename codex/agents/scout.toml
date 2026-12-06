@@ -22,5 +22,5 @@ Report:
   - `RISK:` what the work could break and who it affects, or none found.
 '''
 model = "gpt-6.2-sol"
-model_reasoning_effort = "medium"
+model_reasoning_effort = "xhigh"
 name = "scout"

@@ -5,17 +5,15 @@
 approval_policy = "on-request"
 model = "gpt-6.2-astra"
 review_model = "gpt-6.2-astra"
-model_reasoning_effort = "high"
+model_reasoning_effort = "medium"
 model_verbosity = "low"
 sandbox_mode = "danger-full-access"
 service_tier = "default"
 
-# Use Sol for routine subagents. The planner, reviewer and verifier select
-# Astra in their agent files.
 [agents]
 enabled = true
 default_subagent_model = "gpt-6.2-sol"
-default_subagent_reasoning_effort = "high"
+default_subagent_reasoning_effort = "xhigh"
 max_concurrent_threads_per_session = 3
 
 # Match Claude's disabled skill by name across install paths.

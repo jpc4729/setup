@@ -42,20 +42,20 @@ My agent setup, Claude Code first. I build and tune it in Claude Code. Codex, Gr
 - Each tool gives each role its analogous model:
 
 ```text
-role       Claude Code          Codex                  Grok               opencode
-main       Opus 5.5 · xhigh     GPT-6.2 Astra · high   grok-4.6 · high    glm-5.3-flash · high
-scout      Sonnet 5.5 · medium  GPT-6.2 Sol · medium   grok-4.6 · high    glm-5.3-flash · high
-worker     Opus 5.5 · high      GPT-6.2 Sol · high     grok-4.6 · xhigh   glm-5.3 · high
-verifier   Opus 5.5 · high      GPT-6.2 Astra · high   grok-4.6 · xhigh   glm-5.3 · high
-planner    Opus 5.5 · high      GPT-6.2 Astra · high   grok-4.6 · xhigh   glm-5.3 · high
-clerk      Haiku 5.5 · high     none                   none               none
-researcher Sonnet 5.5 · high    GPT-6.2 Sol · medium   grok-4.6 · high    glm-5.3-flash · high
-reviewer   Opus 5.5 · high      GPT-6.2 Astra · high   grok-4.6 · xhigh   glm-5.3 · high
-browser    Sonnet 5.5 · high    GPT-6.2 Sol · medium   grok-4.6 · high    glm-5.3-flash · high
+role        Claude Code          Codex                   Grok               opencode
+main        Opus 5.5 · high       GPT-6.2 Astra · medium  grok-4.6 · high    glm-5.3-flash · high
+scout       Sonnet 5.5 · medium   GPT-6.2 Sol · xhigh     grok-4.6 · high    glm-5.3-flash · high
+worker      Opus 5.5 · high       GPT-6.2 Sol · xhigh     grok-4.6 · xhigh   glm-5.3 · high
+verifier    Opus 5.5 · high       GPT-6.2 Sol · xhigh     grok-4.6 · xhigh   glm-5.3 · high
+planner     Opus 5.5 · high       GPT-6.2 Astra · medium  grok-4.6 · xhigh   glm-5.3 · high
+clerk       Haiku 5.5 · high      none                    none               none
+researcher  Sonnet 5.5 · high     GPT-6.2 Sol · xhigh     grok-4.6 · high    glm-5.3-flash · high
+reviewer    Opus 5.5 · high       GPT-6.2 Sol · xhigh     grok-4.6 · xhigh   glm-5.3 · high
+browser     Sonnet 5.5 · high     GPT-6.2 Sol · xhigh     grok-4.6 · high    glm-5.3-flash · high
 ```
 
 - Grok's subagents use its default model and set only the effort.
-- Codex runs `/review` on GPT-6.2 Astra, and the desktop app opens it in a separate chat. Codex replies at low verbosity, has memories and analytics off, and its status line shows the folder, branch, model, effort, context left and usage limits.
+- Codex defaults to GPT-6.2 Sol at `xhigh` for subagents. It runs `/review` on GPT-6.2 Astra, and the desktop app opens it in a separate chat. Codex replies at low verbosity, has memories and analytics off, and its status line shows the folder, branch, model, effort, context left and usage limits.
 
 ## Install
 
@@ -218,7 +218,7 @@ Subagents:
 
 ## Skills
 
-The 21 skills are in [skills/](skills/README.md), one copy for every tool:
+The 23 skills are in [skills/](skills/README.md), one copy for every tool:
 
 - `skills/my-skills/`: 15 skills that I wrote, or adapted from other skills, such as `wayfinder` and `handoff` from Matt Pocock's skills.
 - `skills/vendored/`: 8 skills from upstream, each with its upstream `LICENSE`.

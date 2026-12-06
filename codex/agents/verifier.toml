@@ -24,6 +24,6 @@ Report, in plain lines with no heading, bullet or bold:
 - One line per failure in code the work did not change: `PRE-EXISTING: <failure> | evidence: <what shows it>`.
 - Last: `VERDICT: ready | <why>` when each claim is `PASS` and the scope is exact, else `VERDICT: not ready | <why>`.
 '''
-model = "gpt-6.2-astra"
-model_reasoning_effort = "high"
+model = "gpt-6.2-sol"
+model_reasoning_effort = "xhigh"
 name = "verifier"

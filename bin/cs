@@ -1,15 +1,17 @@
 #!/usr/bin/env zsh
-# cs: start, go to or resume a Claude Code session in ~/.local/src, from any
-# folder. Needs fzf, git and rg; jq for the recent and open sessions and the
-# limits of each profile; herdr for the open sessions. Claude runs in the checkout, and your shell stays in
-# its folder. An account <name> is the config home ~/.claude-<name>.
+# cs: start, go to or resume a Claude Code or Codex session in ~/.local/src,
+# from any folder. Needs fzf, git and rg; jq for Claude sessions and profile
+# limits; herdr for open sessions; python3 and codex for saved Codex sessions.
+# The agent runs in its folder. Your shell stays where you started cs.
+# An account <name> is the config home ~/.claude-<name>.
 
 # Pick in ~/.local/src: a checkout ~/.local/src/<owner>/<repo>/<folder>, or a
 # repo folder in the tree layout, starts a new Claude Code session there, with
 # the profile in the prompt, the one with the lowest use when cs opens, or the
-# one that tab and shift-tab select; an open session goes to its herdr pane; a
-# recent one resumes in its folder with the account that owns it, or, when tab
-# or a flag chose another profile, _cs_copy copies it there first. ctrl-t on any
+# one that tab and shift-tab select; ctrl-g on a folder starts Codex instead.
+# An open session goes to its herdr pane. A recent one resumes in its folder.
+# For Claude, it uses the account that owns it, or, when tab or a flag chose
+# another profile, _cs_copy copies it there first. ctrl-t on any
 # row opens a new shell in its folder. ctrl-s pins the repo of the row, or
 # unpins it: pinned repos come first, in the order you pinned them, with ★, and
 # stay pinned in ~/.local/state/cs/pins.
@@ -88,6 +90,8 @@ cs() {
       --bind="result:transform:$tmp/ctl result"
       --bind="resize:transform:$tmp/ctl resize"
       --bind="ctrl-/:transform:$tmp/ctl preview"
+      --bind="ctrl-g:transform:$tmp/ctl codex {1}"
+      --bind="ctrl-t:print(ctrl-t)+accept"
       --id-nth=2 --bind="ctrl-s:transform:$tmp/ctl pin {9}"
       --bind="tab:transform:$tmp/ctl profile 1"
       --bind="shift-tab:transform:$tmp/ctl profile -1")
@@ -112,7 +116,7 @@ cs() {
     fi
     _cs_pane $tmp ${#${(0)"$(<$feed)"}}
     print -r -- "$REPLY" > $tmp/pane
-    out=$(fzf --read0 --ansi --highlight-line --delimiter=$'\t' --with-nth=3 --accept-nth=1,2,4,5 --expect=ctrl-t $opts \
+    out=$(fzf --no-expect --read0 --ansi --highlight-line --delimiter=$'\t' --with-nth=3 --accept-nth=1,2,4,5 $opts \
         --query="$query" ${query:+--select-1} ${query:+--exit-0} --height=100% --layout=reverse \
         --border=none --info=inline --gutter=' ' --pointer='▌' \
         --color='bg+:238,hl:215,hl+:215:bold,pointer:117,prompt:117,query:255,info:243,header:243,footer:243,border:238,preview-border:238,list-border:238,header-border:238,separator:238,scrollbar:240,spinner:117,marker:114' \
@@ -121,6 +125,7 @@ cs() {
         --preview="$tmp/ctl limits {1}; "'case {1} in
           s) herdr agent read {2} --lines "$('"$tmp"'/ctl room)" ;;
           r) rg -F "\"last-prompt\"" {2} | jq -r "select(.type == \"last-prompt\") | \"› \" + (.lastPrompt // \"\" | gsub(\"\\n\"; \" \"))" | uniq | tail -n "$('"$tmp"'/ctl room)" ;;
+          x) printf "%s\n" {10} ;;
           c) '"$pr"'git --no-optional-locks -C {2} -c color.ui=always -c color.status.branch=117 -c color.status.remotebranch=245 -c color.status.added=114 -c color.status.changed=180 -c color.status.untracked=245 status -sb; echo; git -C {2} log --color=always --format="%C(180)%h%C(reset) %s" -n "$FZF_PREVIEW_LINES" ;;
           p) for d in {2}/*/; do
                if git -C "$d" worktree list 2> /dev/null; then echo; git -C "$d" log --color=always --format="%C(180)%h%C(reset) %s" -n "$FZF_PREVIEW_LINES"; break; fi
@@ -136,11 +141,14 @@ cs() {
     rm -rf -- $tmp 2> /dev/null
   }
   (( ret )) && { (( ret == 1 )) && [[ -n $query ]] && print -u2 "cs: no match for $query"; return 1; }
-  key=${out%%$'\n'*} f=("${(@ps:\t:)${out#*$'\n'}}")
+  case $out in ctrl-[gt]$'\n'*) key=${out%%$'\n'*}; out=${out#*$'\n'} ;; esac
+  f=("${(@ps:\t:)out}")
   [[ $key == ctrl-t ]] && { cd "$f[3]" && exec "${SHELL:-zsh}"; return; }
+  [[ $key == ctrl-g ]] && { cd "$f[3]" && codex; return; }
   case $f[1] in
     s) [[ -n ${HERDR_ENV-} ]] || { print -u2 'cs: go to an open session from inside herdr'; return 1; }
       herdr agent focus "$f[2]" > /dev/null; return ;;
+    x) cd "$f[3]" && codex resume "$f[2]"; return ;;
     # The preselection alone does not move a session: only tab or a flag does.
     r) if [[ -n $fixed && $pick != ${f[4]:-default} ]]; then _cs_copy "$f[2]" "$pick" || return 1
       else pick=${f[4]:-default}; fi
@@ -206,32 +214,47 @@ _cs_copy() {
 # target, empty display text, folder, account, then the fields that _cs_trow
 # lists, which _cs_view makes into the table. Kind c is a
 # checkout with its changed files and commits ahead and behind, the one with
-# the latest Claude session first; s is a session open in herdr, the ones that
-# wait for you first, as solid blocks; r is one of the 10 latest sessions that
-# is not running, in a muted color, so that it does not compete with them;
+# the latest session first; s is a session open in herdr, the ones that
+# wait for you first, as solid blocks; r and x are the recent Claude and Codex
+# sessions, in a muted color, so that they do not compete with them;
 # p, only in the tree layout, is a repo folder. The target is the checkout, the
-# herdr pane, the transcript or the repo folder. _cs_tree gives the tree order.
+# herdr pane, the transcript, the Codex thread ID or the repo folder.
+# _cs_tree gives the tree order.
 # Transcripts are an internal format: read only the folder, entrypoint, titles
 # and prompts, so a format change hides a row or a title but breaks no resume.
 _cs_rows() {
   emulate -L zsh
+  local -i codexfd
+  {
+    # Start the bounded Codex query before the independent Claude and Git scans.
+    if (( ${+commands[python3]} && ${+commands[codex]} )); then
+      exec {codexfd}< <(python3 -I "${functions_source[_cs_rows]:A:h}/cs-codex.py" "${@[5,-1]}")
+    fi
+    _cs_snapshot "$@"
+  } always {
+    (( codexfd )) && exec {codexfd}<&-
+  }
+}
+
+_cs_snapshot() {
   zmodload -F zsh/stat b:zstat
   zmodload zsh/datetime
-  local src=$1 layout=$2 home=$4 r d t k title acct age s up REPLY
+  local src=$1 layout=$2 home=$4 r d t k title acct age tool s up codex_records REPLY
   local text dim faint bold cyan th amber green rose violet band reset
   _cs_palette
   local -i i
   local -a info=(${=3})
   shift 4
   local -A color=(blocked '1;38;5;232;48;5;203' done '1;38;5;232;48;5;114' idle '38;5;245' working '38;5;221') glyph=(blocked '!' done ✓ idle ○ working ●)
-  local -A folder entry custom ai asked used heads notes base
+  local -A folder entry custom ai asked checkouts used rank heads notes base
   local -a sessions files picked recent running records kids f g st ab lr note mtime parts order
   if (( ${+commands[jq]} )); then
     (( ${+commands[herdr]} )) &&
       sessions=(${(f)"$(herdr agent list 2>/dev/null | jq -r --arg src "$src/" '
         [.result.agents[]? | select((.cwd // "") | startswith($src))]
         | sort_by({blocked: 0, done: 1, idle: 2, working: 3}[.agent_status // ""] // 4)
-        | .[] | [.pane_id, (.cwd | ltrimstr($src)), .agent_status, .terminal_title_stripped] | @tsv')"})
+        | .[] | [.pane_id, (.cwd | ltrimstr($src)), .agent_status, .terminal_title_stripped,
+            (if .agent == "claude" then "Claude" elif .agent == "codex" then "Codex" else "" end)] | @tsv')"})
     # Each running session has a sessions/<pid>.json in its config home.
     records=($HOME/.claude(|-*)/sessions/*.json(N))
     [[ -n $home ]] && records+=($home/sessions/*.json(N))
@@ -252,7 +275,7 @@ _cs_rows() {
     files+=($home/projects/${src//[^[:alnum:]]/-}-*/*.jsonl(N.))
     parts=()
     for t in $files; do
-      zstat -A mtime +mtime -- $t
+      zstat -A mtime +mtime -- $t 2>/dev/null || continue
       parts+=("$mtime[1] $t")
     done
     files=(${(u)${${(On)parts}#* }})
@@ -268,17 +291,20 @@ _cs_rows() {
         *) : ${entry[$t]:=${${r#*\":\"}%\"}} ;;
       esac
     done
-  # Checkouts and repos by their latest session in any account, newest first,
-  # then by name.
-  for (( i = 1; i <= $#files; i++ )); do
-    t=$files[i]
+  # The transcripts already descend by mtime, so stat only the newest
+  # transcript of each repo and checkout, whether or not it can resume.
+  for d; checkouts[$d]=1
+  for t in $files; do
     [[ $folder[$t] == $src/* ]] || continue
     parts=(${(s:/:)${folder[$t]#$src/}})
-    (( $#parts >= 3 )) && : ${used[$src/${(j:/:)parts[1,3]}]:=$i}
-    : ${used[$src/${(j:/:)parts[1,2]}]:=$i}
+    k=$src/${(j:/:)parts[1,2]}
+    d=$src/${(j:/:)parts[1,3]}
+    [[ -n $checkouts[$d] ]] || d=
+    [[ -n $used[$k] && ( -z $d || -n $used[$d] ) ]] && continue
+    zstat -A mtime +mtime -- $t 2>/dev/null || continue
+    [[ -n $d ]] && : ${used[$d]:=$mtime[1]}
+    : ${used[$k]:=$mtime[1]}
   done
-  for d; order+=("${used[$d]:-999999} $d")
-  set -- ${${(on)order}#* }
   for t in $files; do
     (( $#picked < 20 )) || break
     (( ${running[(Ie)${t:t:r}]} )) && continue
@@ -302,26 +328,9 @@ _cs_rows() {
     title=${${title//\\n/ }//\\\"/\"}
     _cs_acct ${t%/projects/*}
     acct=$REPLY
-    zstat -A mtime +mtime -- $t
-    (( age = EPOCHSECONDS - mtime[1] ))
-    if (( age < 3600 )); then age="$(( age / 60 ))m"
-    elif (( age < 86400 )); then age="$(( age / 3600 ))h"
-    else age="$(( age / 86400 ))d"; fi
-    recent+=("$t"$'\t'"${folder[$t]#$src/}"$'\t'"${title[1,100]}"$'\t'"$folder[$t]"$'\t'"$acct"$'\t'"$age")
+    zstat -A mtime +mtime -- $t 2>/dev/null || continue
+    recent+=("$mtime[1] r"$'\t'"$t"$'\t'"$folder[$t]"$'\t'"$acct"$'\t'"${title[1,100]}")
   done
-  # One row for each session: kind, target, label, its color, path under
-  # ~/.local/src, title, folder, account, age.
-  for r in $sessions; do
-    f=("${(@ps:\t:)r}")
-    g=(s "$f[1]" "${glyph[$f[3]]:-○} $f[3]" "${color[$f[3]]:-38;5;245}" "$f[2]" "$f[4]" "$src/$f[2]" "")
-    kids+=("${(pj:\t:)g}")
-  done
-  for r in $recent; do
-    f=("${(@ps:\t:)r}")
-    g=(r "$f[1]" "↺ resume" '38;5;103' "$f[2]" "$f[3]" "$f[4]" "$f[5]" "$f[6]")
-    kids+=("${(pj:\t:)g}")
-  done
-
   # Without --no-optional-locks, git status takes index.lock, and a git commit
   # of an agent in that checkout can fail at the same moment. The default
   # branch is origin/HEAD, which all checkouts of a repo share.
@@ -378,6 +387,46 @@ _cs_rows() {
     for fd in ${gitfd:#}; exec {fd}<&-
   }
 
+  if (( codexfd )); then IFS= read -rd '' -u $codexfd codex_records; fi
+  for r in ${(f)codex_records}; do
+    f=("${(@ps:\t:)r}")
+    recent+=("$f[3] x"$'\t'"$f[1]"$'\t'"$f[2]"$'\t\t'"$f[4]")
+    parts=(${(s:/:)${f[2]#$src/}})
+    k=$src/${(j:/:)parts[1,2]}
+    d=$src/${(j:/:)parts[1,3]}
+    if [[ -n $checkouts[$d] ]] && (( ! ${+used[$d]} || f[3] > used[$d] )); then
+      used[$d]=$f[3]
+    fi
+    (( ! ${+used[$k]} || f[3] > used[$k] )) && used[$k]=$f[3]
+  done
+  # Rank distinct timestamps, so the path breaks ties and waiting repos can
+  # still take rank 0.
+  i=0
+  for t in ${(On-u)${(v)used}}; rank[$t]=$(( ++i ))
+  for d in ${(k)used}; used[$d]=$rank[$used[$d]]
+  for d; order+=("${used[$d]:-999999} $d")
+  set -- ${${(on)order}#* }
+  # One row for each session: kind, target, label, its color, path under
+  # ~/.local/src, title, folder, account, age.
+  for r in $sessions; do
+    f=("${(@ps:\t:)r}")
+    title=$f[4]
+    [[ -n $f[5] ]] && title="$f[5]${title:+ · $title}"
+    g=(s "$f[1]" "${glyph[$f[3]]:-○} $f[3]" "${color[$f[3]]:-38;5;245}" "$f[2]" "$title" "$src/$f[2]" "")
+    kids+=("${(pj:\t:)g}")
+  done
+  for r in ${(On)recent}; do
+    f=("${(@ps:\t:)${r#* }}")
+    tool=Claude
+    [[ $f[1] == x ]] && tool=Codex
+    (( age = EPOCHSECONDS - ${r%% *} ))
+    if (( age < 3600 )); then age="$(( age / 60 ))m"
+    elif (( age < 86400 )); then age="$(( age / 3600 ))h"
+    else age="$(( age / 86400 ))d"; fi
+    g=("$f[1]" "$f[2]" "↺ resume" '38;5;103' "${f[3]#$src/}" "$tool · $f[5]" "$f[3]" "$f[4]" "$age")
+    kids+=("${(pj:\t:)g}")
+  done
+
   [[ $layout == tree ]] && { _cs_tree "$@"; return; }
   # The flat layout: each checkout, then each session, none with parents.
   for d; printf '%s\t%s\t\t%s\t\t\t\t\t0\tr\t%s\t%s\t%s\t%s\t%s\t\t\t%s\0' c "$d" "$d" \
@@ -385,8 +434,8 @@ _cs_rows() {
   for r in $kids; _cs_srow "" 0 "${(@ps:\t:)r}"
 }
 
-# The tree layout of _cs_rows, after its checkouts. It reads and changes the
-# locals of _cs_rows: src, kids, used, heads and notes. It writes records, and
+# The tree layout of the snapshot, after its checkouts. It reads and changes
+# src, kids, used, heads and notes in its caller. It writes records, and
 # _cs_view makes the table from them. Each repo comes in order: first the repos
 # with a session that waits for you (blocked or done), then the one with the
 # latest session, then by name; _cs_view puts the pinned repos above them all.
@@ -816,10 +865,10 @@ _cs_hint() {
   _cs_size $2
   (( $#rows > 1 )) && x="${k}tab$t profile    " y="${k}tab$t profile  " z="${k}tab$t "
   if [[ $1 == tree ]]; then a="$k→$t open    $k←$t close    " b="$k→$t open  $k←$t close  " c="$k→←$t open  " d="$k→←$t "; fi
-  for s in "$a${k}enter$t start, go to or resume claude    $x${k}ctrl-t$t open a shell there    ${k}ctrl-s$t pin" \
-    "$b${k}enter$t go  $y${k}ctrl-t$t shell  ${k}ctrl-s$t pin" \
-    "$c${k}enter$t go  $y${k}^t$t shell  ${k}^s$t pin" \
-    "$d$k⏎$t $z$k^t $k^s$t"; do
+  for s in "$a${k}enter$t go, resume or start Claude    ${k}ctrl-g$t start Codex    $x${k}ctrl-t$t open a shell there    ${k}ctrl-s$t pin" \
+    "$b${k}enter$t go  ${k}ctrl-g$t Codex  $y${k}ctrl-t$t shell  ${k}ctrl-s$t pin" \
+    "$c${k}enter$t go  ${k}^g$t Codex  $y${k}^t$t shell  ${k}^s$t pin" \
+    "$d$k⏎$t $k^g$t $z$k^t $k^s$t"; do
     (( ${(m)#${(S)s//$'\e['*m}} <= L )) && break
   done
   print -r -- "$s"
@@ -835,7 +884,7 @@ _cs_hint() {
 # the text it shows, so what a row does not show goes past the edge of the list.
 # The pinned repos of _cs_pins come first, in its order, with ★ on their top row.
 # Each row it prints has the first 8 fields of its record, with the table as the
-# third, and then its <owner>/<repo>, which ctrl-s pins.
+# third, then its <owner>/<repo>, which ctrl-s pins, and the Codex preview title.
 _cs_view() {
   emulate -L zsh
   local text dim faint bold cyan th amber green rose violet band reset
@@ -954,7 +1003,9 @@ _cs_view() {
     printf -v row '%s%*s' "$row" $n ''
     (( f[9] )) || [[ -z $isopen ]] || row=$band${row//$reset/$reset$band}$reset
     f[3]=$row$faint$hide$reset
-    printf '%s\0' "${(pj:\t:)f[1,8]}"$'\t'"$f[19]"
+    s=
+    [[ $f[1] == x ]] && s=${f[11]#Codex · }
+    printf '%s\0' "${(pj:\t:)f[1,8]}"$'\t'"$f[19]"$'\t'"$s"
   done
 }
 
@@ -993,6 +1044,7 @@ _cs_key() {
   local -i i=1
   case $2 in
     view) _cs_view $dir ;;
+    codex) [[ $3 == [cp] ]] || return 0; print -r -- 'print(ctrl-g)+accept' ;;
     read-limits) _cs_limits $dir ;;
     limits) _cs_limits_block $dir $3 ;;
     room)

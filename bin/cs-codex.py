@@ -1,0 +1,169 @@
+"""Print recent Codex threads as id, cwd, updatedAt and title in tab-separated rows."""
+
+import fcntl
+import json
+import os
+import re
+import signal
+import stat
+import struct
+import subprocess as sp
+import sys
+import unicodedata
+from pathlib import Path
+
+LIMIT = 10
+
+
+class DeadlineReached(Exception):
+    pass
+
+
+def send(server, message):
+    server.stdin.write(json.dumps(message).encode() + b"\n")
+    server.stdin.flush()
+
+
+def request(server, request_id, method, params):
+    send(server, {"id": request_id, "method": method, "params": params})
+    for line in server.stdout:
+        message = json.loads(line)
+        if (
+            isinstance(message, dict)
+            and message.get("id") == request_id
+            and "method" not in message
+        ):
+            result = message.get("result")
+            if isinstance(result, dict):
+                return result
+            break
+    raise ValueError(f"no response for {method}")
+
+
+def record(thread, checkouts, roots):
+    if not isinstance(thread, dict) or thread.get("ephemeral") is True:
+        return None
+    thread_id, cwd, stamp = (thread.get(key) for key in ("id", "cwd", "updatedAt"))
+    # Codex also accepts session names, but a picker row must target a thread ID.
+    if not isinstance(thread_id, str) or not re.fullmatch(
+        r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", thread_id
+    ):
+        return None
+    if not isinstance(cwd, str) or any(
+        unicodedata.category(char) in ("Cc", "Cs", "Zl", "Zp") for char in cwd
+    ):
+        return None
+    if type(stamp) is not int or not 0 <= stamp < 1 << 63:
+        return None
+    path = Path(cwd)
+    if not path.is_absolute() or ".." in path.parts:
+        return None
+    if path not in roots and checkouts.isdisjoint(path.parents):
+        return None
+    if not os.path.isdir(path):
+        return None
+    for key in ("name", "preview"):
+        title = thread.get(key)
+        if isinstance(title, str):
+            title = "".join(
+                char if char.isprintable() else " " for char in title
+            ).strip()
+            if title:
+                return stamp, thread_id, cwd, title[:100]
+    return stamp, thread_id, cwd, "Codex session"
+
+
+def has_writer(lock):
+    # Darwin F_GETLK reports a conflicting flock without taking a lock itself.
+    # struct flock in sys/fcntl.h: start, length, PID, type, whence.
+    flock = struct.Struct("@qqihh")
+    try:
+        fd = os.open(lock, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except OSError:
+        return False
+    try:
+        if stat.S_ISREG(os.fstat(fd).st_mode):
+            query = flock.pack(0, 0, 0, fcntl.F_RDLCK, os.SEEK_SET)
+            result = fcntl.fcntl(fd, fcntl.F_GETLK, query)
+            return flock.unpack(result)[3] == fcntl.F_WRLCK
+    except OSError:
+        return False
+    finally:
+        os.close(fd)
+    return False
+
+
+def recent_threads(folders):
+    checkouts = {Path(folder) for folder in folders}
+    roots = checkouts | {path.parent for path in checkouts}
+    codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    locks = codex_home / "thread-writer-locks"
+    rows = {}
+    params = {
+        "sourceKinds": [],  # The server's interactive sources include local desktop threads.
+        "archived": False,
+        "currentAccountOnly": True,
+        "modelProviders": [],
+        "sortKey": "updated_at",
+        "sortDirection": "desc",
+        "limit": 100,
+    }
+    with sp.Popen(
+        ["codex", "app-server"], stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL
+    ) as server:
+        try:
+            # Bound the whole exchange, including partial reads and blocked writes.
+            signal.setitimer(signal.ITIMER_REAL, 2)
+            client = {"name": "cs", "title": "cs picker", "version": "0.1.0"}
+            request(server, 1, "initialize", {"clientInfo": client})
+            send(server, {"method": "initialized", "params": {}})
+            request_id = 2
+            cursors = set()
+            while len(rows) < LIMIT:
+                page = request(server, request_id, "thread/list", params)
+                data = page.get("data")
+                if not isinstance(data, list):
+                    break
+                for thread in data:
+                    row = record(thread, checkouts, roots)
+                    if (
+                        row is not None
+                        and row[1] not in rows
+                        and not has_writer(locks / f"{row[1]}.lock")
+                    ):
+                        rows[row[1]] = row
+                cursor = page.get("nextCursor")
+                if not isinstance(cursor, str) or not cursor or cursor in cursors:
+                    break
+                cursors.add(cursor)
+                params["cursor"] = cursor
+                request_id += 1
+        except (DeadlineReached, OSError, ValueError):
+            # A failed later page still leaves usable threads from earlier pages.
+            pass
+        finally:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            server.kill()
+    return sorted(rows.values(), key=lambda row: row[0], reverse=True)[:LIMIT]
+
+
+def interrupted(signum, _frame):
+    if signum == signal.SIGALRM:
+        raise DeadlineReached
+    raise KeyboardInterrupt
+
+
+def main(folders):
+    if not folders:
+        return
+    signal.signal(signal.SIGALRM, interrupted)
+    signal.signal(signal.SIGTERM, interrupted)
+    try:
+        for stamp, thread_id, cwd, title in recent_threads(folders):
+            sys.stdout.buffer.write(f"{thread_id}\t{cwd}\t{stamp}\t{title}\n".encode())
+    except (KeyboardInterrupt, OSError, ValueError):
+        pass
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -1,16 +1,15 @@
 #!/usr/bin/env bash
-# Builds the example ~/.local/src for docs/cs.tape in /tmp/cs-demo: a fake HOME
-# with foo repos, Claude Code transcripts in two accounts, four logged-in
-# profiles with saved limits, and a stub herdr with two open sessions. It reads
-# no real repo or session. Needs git, jq and macOS date.
+# Prints a scratch directory with the fake HOME and commands for docs/cs.tape.
+# It holds example Git repos, Claude Code profiles and transcripts, one saved
+# Codex thread and two open herdr sessions. Needs git, jq and macOS date.
 set -euo pipefail
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
-D=/tmp/cs-demo
-rm -rf "$D"
+D=$(cd "$repo_root" && bin/scratch cs-demo)
+trap 'rm -rf -- "$D"' EXIT
 export HOME=$D/home GIT_CONFIG_GLOBAL=$D/home/.gitconfig GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=Foo GIT_AUTHOR_EMAIL=foo@example.com GIT_COMMITTER_NAME=Foo GIT_COMMITTER_EMAIL=foo@example.com
 src=$HOME/.local/src
-mkdir -p "$src" "$D/remotes" "$D/bin"
+mkdir -p "$src" "$D/remotes" "$D/bin" "$D/tmp"
 git config --global init.defaultBranch main
 # The prompt of the shell that ctrl-t opens.
 printf '%s\n' "PROMPT='%F{blue}%~%f %# '" > "$HOME/.zshrc"
@@ -100,15 +99,15 @@ profile work 72 91
 
 # A stub herdr: two open sessions and the text of their panes.
 cat > "$D/pane-w1.txt" << 'EOF'
-⏺ The limiter is in src/middleware/rate_limit.ts: one token bucket per
+• The limiter is in src/middleware/rate_limit.ts: one token bucket per
   API key, 100 requests a minute, with a burst of 20.
 
-⏺ Bash(npm test -- rate_limit)
-  ⎿  Tests: 12 passed, 12 total
+• Ran npm test -- rate_limit
+  └ Tests: 12 passed, 12 total
 
- Do you want to make this edit to src/limits.ts?
- ❯ 1. Yes
-   2. Yes, allow all edits during this session
+ Would you like to apply this edit to src/limits.ts?
+ › 1. Yes
+   2. Yes, and don't ask again for this session
    3. No
 EOF
 cat > "$D/pane-w2.txt" << 'EOF'
@@ -124,10 +123,24 @@ cat > "$D/bin/herdr" << EOF
 #!/usr/bin/env bash
 case "\$1 \$2" in
   "agent list") jq -n '{result: {agents: [
-    {pane_id: "w1:p1", cwd: "$src/acme/api/feat-rate-limit", agent_status: "blocked", terminal_title_stripped: "Rate limit per API key"},
-    {pane_id: "w2:p1", cwd: "$src/acme/web/main", agent_status: "working", terminal_title_stripped: "Dark mode for the settings page"}]}}' ;;
+    {pane_id: "w1:p1", cwd: "$src/acme/api/feat-rate-limit", agent: "codex", agent_status: "blocked", terminal_title_stripped: "Rate limit per API key"},
+    {pane_id: "w2:p1", cwd: "$src/acme/web/main", agent: "claude", agent_status: "working", terminal_title_stripped: "Dark mode for the settings page"}]}}' ;;
   "agent read") cat "$D/pane-\${3%%:*}.txt" ;;
 esac
 EOF
-chmod +x "$D/bin/herdr"
-ln -s "$repo_root/bin/cs" "$D/bin/cs"
+jq -cn --arg cwd "$src/acme/api/feat-rate-limit" --argjson updatedAt "$(date -v-1550M +%s)" \
+  '{id: 2, result: {data: [{id: "00000000-0000-4000-8000-000000000001", cwd: $cwd, updatedAt: $updatedAt, name: "Review burst limit tests"}]}}' > "$D/codex-thread-list.json"
+cat > "$D/bin/codex" << EOF
+#!/usr/bin/env bash
+[[ \$1 == app-server ]] || exit 1
+read -r _
+printf '%s\n' '{"id":1,"result":{}}'
+read -r _
+read -r _
+cat "$D/codex-thread-list.json"
+EOF
+chmod +x "$D/bin/herdr" "$D/bin/codex"
+ln -s /usr/bin/false "$D/bin/claude"
+cp "$repo_root/bin/cs" "$repo_root/bin/cs-codex.py" "$D/bin/"
+trap - EXIT
+printf '%s\n' "$D"

@@ -12,7 +12,7 @@ log="$tmp/logs/install"
 mkdir -p "$tmp/logs" "$fake_bin" "$fixture_home"
 mkdir -p "$fixture"/{bin,claude,codex,grok,opencode,src,worktrunk,herdr/plugins/repo-label,herdr-app,skills/{vendored,my-skills}/fixture}
 cp "$repo/install.sh" "$fixture/"
-cp "$repo"/bin/{quiet,scratch,agent-stats,cs,agent-browser} "$fixture/bin/"
+cp "$repo"/bin/{quiet,scratch,agent-stats,cs,cs-codex.py,agent-browser} "$fixture/bin/"
 touch "$fixture/herdr/status.sh"
 printf '%s\n' '{"managed":true}' > "$fixture/claude/settings.json"
 for source in codex/requirements.toml grok/config.toml worktrunk/config.toml herdr/config.toml; do
@@ -126,6 +126,7 @@ state() {
 apply normal -n || fail 'dry run failed'
 [[ ! -e "$fixture_home/.codex" ]] || fail 'dry run wrote settings'
 apply normal || fail 'initial install failed'
+cmp -s "$repo/bin/cs-codex.py" "$fixture_home/.local/bin/cs-codex.py" || fail 'cs Codex helper was not installed'
 [[ "$(state "$live")" == *:600 && ! -e "$live.bak" ]] || fail 'first file was not private or got a backup'
 initial="$(state "$live")"
 apply normal || fail 'first rerun failed'

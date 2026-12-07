@@ -263,10 +263,10 @@ _cs_snapshot() {
         kill -0 ${r%% *} 2>/dev/null && running+=(${r#* })
       done
   fi
-  # The 10 latest sessions over all config homes that do not run, as the /resume
+  # The 30 latest sessions over all config homes that do not run, as the /resume
   # picker lists them: no claude -p or SDK session, none without a prompt. The
   # title is your last name for it, else its last AI title, else its last prompt.
-  # The first rg reads only the head of each file; the second reads at most 20 files.
+  # The first rg reads only the head of each file; the second reads at most 60 files.
   # awk keeps only the match of each file and key that the loop uses, as a zsh
   # loop over thousands of matches is slower than the rg.
   files=($HOME/.claude(|-*)/projects/${src//[^[:alnum:]]/-}-*/*.jsonl(N.om))
@@ -306,7 +306,7 @@ _cs_snapshot() {
     : ${used[$k]:=$mtime[1]}
   done
   for t in $files; do
-    (( $#picked < 20 )) || break
+    (( $#picked < 60 )) || break
     (( ${running[(Ie)${t:t:r}]} )) && continue
     [[ $entry[$t] != sdk* && $folder[$t] == $src/* && -d $folder[$t] ]] && picked+=($t)
   done
@@ -324,7 +324,7 @@ _cs_snapshot() {
   for t in $picked; do
     title=${custom[$t]:-${ai[$t]:-$asked[$t]}}
     [[ -n $title ]] || continue
-    (( $#recent < 10 )) || break
+    (( $#recent < 30 )) || break
     title=${${title//\\n/ }//\\\"/\"}
     _cs_acct ${t%/projects/*}
     acct=$REPLY

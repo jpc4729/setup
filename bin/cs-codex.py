@@ -12,7 +12,7 @@ import sys
 import unicodedata
 from pathlib import Path
 
-LIMIT = 10
+LIMIT = 30
 
 
 class DeadlineReached(Exception):

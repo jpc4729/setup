@@ -98,6 +98,7 @@
 
       "context-doctor": "deny",
       "handoff": "deny",
+      "replies": "deny",
       "retro": "deny",
       "thermo-nuclear-code-quality-review": "deny",
       "ui-refs": "deny",

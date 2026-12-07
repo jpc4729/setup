@@ -13,6 +13,7 @@ Skills that I wrote, or that I adapted, changed or took ideas from another skill
 - `handoff`: turns a conversation into a handoff document and a kickoff prompt. Adapted from [handoff](https://github.com/mattpocock/skills/tree/main/skills/productivity/handoff) from Matt Pocock's skills, MIT.
 - `intent`: writes intent trees, then checks the code against them.
 - `paper-use`: builds, mirrors and audits Paper design files.
+- `replies`: after `/replies`, ends each answer that has news for another person with a short reply to copy into Slack, email or a pull request, in the recipient's language and in simple English. It never sends the reply. `/replies off` stops it.
 - `retro`: turns a session's mistakes into a check, hook, script or rule. Adapted from [retro](https://github.com/mattpocock/skills/tree/main/skills/engineering/retro) from Matt Pocock's skills, MIT.
 - `sharpen-prompt`: rewrites a rough prompt into a short, direct one. When you ask, it uses a Claude Code session as context, found by its ID or by a search.
 - `skills-claude`: writes, reviews or fixes a skill to the standards of the native Claude Code skills.

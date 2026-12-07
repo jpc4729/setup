@@ -66,6 +66,7 @@ a recipe to prove changes     /verify-setup
 bugs in a diff or an area     "find bugs in <diff or path>"
 what a PR does                /wtf-pr <PR>
 a short list of changes       /changelist, or add <PR, branch, commit or range>
+replies to send to others     /replies, or add <who and where>; /replies off
 a deeper bug review           /code-review
 simpler code                  /simplify
 write or fix a skill          /skills-claude

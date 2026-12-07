@@ -1,0 +1,5 @@
+interface:
+  display_name: "Replies"
+  short_description: "Add a ready-to-send reply to each answer"
+policy:
+  allow_implicit_invocation: false

@@ -50,7 +50,7 @@ File: <Paper file URL> · Release shown: <tag or commit>
 
 ## Drift detection
 
-Cheap and mechanical, and it runs on a cadence rather than on a hunch: once per release by default, per merged change when the team wants the file current every day. Pick one the team will keep.
+Mechanical, and it runs on a cadence rather than on a hunch: once per release by default, per merged change when the team wants the file current every day. Each run takes tool calls, and Paper meters them per week by plan (L10), so the cadence must fit the plan: on Free, 100 calls a week rarely cover more than one run. Pick one the team will keep.
 
 A screen depends on more than its own file: its components, the theme, its layout, its strings. So drift fans out from the changed files, cheapest first.
 
@@ -66,7 +66,7 @@ A screen depends on more than its own file: its components, the theme, its layou
    - Intended difference → promote the copy onto the mirrored page with `move_nodes`. IDs are kept, so the manifest takes the copy's id; the world position is kept too, so re-grid (L8). Move the old node to the archive, dated; the user's ask for the re-mirror covers that move.
    - Unintended difference → record it as a finding.
 9. Prototypes. A fork is behind when the mirrored row of its Source board has a Source file that changed since the fork's Source commit. List those prototype boards (`prototypes.md`).
-10. Close. Update `Release shown` in the manifest, the release's one source, and copy it to the Index; then report what was skipped. Drift detection makes no metered call, so the limit is wall-clock and the single open file — say which pages you did not reach.
+10. Close. Update `Release shown` in the manifest, the release's one source, and copy it to the Index; then report what was skipped. Drift detection generates no image, but its tool calls count against the plan's weekly limit (L10), so its limits are that count, wall-clock and the single open file. Say which pages you did not reach.
 
 ## The three phases
 

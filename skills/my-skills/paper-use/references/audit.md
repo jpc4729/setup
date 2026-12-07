@@ -4,7 +4,7 @@ Read-only. It produces the table of contents the file should have had, and a num
 
 Twelve checks. The concern in each is tool-independent; only the detection and the fix below it are Paper's.
 
-The audit never moves the user's view: every page-scoped read passes `pageId`, so the page they are looking at stays theirs. Tell the user one thing before starting: the audit makes no metered call, so the budget is wall-clock and the single open file rather than a quota.
+The audit never moves the user's view: every page-scoped read passes `pageId`, so the page they are looking at stays theirs. Tell the user one thing before starting: the rough number of tool calls the audit will make, because Paper meters tool calls per week by plan (L10). The audit generates no image.
 
 ## The walk
 
@@ -15,8 +15,8 @@ Pass `fileId` on every call that takes it.
 3. The agent instructions page, when there is one: `get_jsx` on its board, for the file's own rules and facts (`agent-instructions.md`). A file convention there, such as a naming pattern, replaces the template that a check below compares with, and the report says so. No rule there removes a check.
 4. Mirrored file — the Index declares owners, or the repo holds a manifest: read the Index's owner list and the manifest. No manifest at hand → the manifest clause of C4 is skipped, and the report header says so.
 5. For each entry of `pages[]` with `type: "page"`: `get_basic_info({ fileId, pageId })` for that page's `artboards[]` and `rootNodeId`. Skip a `divider` entry: it has no canvas, and its id is not a `pageId`. On a page the user is not viewing, a position or size that depends on layout comes back null; record it as a note, not a C7 defect.
-6. Per page: `get_tree_summary({ fileId, nodeIds: [rootNodeId], depth: 3 })` — loose root nodes, generic names (C8), wrapper chains, and names shared by two artboards or two siblings (C11). `?` marks an unmeasured size. Go deeper only into a subtree that already looks wrong.
-7. Layout (C6): three file-wide `find_nodes` calls — `{ styleName: "margin*" }`, `{ styleName: "display", styleValue: "grid" }`, and `display` with `inline-flex`, then `inline`, as exact values.
+6. Per page: `get_tree_summary({ fileId, nodeIds: [rootNodeId], depth: 3 })` — loose root nodes, generic names (C8), wrapper chains, and names shared by two artboards or two siblings (C11). `?` marks an unmeasured size. A summary holds at most 1000 nodes across its roots, so on a larger page pass its artboards instead, a few per call, and find loose root nodes with `get_children` on `rootNodeId`. Go deeper only into a subtree that already looks wrong.
+7. Layout (C6): four file-wide `find_nodes` calls — `{ styleName: "margin*" }`, `{ styleName: "display", styleValue: "grid" }`, and `display` with `inline-flex`, then `inline`, as exact values.
 8. Per token value of the C9 types — colour, spacing, radius, type: one file-wide `find_nodes({ fileId, filters: [{ styleValue: "<value>" }] })` for counts, existence and locations. When the results are capped, `total` still counts every hit. For the rest of the locations, repeat the call with a `nodeId`: each artboard that `byArtboard` names, or, when all hits are on one artboard and no `byArtboard` comes back, each top-level child of that artboard from `get_children`. Hits reported as `var(--token)` are correct; hits reported as the literal are C9.
 9. Token hygiene (C10): per token, one file-wide `find_nodes` on its name for the zero-hit test. Every `--font-*` value against `fontFamilies`; anything missing goes to `get_font_family_info` before it is called a defect. `get_tokens({ fileId, types })` narrows a large token set.
 10. Clones (C12): per sheet cell, find its clones (`components.md`, Propagate, step 1) and compare their `get_computed_styles` with the cell's.
@@ -26,7 +26,7 @@ Pass `fileId` on every call that takes it.
 
 ## Budget
 
-Steps 1–7 are mandatory; they are the structure, and they are cheap. Steps 8–10 scale with the token set and the sheets, so scope them to the tokens and cells actually in use and name what was skipped in the report header. A silent partial audit reads as a clean bill of health, and that is the one outcome worse than not auditing.
+Steps 1–7 are mandatory; they are the structure, and they take few calls. Steps 8–10 take a call per token or cell, so scope them to the tokens and cells actually in use and to the calls the plan allows (L10), and name what was skipped in the report header. A silent partial audit reads as a clean bill of health, and that is the one outcome worse than not auditing.
 
 ## The checks
 

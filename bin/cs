@@ -8,7 +8,8 @@
 # Pick in ~/.local/src: a checkout ~/.local/src/<owner>/<repo>/<folder>, or a
 # repo folder in the tree layout, starts a new Claude Code session there, with
 # the profile in the prompt, the one with the lowest use when cs opens, or the
-# one that tab and shift-tab select; ctrl-g on a folder starts Codex instead.
+# one that tab and shift-tab select; ctrl-g on a folder starts Codex instead, and
+# so does Enter when tab selected the codex row, which comes after the profiles.
 # An open session goes to its herdr pane. A recent one resumes in its folder.
 # For Claude, it uses the account that owns it, or, when tab or a flag chose
 # another profile, _cs_copy copies it there first. ctrl-t on any
@@ -16,9 +17,10 @@
 # unpins it: pinned repos come first, in the order you pinned them, with ★, and
 # stay pinned in ~/.local/state/cs/pins.
 # The other args go to claude, except, in any place, --<name> for the account
-# ~/.claude-<name>, such as --work, or --config <path> for any config home: it
-# is then the profile in the prompt. Sessions in a home that is not
-# ~/.claude or ~/.claude-<name> also show, and resume with that home.
+# ~/.claude-<name>, such as --work, --codex for the codex row when it shows,
+# or --config <path> for any config home: it is then the profile in the prompt.
+# The last of these flags wins, but --config wins over them all. Sessions in a
+# home that is not ~/.claude or ~/.claude-<name> also show, and resume with it.
 # One match for the query skips fzf. A first arg that starts with - is a
 # claude arg, so `cs -c` has no query. README.md has lines for ~/.zshrc that
 # open cs in each new herdr pane that has the focus. While it shows, _cs_refresh
@@ -41,7 +43,9 @@ cs() {
         home=$2; shift ;;
       --config=?*) home=${${1#--config=}/#\~/$HOME} ;;
       --config=) print -u2 'cs: --config needs a path'; return 1 ;;
-      --?*) if [[ -d $HOME/.claude-${1#--} ]]; then _cs_acct $HOME/.claude-${1#--}; acct=$REPLY; else args+=("$1"); fi ;;
+      --?*) if [[ -d $HOME/.claude-${1#--} ]]; then _cs_acct $HOME/.claude-${1#--}; acct=$REPLY
+        elif (( ${+commands[codex]} )) && _cs_codex "${1#--}"; then acct=codex
+        else args+=("$1"); fi ;;
       *) args+=("$1") ;;
     esac
     shift
@@ -150,10 +154,13 @@ cs() {
       herdr agent focus "$f[2]" > /dev/null; return ;;
     x) cd "$f[3]" && codex resume "$f[2]"; return ;;
     # The preselection alone does not move a session: only tab or a flag does.
-    r) if [[ -n $fixed && $pick != ${f[4]:-default} ]]; then _cs_copy "$f[2]" "$pick" || return 1
+    # Codex cannot resume a Claude session, so the session keeps its profile.
+    r) if [[ -n $fixed && $pick != ${f[4]:-default} ]] && ! _cs_codex "$pick"; then _cs_copy "$f[2]" "$pick" || return 1
       else pick=${f[4]:-default}; fi
       set -- --resume "${f[2]:t:r}" "$@" ;;
   esac
+  # The other args are for claude, so Codex starts as ctrl-g starts it.
+  _cs_codex "$pick" && { cd "$f[3]" && codex; return; }
   # Claude Code keys the login to CLAUDE_CONFIG_DIR, so the default home needs it
   # unset: set to ~/.claude, it is another login. An empty pick has no profile
   # to use.
@@ -174,6 +181,12 @@ _cs_acct() {
   if [[ $REPLY == $HOME/.claude ]]; then REPLY=
   elif [[ ${REPLY:h} == $HOME && ${REPLY:t} == .claude-?* && ${REPLY:t} != .claude-default ]]; then REPLY=${${REPLY:t}#.claude-}
   fi
+}
+
+# True when the profile name $1 is the codex row, which starts Codex: codex, unless
+# a Claude home has that name.
+_cs_codex() {
+  [[ $1 == codex && ! -e $HOME/.claude-codex ]]
 }
 
 # Copies the session of the transcript $1 into the config home of the profile
@@ -540,11 +553,12 @@ _cs_cell() {
 # of the week, then the time the value was saved, in seconds. The home named in
 # the file flag of $1 joins them, with empty values if it is not logged in. What
 # is missing or has another shape is empty, and so is a value saved for another
-# account: the key is internal to Claude Code, so no shape of it may stop cs. The
-# file is replaced at once, as a preview may be reading it.
+# account: the key is internal to Claude Code, so no shape of it may stop cs. When
+# Codex is installed, the codex row comes last, with empty values. The file is
+# replaced at once, as a preview may be reading it.
 _cs_limits() {
   emulate -L zsh
-  local h j r REPLY flag
+  local h j r REPLY flag codex
   local -a files rows
   local prog='
     def win: if type == "object" and (.utilization | type) == "number"
@@ -560,6 +574,8 @@ _cs_limits() {
        ($c | try (.fetchedAtMs | if type == "number" then . / 1000 | floor else "" end) catch "")]
     | flatten | @tsv'
   [[ -e $1/flag ]] && flag=$(<$1/flag)
+  # --codex selects the codex row, which comes last as without the flag.
+  _cs_codex "$flag" && flag=
   if (( ${+commands[jq]} )); then
     for h in $HOME/.claude(|-?*)(N-/) ${(M)flag:#/*}; do
       _cs_acct $h
@@ -576,7 +592,8 @@ _cs_limits() {
   fi
   # A home from a flag shows even when it is not logged in.
   [[ -n $flag ]] && rows+=("$flag"$'\t\t\t\t\t')
-  print -rl -- ${(ou)rows} > $1/limits.$$ && mv -f -- $1/limits.$$ $1/limits
+  (( ${+commands[codex]} )) && _cs_codex codex && codex=codex$'\t\t\t\t\t'
+  print -rl -- ${(ou)rows} $codex > $1/limits.$$ && mv -f -- $1/limits.$$ $1/limits
 }
 
 # The line $1 of the limits file into the array f of the caller. A window past its
@@ -603,13 +620,14 @@ _cs_used() {
 # Writes the preselected profile to the file pick of the folder $1: the lowest
 # used percent. A profile with no value comes after those with one, and the limits
 # file has the names in order, so the first of equal profiles is the first by
-# name. Empty with no profile. The file is replaced at once, as cs may read it
-# while _cs_refresh writes it.
+# name. Empty with no profile. Never the codex row: only tab selects it. The file
+# is replaced at once, as cs may read it while _cs_refresh writes it.
 _cs_pick() {
   emulate -L zsh
   local line best REPLY
   local -a rows=(${(f)"$(<$1/limits)"})
   local -i low=-1
+  (( $#rows )) && _cs_codex "${rows[-1]%%$'\t'*}" && rows[-1]=()
   best=${rows[1]%%$'\t'*}
   for line in $rows; do
     _cs_used "$line"
@@ -681,6 +699,7 @@ _cs_refresh() {
     (( stop )) && break
     f=("${(@ps:\t:)line}")
     name=$f[1]
+    _cs_codex "$name" && continue
     [[ -n $f[6] ]] && (( EPOCHSECONDS - f[6] <= 300 )) && continue
     stamp=$cache/${name//\//%}
     zstat -A mtime +mtime -- $stamp 2>/dev/null && (( EPOCHSECONDS - mtime[1] < 300 )) && continue
@@ -761,7 +780,7 @@ _cs_pct() {
 # A preview too narrow for all columns gives up RESETS, then AGE, then SESSION,
 # after the name column has shrunk to 12. Each row starts with two columns, which
 # hold ▸ on the selected profile when the row kind $2 starts a new session, or
-# when it resumes one and tab or a flag fixed the selection.
+# when it resumes one and tab or a flag fixed the selection to a Claude profile.
 _cs_limits_block() {
   emulate -L zsh
   zmodload zsh/datetime
@@ -775,6 +794,7 @@ _cs_limits_block() {
   if [[ $2 == [cp] || $2 == r && -e $1/fixed ]]; then
     _cs_chosen $1
     pick=$REPLY
+    [[ $2 == r ]] && _cs_codex "$pick" && pick=
   fi
   for line in $rows; do
     _cs_fields "$line"
@@ -856,16 +876,19 @@ _cs_pane() {
 }
 
 # The longest key hints that fit the list: $1 is the layout, $2 the folder of cs.
-# Only two or more profiles have a tab hint, as with fewer the key does nothing.
+# Only two or more rows in the limits block, the codex row too, have a tab hint,
+# as with fewer the key does nothing. Enter starts the tool of the selection.
 _cs_hint() {
   emulate -L zsh
-  local k=$'\e[38;5;117m' t=$'\e[38;5;243m' a b c d s x y z
+  local k=$'\e[38;5;117m' t=$'\e[38;5;243m' a b c d s x y z tool=Claude REPLY
   local -a rows=(${(f)"$(<$2/limits)"})
   local -i C H L side
   _cs_size $2
+  _cs_chosen $2
+  _cs_codex "$REPLY" && tool=Codex
   (( $#rows > 1 )) && x="${k}tab$t profile    " y="${k}tab$t profile  " z="${k}tab$t "
   if [[ $1 == tree ]]; then a="$k→$t open    $k←$t close    " b="$k→$t open  $k←$t close  " c="$k→←$t open  " d="$k→←$t "; fi
-  for s in "$a${k}enter$t go, resume or start Claude    ${k}ctrl-g$t start Codex    $x${k}ctrl-t$t open a shell there    ${k}ctrl-s$t pin" \
+  for s in "$a${k}enter$t go, resume or start $tool    ${k}ctrl-g$t start Codex    $x${k}ctrl-t$t open a shell there    ${k}ctrl-s$t pin" \
     "$b${k}enter$t go  ${k}ctrl-g$t Codex  $y${k}ctrl-t$t shell  ${k}ctrl-s$t pin" \
     "$c${k}enter$t go  ${k}^g$t Codex  $y${k}^t$t shell  ${k}^s$t pin" \
     "$d$k⏎$t $k^g$t $z$k^t $k^s$t"; do
@@ -1029,8 +1052,9 @@ _cs_pins() {
 # the list then refits as it does when the window changes size. read-limits
 # saves the limits, limits prints their block for the row kind $3, and room prints
 # the preview lines that the block leaves, at least 1. profile moves the selection
-# $3 steps through the limits file, which is in name order, and wraps; the file
-# fixed then holds it, and with fewer than two profiles it does nothing. A resize
+# $3 steps through the limits file, which has the profiles in name order and then
+# the codex row, and wraps; the file fixed then holds it, the hint names the tool
+# that Enter starts, and with fewer than two rows it does nothing. A resize
 # or a preview that grows ends with a full redraw, as fzf leaves old cells in the
 # scrollbar column beside fixed preview lines; a redraw shows a blank frame, so
 # no other change gets one. pin adds the repo $3 to the pins file, or removes it,
@@ -1078,7 +1102,7 @@ _cs_key() {
       _cs_chosen $dir
       i=$(( (${f[(ie)$REPLY]} - 1 + $3 + $#f) % $#f + 1 ))
       print -r -- "$f[i]" > $dir/fixed.$$ && mv -f -- $dir/fixed.$$ $dir/fixed
-      print -r -- "refresh-preview+change-prompt:$(_cs_prompt $dir)" ;;
+      print -r -- "refresh-preview+change-footer($(_cs_hint "$(<$dir/layout)" $dir))+change-prompt:$(_cs_prompt $dir)" ;;
     right)
       [[ -z $FZF_QUERY ]] || { print forward-char; return; }
       [[ -n $5 ]] || return 0

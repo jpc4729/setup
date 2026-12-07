@@ -179,6 +179,15 @@ def test(root):
         ["codex", str(nested), None, "resume", THREAD],
         ("Known Codex thread", "--work", "--verbose"),
     )
+    # The codex row: --codex or tab selects it, and Enter starts Codex with none of
+    # the claude args. A Claude resume keeps the profile that owns it, with no copy.
+    case(["codex", str(checkout), None], ("--codex", "--verbose"), b"\r")
+    case(["codex", str(checkout), None], ("--work", "--verbose"), b"\t\r")
+    case(
+        ["claude", str(checkout), str(profile), "--resume", "claude-id"],
+        ("Known Claude transcript", "--codex"),
+    )
+    assert not (home / ".claude-codex").exists()
     # The tree shows a separate repo row once it has two checkouts.
     (checkout.parent / "feature").mkdir()
     env["CS_LAYOUT"] = "tree"

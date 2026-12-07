@@ -21,9 +21,9 @@ The same flow for every task. A small task skips the plan.
         |
         v
 +----------------+   small: Claude does it
-| 3. Build       |   plan: a fresh worker per ticket, one retry
-+----------------+   in it (fails twice: replan once, then stop)
-        |
+| 3. Build       |   plan: a fresh worker per ticket, ready
++----------------+   tickets at once, one retry in it
+        |            (fails twice: replan once, then stop)
         v
 +----------------+   smallest check while working,
 | 4. Check       |   lint, format, types, full tests at the end
@@ -125,6 +125,7 @@ C1 A worker that reads only this plan and the repo can build each ticket on the 
 C2 Each assumption the plan depends on holds in the repo. Name the main one, and the input that shows the plan is wrong.
 C3 No smaller design meets the Goal. Name one if it exists.
 C4 Each ticket is one change you can measure alone. Name each ticket that bundles changes.
+C5 Tickets that run at the same time share no file and need no result of each other. Name each pair that does.
 Follow Occam's razor, and keep the design highly cohesive and loosely coupled.
 ```
 

@@ -81,7 +81,7 @@ An agent adds a rule only when the user says to record it.
 4. A copy of this file does not get its token changes. Do all work here.
 
 7 · Safety and end
-1. Delete only the nodes that your session made. Report work that a person made; do not delete it.
+1. Delete only the nodes that your session made, and use write_html in replace mode only on them: a replace also removes the old layers. Report work that a person made; do not delete it.
 2. When a section comes out wrong, fix that section. Do not delete it and start again.
 3. Read ignoredStyles after each update_styles call. A style in that list did not apply. Report each style in removedStyles on a node that your session did not make.
 4. At the end, call finish_working_on_nodes with the boards you changed. Then give one line per page: what you added, where, and what is still open.

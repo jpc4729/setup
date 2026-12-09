@@ -42,9 +42,9 @@ Overlap. Two boards touching, so a screenshot catches both. Cause: manual placem
 
 `Frame 4823`. The reason a developer has to guess which board is the checkout button. Cause: naming deferred to "later". Detection: C8. Fix: `layer-name` at write time (L4); `rename_nodes` only to repair.
 
-Wrapper chains. Four nested frames to hold one text node. Cause: HTML written as if for a browser DOM. Detection: `get_tree_summary` — a chain of single-child frames. Fix: rewrite the group with flex, padding and gap.
+Wrapper chains. Four nested frames to hold one text node. Cause: HTML written as if for a browser DOM. Detection: `get_tree_summary` — a chain of single-child frames. Fix: lift the content out with `move_nodes` and restyle the frame that stays with flex, padding and gap; delete the empty frames only when this session made them, and report the others (L9).
 
-Duplicate-and-tweak. The same row written twice, then edited in one place. Cause: no component tool, so reuse was done by hand. Paper-specific: the MCP exposes no component or instance link, so nothing detaches and nothing propagates — the two copies simply diverge. Detection: C11, plus `find_nodes` on the row's text. Fix: one canonical copy on the components page, `x-paper-clone` or `duplicate_nodes` for the rest (L5).
+Duplicate-and-tweak. The same row written twice, then edited in one place. Cause: no component tool, so reuse was done by hand. Paper-specific: the MCP exposes no component or instance link, so nothing detaches and nothing propagates — the two copies simply diverge. Detection: C11, plus `find_nodes` on the row's text. Fix: one canonical copy on the components page, `x-paper-clone` or `duplicate_nodes` for the rest (L5), on boards this session made; report the others (L9).
 
 The 72-board button. Every variant, size and state of one component as its own artboard. Cause: Paper has no variants, so each state became a board. Detection: several boards on the components page named for one component. Fix: one sheet per component, variants as rows and states as columns, each cell a canonical copy (`components.md`).
 

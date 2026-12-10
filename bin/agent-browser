@@ -32,20 +32,31 @@ export AGENT_BROWSER_IDLE_TIMEOUT_MS=${AGENT_BROWSER_IDLE_TIMEOUT_MS:-600000}
 
 # Find the session, and whether this command can start a browser. A command
 # that closes, inspects, reads over HTTP or attaches to a running browser
-# starts none.
+# starts none. The command is the first word that is not an option or the
+# name after --session, so a value such as `fill @e1 help` is not one. Taking
+# the value of another option for the command can only refuse more. Every word
+# after -- is a value.
 session=${AGENT_BROWSER_SESSION:-default}
 starts=1
+command=""
 prev=""
 for arg in "$@"; do
-  [[ $prev == --session ]] && session=$arg
-  case $arg in
-    --session=*) session=${arg#--session=} ;;
-    close | quit | exit | session | skills | install | upgrade | doctor | help | \
-      -h | --help | -V | --version | read | auth | plugin | connect | \
-      --cdp | --cdp=* | --auto-connect | --provider | --provider=*) starts=0 ;;
-  esac
+  [[ $arg == -- ]] && break
+  if [[ $prev == --session ]]; then
+    session=$arg
+  else
+    case $arg in
+      --session=*) session=${arg#--session=} ;;
+      -h | --help | -V | --version | --cdp | --cdp=* | --auto-connect | --provider | --provider=*) starts=0 ;;
+      -*) ;;
+      *) [[ -n $command ]] || command=$arg ;;
+    esac
+  fi
   prev=$arg
 done
+case $command in
+  close | quit | exit | session | skills | install | upgrade | doctor | help | read | auth | plugin | connect) starts=0 ;;
+esac
 
 running() {
   local pid

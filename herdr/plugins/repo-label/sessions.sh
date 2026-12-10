@@ -71,7 +71,9 @@ printf '%s\n' "$lists" | jq -r --arg us "$us" --arg source "$source" --arg seq "
 # is the one of its first pane, as label.sh takes it. For each repo whose
 # workspaces are not one block, move the ones after its first gap to just after
 # the run that starts at its first workspace. Workspaces of other repos keep
-# their order, and a workspace that you drag out of its block goes back.
+# their order, and a workspace that you drag out of its block goes back. herdr
+# applies the moves one after another, so each one is computed on the order
+# that the moves before it leave.
 [ -S "${HERDR_SOCKET_PATH:-}" ] || exit 0
 printf '%s\n' "$lists" | jq -c --arg src "$src" '
   (.workspaces | map(.workspace_id)) as $order
@@ -79,12 +81,20 @@ printf '%s\n' "$lists" | jq -c --arg src "$src" '
       | map(select((.cwd // "") | startswith($src))
         | {key: .workspace_id, value: (.cwd | ltrimstr($src) | split("/") | select(length >= 3) | .[0:2] | join("/"))})
       | from_entries) as $repo
-  | [$order | to_entries[] | select($repo[.value]) | {i: .key, id: .value, repo: $repo[.value]}]
-  | group_by(.repo)[]
-  | . as $g
-  | first(range(1; length) | select($g[.].i != $g[. - 1].i + 1)) as $gap
-  | {id: "repo-label:sessions", method: "workspace.move_block",
-     params: {workspace_ids: [$g[$gap:][].id], before_workspace_id: $order[$g[$gap - 1].i + 1]}}' |
+  | reduce ([$order[] | $repo[.] // empty] | unique[]) as $r ({order: $order, moves: []};
+      .order as $now
+      | [$now | to_entries[] | select($repo[.value] == $r) | .key] as $at
+      | (first(range(1; $at | length) | select($at[.] != $at[. - 1] + 1)) // null) as $gap
+      | if $gap == null then . else
+          [$now[$at[$gap:][]]] as $ids
+          | $now[$at[$gap - 1] + 1] as $before
+          | ($now - $ids) as $rest
+          | ($rest | index($before)) as $k
+          | .order = $rest[:$k] + $ids + $rest[$k:]
+          | .moves += [{id: "repo-label:sessions", method: "workspace.move_block",
+              params: {workspace_ids: $ids, before_workspace_id: $before}}]
+        end)
+  | .moves[]' |
   while IFS= read -r request; do
     printf '%s\n' "$request" | nc -U -w 2 "$HERDR_SOCKET_PATH" > /dev/null 2>&1 || true
   done

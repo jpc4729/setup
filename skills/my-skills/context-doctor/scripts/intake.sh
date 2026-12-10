@@ -13,6 +13,10 @@
 # Usage: intake.sh [--strict] [repo-root]
 #   --strict  exit 1 when any defect was reported, for a CI gate
 set -euo pipefail
+# A context file may hold any bytes, and under a UTF-8 locale awk stops at the
+# first one that is not UTF-8, so every read runs in the C locale. char_count
+# sets its own.
+export LC_ALL=C
 
 # Codex truncates the merged chain at this many bytes and says nothing, so a
 # chain at or over the cap loses its tail in every session.
@@ -315,7 +319,7 @@ ls_rules() {
   while IFS= read -r f; do
     [[ -n "$f" ]] || continue
     hit=0
-    frontmatter_of "$f" | grep -qE "$key" && hit=1
+    grep -qE "$key" <<< "$(frontmatter_of "$f")" && hit=1
     if [[ "$hit" == "$want" ]]; then
       ls_add "$f (always)" "$(byte_count "$f")"
     else
@@ -324,14 +328,57 @@ ls_rules() {
   done <<< "$(find -L "$dir" -type f -name "$glob" -print 2> /dev/null | sort || true)"
 }
 
+# The `instructions` entries of an OpenCode config, one per line. The config may
+# be JSONC, which jq cannot read: comments and trailing commas go first, outside
+# strings only, as a URL holds `//`. Fails when the rest is not JSON either.
+opencode_instructions() {
+  awk '
+    { text = text $0 "\n" }
+    END {
+      n = length(text)
+      for (i = 1; i <= n; i++) {
+        c = substr(text, i, 1)
+        if (str) {
+          out = out c
+          if (c == "\\") out = out substr(text, ++i, 1)
+          else if (c == "\"") str = 0
+        } else if (c == "\"") {
+          str = 1; out = out c
+        } else if (substr(text, i, 2) == "//") {
+          while (i < n && substr(text, i + 1, 1) != "\n") i++
+        } else if (substr(text, i, 2) == "/*") {
+          end = index(substr(text, i + 2), "*/")
+          i = end ? i + end + 2 : n
+        } else {
+          if (c == "]" || c == "}") sub(/,[ \t\r\n]*$/, "", out)
+          out = out c
+        }
+      }
+      printf "%s", out
+    }' "$1" | jq -r '.instructions[]?'
+}
+
 # Directories whose contents are somebody else's checkout. Walking them turns a
-# vendored AGENTS.md into a finding about a repo the user does not own.
-PRUNE=(node_modules .git vendor dist build target .venv venv .next .turbo .cache coverage)
-PRUNE_ARGS=()
+# vendored AGENTS.md into a finding about a repo the user does not own. A Claude
+# Code worktree is a second checkout of this repo, and its .git is a file.
+PRUNE=(node_modules .git vendor .venv venv .next .turbo)
+PRUNE_ARGS=(-path '*/.claude/worktrees' -prune -o)
 for _p in "${PRUNE[@]}"; do
   PRUNE_ARGS+=(-name "$_p" -prune -o)
 done
-unset _p
+# Build output is pruned by name too, except a folder that git tracks a file in:
+# the repo owns that one, whatever its name.
+_names=(-name dist -o -name build -o -name target -o -name .cache -o -name coverage)
+_owned=()
+if git rev-parse --is-inside-work-tree > /dev/null 2>&1; then
+  while IFS= read -r _d; do
+    [[ -n "$_d" ]] || continue
+    [[ -n "$(git ls-files -- ":(literal)${_d#./}" 2> /dev/null | head -n 1 || true)" ]] || continue
+    _owned+=(! -path "$(printf '%s' "$_d" | sed 's/[][*?\\]/\\&/g')")
+  done <<< "$(find . "${PRUNE_ARGS[@]}" -type d \( "${_names[@]}" \) -print -prune 2> /dev/null || true)"
+fi
+PRUNE_ARGS+=(\( "${_names[@]}" \) "${_owned[@]+"${_owned[@]}"}" -prune -o)
+unset _p _d _names _owned
 
 # A partial walk is worth reporting; an unreadable directory is not worth dying
 # over mid-report, where set -e would make it look like a --strict failure.
@@ -375,8 +422,9 @@ done
 echo "## repo"
 if git rev-parse --show-toplevel > /dev/null 2>&1; then
   echo "- toplevel: $(git rev-parse --show-toplevel)"
-  branch="$(git rev-parse --abbrev-ref HEAD 2> /dev/null || true)"
-  [[ -n "$branch" && "$branch" != "HEAD" ]] || branch="detached"
+  # symbolic-ref, because it also names a branch that has no commit yet.
+  branch="$(git symbolic-ref --short -q HEAD 2> /dev/null || true)"
+  [[ -n "$branch" ]] || branch="detached"
   echo "- branch: $branch"
 else
   echo "- toplevel: not a git repo"
@@ -432,7 +480,8 @@ for jf in justfile Justfile; do
 done
 
 if [[ -f Makefile ]]; then
-  targets="$(grep -E '^[A-Za-z0-9_.-]+:' Makefile 2> /dev/null | grep -v '^\.PHONY' |
+  # `CC:=gcc` and `CC::=gcc` are assignments, and `all::` is a target.
+  targets="$(grep -E '^[A-Za-z0-9_.-]+::?([^:=]|$)' Makefile 2> /dev/null | grep -v '^\.PHONY' |
     sed 's/:.*$//' | sort -u | tr '\n' ' ' | sed 's/ $//' || true)"
   [[ -n "$targets" ]] || targets="none"
   manifest "Makefile: targets: $targets"
@@ -613,7 +662,7 @@ for d in "${TREES[@]}"; do
   while IFS= read -r f; do
     [[ -n "$f" ]] || continue
     echo "- $(describe "$f")"
-  done <<< "$(find "$d" -path '*/skills/*/*' -prune -o \( -type f \( -name '*.md' \
+  done <<< "$(find "$d" \( -path '*/skills/*/*' -o -path .claude/worktrees \) -prune -o \( -type f \( -name '*.md' \
     -o -name '*.mdc' -o -name '*.json' -o -name '*.jsonc' \) -o -type l \) -print | sort || true)"
   # A skills farm holds hundreds of files that say nothing about context wiring,
   # and this whole report lands in a model's window. One line per skill; the
@@ -637,7 +686,7 @@ if [[ -n "$RULE_DIRS" ]]; then
   echo "## rules trees"
   while IFS= read -r d; do
     [[ -n "$d" ]] || continue
-    echo "- $d  ($(find "$d" -type f | wc -l | tr -d ' ') files)"
+    echo "- $d  ($(find -L "$d" -type f | wc -l | tr -d ' ') files)"
   done <<< "$RULE_DIRS"
 fi
 echo
@@ -707,9 +756,9 @@ done <<< "$(find -L .grok/rules .claude/rules .cursor/rules -type f -name '*.md'
 # with neither; and a root .cursorrules.
 while IFS= read -r f; do
   [[ -n "$f" ]] || continue
-  if frontmatter_of "$f" | grep -qE '^alwaysApply:[[:space:]]*true'; then
+  if grep -qE '^alwaysApply:[[:space:]]*true' <<< "$(frontmatter_of "$f")"; then
     ls_add "$f (always)" "$(byte_count "$f")"
-  elif frontmatter_of "$f" | grep -qE '^(globs|description):[[:space:]]*[^[:space:]]'; then
+  elif grep -qE '^(globs|description):[[:space:]]*[^[:space:]]' <<< "$(frontmatter_of "$f")"; then
     ls_add "$f (scoped)" 0
   fi
 done <<< "$(find -L .cursor/rules -maxdepth 1 -type f -name '*.mdc' -print 2> /dev/null | sort || true)"
@@ -724,6 +773,10 @@ for cfg in opencode.json opencode.jsonc .opencode/opencode.json; do
     ls_add "$cfg instructions (jq missing)" 0
     continue
   fi
+  if ! entries="$(opencode_instructions "$cfg" 2> /dev/null)"; then
+    ls_add "$cfg instructions (not readable as JSONC)" 0
+    continue
+  fi
   while IFS= read -r entry; do
     [[ -n "$entry" ]] || continue
     # An entry may be a glob or a URL. It is printed as written and weighed only
@@ -733,7 +786,7 @@ for cfg in opencode.json opencode.jsonc .opencode/opencode.json; do
     else
       ls_add "$entry" 0
     fi
-  done <<< "$(jq -r '.instructions[]?' "$cfg" 2> /dev/null || true)"
+  done <<< "$entries"
 done
 ls_print opencode
 
@@ -926,7 +979,7 @@ while IFS= read -r rules; do
   if [[ "$tool" == ".claude" ]]; then
     while IFS= read -r f; do
       [[ -n "$f" ]] || continue
-      frontmatter_of "$f" | grep -qE '^paths:' ||
+      grep -qE '^paths:' <<< "$(frontmatter_of "$f")" ||
         defect "$f has no paths frontmatter; it loads every session — check it against AGENTS.md"
     done <<< "$(find -L "$rules" -type f -name '*.md' | sort || true)"
 
@@ -945,7 +998,7 @@ while IFS= read -r rules; do
       done
       mdc="$base/.cursor/rules/${stem}.mdc"
       [[ -f "$mdc" ]] || continue
-      if [[ "$stem" != */* ]] && frontmatter_of "$mdc" | grep -qE '^alwaysApply:[[:space:]]*true'; then
+      if [[ "$stem" != */* ]] && grep -qE '^alwaysApply:[[:space:]]*true' <<< "$(frontmatter_of "$mdc")"; then
         defect "${mdc#./} sets alwaysApply: true beside $f; Grok loads both; give the .mdc globs or a description, or keep one source"
       elif is_import_pointer "$mdc"; then
         echo "- $mdc  pointer (bridge into $f)"
@@ -1010,8 +1063,9 @@ fi
 # already auto-loads counts that body twice in one session.
 for cfg in opencode.json opencode.jsonc .opencode/opencode.json; do
   [[ -f "$cfg" ]] || continue
-  grep -Eq '"instructions"' "$cfg" || continue
-  if grep -Eq 'AGENTS\.md|CLAUDE\.md' "$cfg"; then
+  command -v jq > /dev/null 2>&1 || continue
+  entries="$(opencode_instructions "$cfg" 2> /dev/null || true)"
+  if grep -Eq '(^|/)(AGENTS|CLAUDE)\.md$' <<< "$entries"; then
     echo "- $cfg  overlap"
     defect "$cfg lists a file that already auto-loads; remove the duplicate include"
   fi

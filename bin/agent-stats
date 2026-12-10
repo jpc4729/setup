@@ -55,19 +55,33 @@ def parse_ts(ts):
     return datetime.fromisoformat(ts.replace("Z", "+00:00"))
 
 
+def seconds(first, last):
+    return (parse_ts(last) - parse_ts(first)).total_seconds()
+
+
 def human_text(msg):
     """The prompt text of a user message typed by a person, else None."""
     content = msg.get("content")
     if isinstance(content, str):
         text = content
     elif isinstance(content, list) and content:
-        if any(not isinstance(b, dict) or b.get("type") != "text" for b in content):
+        # A prompt with a pasted image counts by its text.
+        if any(
+            not isinstance(b, dict) or b.get("type") not in ("text", "image")
+            for b in content
+        ):
             return None
-        text = "\n".join(b.get("text", "") for b in content)
+        text = "\n".join(
+            b["text"]
+            for b in content
+            if b["type"] == "text" and isinstance(b.get("text"), str)
+        )
     else:
         return None
     text = text.lstrip()
-    if not text or text.startswith("<"):
+    # A line that starts with `<` is a notice from Claude Code, and Esc writes
+    # `[Request interrupted by user]`.
+    if not text or text.startswith(("<", "[Request interrupted by user")):
         return None
     return text
 
@@ -101,7 +115,12 @@ def list_cost(model, usage):
 
 def scan(path, main, start):
     """Summarise one transcript, counting only lines at or after start."""
-    first = last = None
+    first = None
+    # A run works in spans: each one ends when the assistant ends its turn,
+    # and the next starts at the next message, such as a SendMessage. The
+    # wait between two spans is not run time.
+    span_first = span_last = None
+    active = 0.0
     requests = {}
     prompts = {}
     cwds = set()
@@ -118,13 +137,17 @@ def scan(path, main, start):
                 continue
             if first is None or ts < first:
                 first = ts
-            if last is None or ts > last:
-                last = ts
             kind = o.get("type")
+            if span_first is not None or kind in ("user", "assistant"):
+                span_first = min(span_first or ts, ts)
+                span_last = max(span_last or ts, ts)
             msg = o.get("message")
             if not isinstance(msg, dict):
                 continue
             if kind == "assistant":
+                if msg.get("stop_reason") not in (None, "tool_use", "pause_turn"):
+                    active += seconds(span_first, span_last)
+                    span_first = span_last = None
                 model = msg.get("model")
                 rid = o.get("requestId") or msg.get("id")
                 if rid and model and model != "<synthetic>":
@@ -164,9 +187,11 @@ def scan(path, main, start):
                 text = human_text(msg)
                 if text is not None:
                     prompts[o.get("uuid") or ts] = bool(CORRECTION.search(text))
+    if span_first is not None:
+        active += seconds(span_first, span_last)
     return {
         "first": first,
-        "last": last,
+        "active": active,
         "requests": requests,
         "prompts": prompts,
         "cwds": cwds,
@@ -311,11 +336,11 @@ def fix_after_feat(cwds, start_dt):
 
 
 def window_start(arg):
-    if re.fullmatch(r"\d+", arg):
-        return datetime.now(timezone.utc) - timedelta(days=int(arg))
     try:
+        if re.fullmatch(r"\d+", arg):
+            return datetime.now(timezone.utc) - timedelta(days=int(arg))
         return datetime.strptime(arg, "%Y-%m-%d").astimezone()
-    except ValueError:
+    except (ValueError, OverflowError):
         sys.exit(f"usage: {USAGE}")
 
 
@@ -363,8 +388,7 @@ def main():
             prompts.update(r["prompts"])
             cwds |= r["cwds"]
             continue
-        minutes = (parse_ts(r["last"]) - parse_ts(r["first"])).total_seconds() / 60
-        runs[agent_type].append(minutes)
+        runs[agent_type].append(r["active"] / 60)
         session_runs[session] += 1
         if agent_type == "verifier":
             session_verifier_runs[session] += 1

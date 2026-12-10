@@ -114,15 +114,17 @@ const expand = (s: StoredSession): WorklogSession => ({
 })
 
 // Drops the oldest prompts, each with all its nodes, until the session fits.
-// A parent is always older than its children, so one pass finds them.
+// The live prompt, the last one, stays: it loses its oldest steps the same
+// way. A parent is always older than its children, so one pass finds them.
 function trim(nodes: WorklogNode[]): WorklogNode[] {
   let kept = nodes
   while (kept.length > KEEP_NODES) {
-    const root = kept.find(n => n.parent === null)
-    if (root === undefined) {
-      return kept.slice(-KEEP_NODES)
+    const live = kept.findLast(n => n.parent === null)
+    const oldest = kept.find(n => n !== live)
+    if (oldest === undefined) {
+      return kept
     }
-    const gone = new Set([root.id])
+    const gone = new Set([oldest.id])
     for (const n of kept) {
       if (n.parent !== null && gone.has(n.parent)) {
         gone.add(n.id)

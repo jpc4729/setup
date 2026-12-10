@@ -144,6 +144,12 @@ def recent_threads(folders):
         finally:
             signal.setitimer(signal.ITIMER_REAL, 0)
             server.kill()
+            # A request that the server never read stays in the buffer, and the
+            # close at the end of the with block would raise on it and lose the rows.
+            try:
+                server.stdin.close()
+            except OSError:
+                pass
     return sorted(rows.values(), key=lambda row: row[0], reverse=True)[:LIMIT]
 
 

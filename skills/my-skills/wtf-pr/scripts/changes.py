@@ -179,11 +179,12 @@ def kind(path, row):
     if name in LOCKFILES or NOISE.search(path):
         return "noise"
     if (
-        row["status"] != "removed"
+        row["status"] not in ("removed", "renamed")
         and not row["has_patch"]
         and row["additions"] + row["deletions"] == 0
     ):
         # A changed file with no patch and no lines is a binary or a mode change.
+        # A renamed one is a move, which the reader reports.
         return "noise"
     if DATA.search(path):
         return "data"
@@ -223,7 +224,7 @@ def label(row):
     flags = [row["status"]] if row["status"] not in ("modified", "renamed") else []
     if row["status"] == "renamed" and row["additions"] + row["deletions"] == 0:
         flags.append("pure rename")
-    if not row["has_patch"] and row["kind"] != "noise":
+    elif not row["has_patch"] and row["kind"] != "noise":
         flags.append("no patch from GitHub")
     note = f" [{', '.join(flags)}]" if flags else ""
     return f"  +{row['additions']} -{row['deletions']}  {path}{note}"

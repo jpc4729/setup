@@ -69,9 +69,10 @@ RESET=$'\033[0m'
 
 # Directory (basename, ~ for home)
 dir=""
-if [[ -n "$cwd" ]]; then
-  dir="${cwd/#$HOME/\~}"
-  dir=$(basename "$dir")
+if [[ "$cwd" == "$HOME" ]]; then
+  dir="~"
+elif [[ -n "$cwd" ]]; then
+  dir=$(basename "$cwd")
 fi
 
 # Git branch, or the short SHA when detached, read from HEAD so a render starts

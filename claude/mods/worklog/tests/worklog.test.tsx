@@ -183,3 +183,51 @@ test('a record call without kind and title is refused', async $ => {
     deny: 'Needs kind (decision|rejected|finding|step) and title.',
   })
 })
+
+test('a prompt with more nodes than the limit stays, and loses its oldest steps', async ($, on) => {
+  const disk = new Map<string, unknown>()
+  on('store.get', (_, e) => ({ value: disk.get(e.key) }))
+  on('store.set', (_, e) => {
+    disk.set(e.key, e.value)
+
+    return { value: undefined }
+  })
+  on('store.delete', (_, e) => {
+    disk.delete(e.key)
+
+    return { value: undefined }
+  })
+  mock.clock(on, { now: Date.UTC(2026, 9, 30, 9, 0) })
+  on('session.id', () => ({ value: 'b7d1-session' }))
+  on('session.cwd', () => ({ value: '/repo' }))
+  on('command.register', () => ({ value: { command: 'worklog' } }))
+  on('tool.register', () => ({ value: { tool: 'mcp__worklog__record' } }))
+  on('ui.open', () => ({ value: { isPlaced: true } }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', (_, e) => ({ text: e.text }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', () => ({ text: '' }))
+  on('tool.call', () => ({ result: {} }))
+
+  await $.session.start({ cwd: '/repo', surface: 'terminal', isInteractive: true })
+  await $.prompt.submit({ text: 'Audit the repo', origin: { kind: 'composer' }, wait: false })
+  await $.turn.start({ text: 'Audit the repo', turnId: 't1' })
+  // The prompt is n1, and the steps are n2 to n211: 11 nodes over the limit of 200.
+  for (let i = 2; i <= 211; i += 1) {
+    await $.tool.call({ tool: 'mcp__worklog__record', kind: 'step', title: `Step ${i}` })
+  }
+  await $.turn.complete({
+    answer: 'Done.',
+    durationMs: 1000,
+    isAborted: false,
+    turnId: 't1',
+    reason: 'answer',
+  })
+
+  const kept = disk.get('sessions-2') as { nodes: { id: string; parent: string | null }[] }[]
+  const nodes = kept[0]?.nodes ?? []
+  expect(nodes.length).toBe(200)
+  expect(nodes[0]).toMatchObject({ id: 'n1', parent: null, title: 'Audit the repo' })
+  expect(nodes[1]).toMatchObject({ id: 'n13', parent: 'n1' })
+  expect(nodes[199]).toMatchObject({ id: 'n211', parent: 'n1' })
+})

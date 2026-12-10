@@ -54,7 +54,7 @@ echo "test('keeps next=')" >> "$src/acme/web/fix-login-redirect/src/login.tsx"
 repo foo/bar "chore: init|README.md" "docs: add usage|README.md"
 
 # Transcripts with only what cs reads: the folder, entrypoint, AI title and prompts.
-proj=$(printf '%s' "$src" | sed 's/[^[:alnum:]]/-/g')
+proj=$(printf '%s' "$src" | sed 's/[^a-zA-Z0-9]/-/g')
 session() { # account ("" for the default), checkout, minutes ago, title, prompts...
   local home=$HOME/.claude${1:+-$1} co=$2 ago=$3 title=$4 id f p
   shift 4

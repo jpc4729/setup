@@ -9,15 +9,36 @@ if [[ "$#" -eq 0 ]]; then
   exit 64
 fi
 
+cmd="$*"
 out="$(mktemp)" || exit 1
 trap 'rm -f "$out"' EXIT
-trap 'cat "$out"; echo "✗ $* (killed)"; exit 143' INT TERM
 
-if "$@" > "$out" 2>&1; then
-  echo "✓ $*"
+# In the background, since bash runs a trap only once its foreground command
+# exits. bash starts a background command with SIGINT and SIGQUIT ignored, and
+# its trap builtin cannot undo that, so perl resets both, then runs a new bash
+# that runs the check as this one would, builtins included: Ctrl-C still
+# reaches the check and each of its children. <&0 keeps stdin, which bash would
+# replace with /dev/null.
+perl -e '$SIG{INT} = $SIG{QUIT} = "DEFAULT"; exec { $ARGV[0] } @ARGV or die "quiet: $ARGV[0]: $!\n"' \
+  "$BASH" -c '"$@"' quiet "$@" <&0 > "$out" 2>&1 &
+check=$!
+
+# Stops the check with signal $1, then reports and exits with $2.
+stop() {
+  kill -"$1" "$check" 2> /dev/null
+  wait "$check"
+  cat "$out"
+  echo "✗ $cmd (killed)"
+  exit "$2"
+}
+trap 'stop INT 130' INT
+trap 'stop TERM 143' TERM
+
+if wait "$check"; then
+  echo "✓ $cmd"
 else
   status=$?
   cat "$out"
-  echo "✗ $* (exit $status)"
+  echo "✗ $cmd (exit $status)"
   exit "$status"
 fi

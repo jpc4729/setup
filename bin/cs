@@ -82,8 +82,11 @@ cs() {
     fi
     # A query searches every row, as a closed repo would hide its sessions.
     [[ -n $query ]] && : > $tmp/all
-    # fzf runs each key in a new process, which sources this script for _cs_key.
-    print -rl -- "#!$commands[zsh] -f" "source ${(q)${functions_source[cs]:a}} --cs-key" "_cs_key ${(q)tmp} \"\$@\"" > $tmp/ctl
+    # fzf runs each key in a new process, which has no function of this shell.
+    # It loads the functions of this cs, as an update can change this script and
+    # the layout of the files that this cs writes while it stays open.
+    typeset -fm '_cs_*' > $tmp/code
+    print -rl -- "#!$commands[zsh] -f" "source ${(q)tmp}/code" "_cs_key ${(q)tmp} \"\$@\"" > $tmp/ctl
     chmod +x $tmp/ctl
     _cs_key $tmp read-limits
     _cs_pick $tmp
@@ -240,8 +243,9 @@ _cs_rows() {
   local -i codexfd
   {
     # Start the bounded Codex query before the independent Claude and Git scans.
+    # command skips a shell function named python3, such as one from a .zshenv.
     if (( ${+commands[python3]} && ${+commands[codex]} )); then
-      exec {codexfd}< <(python3 -I "${functions_source[_cs_rows]:A:h}/cs-codex.py" "${@[5,-1]}")
+      exec {codexfd}< <(command python3 -I "${functions_source[_cs_rows]:A:h}/cs-codex.py" "${@[5,-1]}")
     fi
     _cs_snapshot "$@"
   } always {
@@ -260,7 +264,7 @@ _cs_snapshot() {
   shift 4
   local -A color=(blocked '1;38;5;232;48;5;203' done '1;38;5;232;48;5;114' idle '38;5;245' working '38;5;221') glyph=(blocked '!' done ✓ idle ○ working ●)
   local -A folder entry custom ai asked checkouts used rank heads notes base
-  local -a sessions files picked recent running records kids f g st ab lr note mtime parts order
+  local -a sessions files picked recent running records bodies kids f g st ab lr note mtime parts order
   if (( ${+commands[jq]} )); then
     (( ${+commands[herdr]} )) &&
       sessions=(${(f)"$(herdr agent list 2>/dev/null | jq -r --arg src "$src/" '
@@ -268,12 +272,16 @@ _cs_snapshot() {
         | sort_by({blocked: 0, done: 1, idle: 2, working: 3}[.agent_status // ""] // 4)
         | .[] | [.pane_id, (.cwd | ltrimstr($src)), .agent_status, .terminal_title_stripped,
             (if .agent == "claude" then "Claude" elif .agent == "codex" then "Codex" else "" end)] | @tsv')"})
-    # Each running session has a sessions/<pid>.json in its config home.
+    # Each running session has a sessions/<pid>.json in its config home. jq parses
+    # each file alone, as it stops at the first of its input files that does not
+    # parse, and a file can be half written or gone. A pid of 0 or less would
+    # make kill -0 test a whole process group.
     records=($HOME/.claude(|-*)/sessions/*.json(N))
     [[ -n $home ]] && records+=($home/sessions/*.json(N))
-    (( $#records )) &&
-      for r in ${(f)"$(jq -r '"\(.pid) \(.sessionId)"' $records 2>/dev/null)"}; do
-        kill -0 ${r%% *} 2>/dev/null && running+=(${r#* })
+    for r in $records; do bodies+=("$(<$r)"); done 2>/dev/null
+    (( $#bodies )) &&
+      for r in ${(f)"$(print -rN -- $bodies | jq -Rsr 'split("\u0000")[] | (fromjson | "\(.pid) \(.sessionId)")?' 2>/dev/null)"}; do
+        [[ ${r%% *} == <1-> ]] && kill -0 ${r%% *} 2>/dev/null && running+=(${r#* })
       done
   fi
   # The 30 latest sessions over all config homes that do not run, as the /resume
@@ -281,11 +289,14 @@ _cs_snapshot() {
   # title is your last name for it, else its last AI title, else its last prompt.
   # The first rg reads only the head of each file; the second reads at most 60 files.
   # awk keeps only the match of each file and key that the loop uses, as a zsh
-  # loop over thousands of matches is slower than the rg.
-  files=($HOME/.claude(|-*)/projects/${src//[^[:alnum:]]/-}-*/*.jsonl(N.om))
+  # loop over thousands of matches is slower than the rg. Claude Code names the
+  # folder of a project for its path with - for each character outside a-z, A-Z
+  # and 0-9, where [:alnum:] would keep a letter such as é.
+  local slug=${src//[^a-zA-Z0-9]/-}
+  files=($HOME/.claude(|-*)/projects/$slug-*/*.jsonl(N.om))
   # A glob sorts only its own files, so sort again with those of the other home.
   if [[ -n $home ]]; then
-    files+=($home/projects/${src//[^[:alnum:]]/-}-*/*.jsonl(N.))
+    files+=($home/projects/$slug-*/*.jsonl(N.))
     parts=()
     for t in $files; do
       zstat -A mtime +mtime -- $t 2>/dev/null || continue
@@ -621,7 +632,7 @@ _cs_used() {
 # used percent. A profile with no value comes after those with one, and the limits
 # file has the names in order, so the first of equal profiles is the first by
 # name. Empty with no profile. Never the codex row: only tab selects it. The file
-# is replaced at once, as cs may read it while _cs_refresh writes it.
+# is replaced at once, as a preview may read it while the refresh writes it.
 _cs_pick() {
   emulate -L zsh
   local line best REPLY
@@ -681,9 +692,11 @@ _cs_prompt() {
 # opens in each new herdr pane: a stamp file for each home, touched before the
 # run, holds the time of the last attempt, and also stops two panes from
 # fetching at once. Runs that end, or that the 20 second limit stops, then
-# update the limits and the preselection; fzf redraws through its socket only
-# the preview and the prompt, so its cursor, query and list stay. A failed run
-# leaves the saved value, and with no curl the new one shows at the next open. cs stops this job with a TERM; the trap only sets a
+# update the limits, and through its socket fzf moves the preselection and
+# redraws only the preview and the prompt, so its cursor, query and list stay.
+# The preselection moves only with the prompt that shows it, so with no redraw
+# Enter still starts the profile shown. A failed run leaves the saved value, and
+# with no curl the new one shows at the next open. cs stops this job with a TERM; the trap only sets a
 # flag, so that each claude already started is in pids and is stopped too, with
 # a KILL 2 seconds later for one that ignores the TERM.
 _cs_refresh() {
@@ -691,7 +704,7 @@ _cs_refresh() {
   zmodload zsh/datetime zsh/zselect 2>/dev/null || return 0
   zmodload -F zsh/stat b:zstat 2>/dev/null || return 0
   local dir=$1 cache=${XDG_CACHE_HOME:-$HOME/.cache}/cs line name stamp pid sig
-  local -a f mtime run pids live size
+  local -a f mtime run pids live
   local -i stop i deadline
   trap 'stop=1' TERM
   mkdir -p -- $cache && builtin cd -q -- $cache || return 0
@@ -737,14 +750,9 @@ _cs_refresh() {
     return 0
   fi
   $dir/ctl read-limits
-  _cs_pick $dir
-  # In its own process group, this job gets no resize signal: ask the terminal.
-  size=(${=$(stty size < /dev/tty 2>/dev/null)})
-  (( $#size == 2 )) && { FZF_LINES=$size[1]; FZF_COLUMNS=$size[2]; }
   # fzf may not listen yet, and a run can end before it starts.
   for (( i = 0; i < 25 && ! stop; i++ )); do
-    curl -fs --max-time 2 --unix-socket $dir/fzf.sock \
-      -d "refresh-preview+change-prompt:$(_cs_prompt $dir)" http://localhost && return 0
+    curl -fs --max-time 2 --unix-socket $dir/fzf.sock -d "transform:$dir/ctl refreshed" http://localhost && return 0
     zselect -t 20
   done
 }
@@ -1051,7 +1059,9 @@ _cs_pins() {
 # after the rows do, on the result event. ctrl-/ hides or shows the preview, and
 # the list then refits as it does when the window changes size. read-limits
 # saves the limits, limits prints their block for the row kind $3, and room prints
-# the preview lines that the block leaves, at least 1. profile moves the selection
+# the preview lines that the block leaves, at least 1. refreshed, which the limits
+# refresh sends, moves the preselection to the saved limits and shows it in the
+# preview and the prompt. profile moves the selection
 # $3 steps through the limits file, which has the profiles in name order and then
 # the codex row, and wraps; the file fixed then holds it, the hint names the tool
 # that Enter starts, and with fewer than two rows it does nothing. A resize
@@ -1070,6 +1080,7 @@ _cs_key() {
     view) _cs_view $dir ;;
     codex) [[ $3 == [cp] ]] || return 0; print -r -- 'print(ctrl-g)+accept' ;;
     read-limits) _cs_limits $dir ;;
+    refreshed) _cs_pick $dir; print -r -- "refresh-preview+change-prompt:$(_cs_prompt $dir)" ;;
     limits) _cs_limits_block $dir $3 ;;
     room)
       f=(${(f)"$(<$dir/limits)"})
@@ -1131,5 +1142,5 @@ _cs_key() {
   esac
 }
 
-# With --cs-key, fzf only loads the functions: see _cs_key.
+# With --cs-key, the script only loads the functions, as the tests do.
 [[ ${1-} == --cs-key ]] || cs "$@"

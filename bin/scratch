@@ -20,7 +20,9 @@ repo=${url##*[/:]}
 owner=${url%"/$repo"}
 owner=${owner%":$repo"}
 owner=${owner##*[/:]}
-if [[ -z $url || -z $repo || -z $owner || $owner == "$url" ]]; then
+# A relative origin such as ../upstream would put . or .. in the path.
+if [[ -z $url || -z $repo || -z $owner || $owner == "$url" ||
+  $owner == . || $owner == .. || $repo == . || $repo == .. ]]; then
   top=$(git rev-parse --show-toplevel 2> /dev/null || pwd)
   name=${top##*/}
   owner=local

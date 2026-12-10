@@ -31,7 +31,13 @@ LONG_TOOLS = {"Agent", "Task", "SendMessage", "AskUserQuestion", "ExitPlanMode"}
 PATH_ONLY = {"Read", "Edit", "Write"}
 USER_QUEUED = "USER (queued):"
 NOTICE = "NOTICE:"
-NOTICE_TEXT = ("<task-notification", "<local-command-", "<bash-stdout", "<bash-stderr")
+NOTICE_TEXT = (
+    "<task-notification",
+    "<local-command-",
+    "<bash-stdout",
+    "<bash-stderr",
+    "[Request interrupted by user",
+)
 PASTED = re.compile(r"(<pasted_content[^>]*>)(.*?)(</pasted_content>)", re.DOTALL)
 # Common shapes only. The skill still tells the model to copy no secret.
 SECRET = re.compile(
@@ -184,14 +190,19 @@ def rewinds(records):
     """{start index: end index} of each branch that the user went back from.
 
     Two typed prompts with one parent, with a reply between them, are a rewind.
-    Tool results also share parents, so only typed prompts count.
+    Tool results also share parents, so only typed prompts count. The first
+    prompt has a null parent, and so has its replacement after a rewind to it.
     """
     latest, spans = {}, {}
     replies = 0
     for index, record in enumerate(records):
         if record.get("type") == "assistant":
             replies += 1
-        elif is_typed(record) and isinstance(record.get("parentUuid"), str):
+        elif (
+            is_typed(record)
+            and "parentUuid" in record
+            and isinstance(record["parentUuid"], (str, type(None)))
+        ):
             parent = record["parentUuid"]
             if parent in latest and latest[parent][1] < replies:
                 spans[latest[parent][0]] = index

@@ -58,11 +58,10 @@ R4. Structure carries the intent.
 - Order: one section per flow, and frames in reading order, left to right.
 - Size: a page holds at most 200 frames. Past that, or when the user reports Figma's memory warning, propose a split by flow or platform. Replace a layer that only some variants show with a boolean property, because hidden layers cost memory.
 
-R5. Design every state, not only the happy path: each state that section States of `~/.agents/skills/ui-principles/references/states.md` says a screen or control owes, long content on each screen (section Data edges of the same sheet), pressed and selected on each control that can take them, and each breakpoint and platform in scope. A missing state is a defect in the report.
+R5. Use States and Data edges in `~/.agents/skills/ui-principles/references/states.md` to identify the states the flow can produce. Include long content, pressed and selected states where supported, and each breakpoint and platform in scope. Report a missing required state.
 
-R6. Accessible by default, to WCAG 2.2 AA. The text contrast floors are in section Floors of `~/.agents/skills/ui-principles/references/typography.md`, and the target sizes, focus and keyboard order in sections Inputs and Floors of `~/.agents/skills/ui-principles/references/states.md`. Read them before the first design or review step. This skill adds:
+R6. Design for WCAG 2.2 AA. Before the first design or review step, read Contrast in `~/.agents/skills/ui-principles/references/color.md` and Inputs and Floors in `~/.agents/skills/ui-principles/references/states.md`. Apply these checks to the design.
 
-- 3:1 for each UI part and boundary that a user needs to see (1.4.11).
 - No meaning carried by colour alone (1.4.1).
 - No focused element hidden by a sticky header, a sticky footer or an overlay (2.4.11).
 - Targets with no use of the spacing exception, so that each target also works for touch, and 8 dp between targets on Android.
@@ -77,7 +76,7 @@ R8. Write only where you may. Write in a file and page that the user named, or i
 
 R9. Spend with consent. Tools that use AI credits (`generate_image`, `generate_vector_illustration`, the `weave_*` tools) run only when the user asks, with the count stated first. Read calls are rate-limited per seat: read the outline with `get_metadata` first, then call `get_screenshot` only on the nodes you need.
 
-R10. Verify each write. Call `get_screenshot` on each frame or section you wrote, check it against the brief, R5, R6 and `ui-principles`, and fix it before the next section. The screenshot is the evidence; the code that you sent is not.
+R10. Verify each write. Call `get_screenshot` on each frame or section you wrote. Check the visible result against the brief, R5, R6 and `ui-principles`. Verify measurements and colors from the design values. Mark interaction and accessibility behavior unverified until tested. Fix observed defects before the next section.
 
 ## Report
 

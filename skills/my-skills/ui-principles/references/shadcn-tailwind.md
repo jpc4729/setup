@@ -1,47 +1,44 @@
 # shadcn/ui and Tailwind CSS
 
-The manifesto assumes no toolkit, and the gate already rules that a library shipping a component is no reason to place it. This reference is for the surface built on shadcn/ui over Tailwind CSS v4 anyway. It sorts all 65 entries in the shadcn catalogue by how well each one carries the Laws. It builds each skeleton in `composition.md` and each form in `encodings.md` out of named parts. And it gives the utilities that turn the values in `color.md`, `material.md`, `typography.md` and `motion.md` into classes. shadcn is source the CLI copies into the repo, so a default that fights a Law is edited once in the component file and never obeyed. Three commands write over that edit — `apply`, `add --overwrite` and `init --reinstall` — so none runs without the user's approval, and `add <component> --dry-run` or `--diff <file>` previews a change first. `npx shadcn@latest info --json` names the style, the base, the icon library, the Tailwind version and the CSS file. This sheet assumes Tailwind v4; a v3 repo keeps its tokens in `tailwind.config.js`, so the utilities below translate rather than copy.
+Use this sheet for projects that already use shadcn/ui and Tailwind. The examples assume Tailwind v4. Read `components.json`, the imports in the local component, the theme and the nearest usage first. Check the base primitive and installed versions before using any prop, state selector or utility. In a v3 project, follow its existing Tailwind configuration.
 
 ## Stance
 
-- The catalogue is a parts bin, not a menu. A region assembled from Card, Sheet and Alert because the registry lists them is the gate's `Stock component`. Start from the content, pick the vessel, then find the part.
-- Icons, chips, faces and hues are what this stack makes cheap. A Lucide glyph is one import, a Badge one line, an Avatar two. On a dense surface a leading glyph naming each row's kind, a Badge on every closed-set value, a face beside every person and a hue on every status that earns one are the expected build, and their absence needs the argument (Law 17, `Bare row`).
-- The stock theme is a skeleton in a formula skin. The stock `--chart-1` to `--chart-5` came from no artifact of anyone's world, and shipped unchanged the surface reads as every other shadcn app, which is Law 18's `Formula skin`.
-- The style is a density decision, not a skin. It changes geometry and spacing, not only color. It is picked at `init`, and `apply` switches it later, whole or through `--only`. Eight ship: Vega, clean and neutral; Nova, the default, with reduced padding and margins; Maia, rounded with generous spacing; Lyra, boxy and sharp, for mono fonts; Mira, made for compact interfaces; Luma, fluid and soft; Rhea, Luma made compact; Sera, editorial and typographic. Dense product surfaces take Mira or Rhea. Pick by register and keep one style per product (Law 14).
-- The official shadcn skill may load beside this one, and the two disagree on four points: raw palette classes at call sites, color set through `className`, a Card per region, and a Sheet for side panels. On layout the Laws win — no Card per figure, no Sheet for record details. On spelling theirs does: color lives in tokens and in `cva` variants inside the component file, never in a raw palette class at a call site.
-- A block is a screen. `dashboard-01` and the sidebar blocks are finished screens: borrow the skeleton, name the one change, strip it back, or Law 20 calls it a `Lifted screen`.
-- Fix a shared cause at its owner. A Badge too loud everywhere is one edit in `components/ui/badge.tsx`, not a `className` on forty call sites that will drift apart (`Peer drift`).
+- Start with the interaction in `components.md`. A registry example illustrates one composition. Its choice of control, style and density needs to fit this product.
+- Reuse the current theme and icon family. Define shared colors as semantic tokens and recurring states as component variants. Use the existing style system for a local layout adjustment.
+- Inspect the copied component before changing a shared default. A Badge that is too loud everywhere belongs in the shared component. A single dense table may need a quieter existing variant.
+- Preserve local changes. Preview any registry changes first. Never overwrite components, switch bases or migrate styles as part of a visual fix without the user's approval.
 
-## Carries the Laws
+## Common components
 
-Build from these first. Each already holds a Law in its default shape, and each entry says what to keep.
+Compare these examples with the product's existing controls.
 
 - Item — the row. `ItemMedia` on the start edge, `ItemContent` in the middle, `ItemActions` on the end edge: two contacts by construction, which is Law 2 as a component. The task row, the settings row, the activity row and the rows of every list outside the Sidebar are Items inside an `ItemGroup`. Item is for display rows and Field is for controls. Keep the default variant; `variant="outline"` on every row boxes each one (`Box in a box`). `ItemSeparator` goes in only where space has failed (Law 5). `ItemMedia variant="icon"` draws a tile behind the glyph: use it where the tile is the recognition, such as an integration's logo, and leave a routine row's glyph bare.
 - Field — the form row. `FieldSet` and `FieldLegend` name a group, `FieldGroup` spaces it, and one `Field` holds a `FieldLabel`, the control, a `FieldDescription` and a `FieldError`. `orientation="horizontal"` is the settings row: name and description on the start edge, the Switch on the end edge. `orientation="responsive"` reflows on the `FieldGroup`'s container width, which is Law 21's container query already written. Set `data-invalid` on the Field and `aria-invalid` on the control, so the error reaches both the eye and assistive technology. A label sits nearer its own control than the next field because the `Field` gap is smaller than the `FieldGroup` gap; keep that ratio (Law 5).
-- Badge — the chip: a pill, `h-5`, with its glyph forced to `size-3`. The `default` variant is a solid primary fill, which on a routine category is `Loud default`. Add one `cva` variant per status or category in `badge.tsx` — `success`, `warning` — carrying the tint and ink tokens under Color below, and build a monochrome chip on `secondary` or `outline`. One Badge per closed-set value, and never one around an open string, which promises a set that does not exist (`encodings.md`).
+- Badge gives a short value emphasis. Use a quiet variant for a routine category and a semantic variant for a status people must find. In a column of similar values, compare plain text first. If a value opens a picker, use a real trigger with a name and a visible cue.
 - Avatar — the face. Inline at the height of its line, `size-5` beside `text-sm`, which sits below the stock `sm`, inside the sentence that names the person. Large in a profile header with `ring-4 ring-background`, so it separates from the cover and from the page at once, and `AvatarBadge` carries the verification mark on its corner. `AvatarGroup` ends in `AvatarGroupCount` once the faces pass a few. Every Avatar carries an `AvatarFallback`, since a missing image is a data edge (`states.md`), and its initials rank below the name they abbreviate (`encodings.md`).
-- Checkbox and Switch — Law 9's own example, shipped as the default. Off is a border and nothing else; on earns the fill and the mark. Never tint the off state. A Checkbox commits with a form and a Switch applies on the spot (`encodings.md`, Boolean).
+- Checkbox and Switch. Choose by what changes and when (see `components.md`). Keep the label stable. Check the mark or thumb position without color, the unchecked boundary against its background and the state announced by a screen reader.
 - Tabs — a muted track with the current trigger raised. Each trigger is a glyph and a word. Tabs switch the region under them. `variant="line"` suits tabs that head a whole pane.
 - Toggle Group — the settings panel's segmented control: the same track when it sets a value instead of switching a region, such as a period, a tier or a view. `type="single"`, a glyph and a word per item, and `spacing={0}` so the items join into one track; the default spacing splits them into separate buttons.
 - Kbd — a symbol the audience already owns. `⌘K` on the end edge of the search field, `/` on the start edge of the checklist footer, a `KbdGroup` for a chord.
 - Input Group — a field that reads before it is read. `InputGroupAddon align="inline-start"` holds the Search glyph, `align="inline-end"` the Kbd hint or a clear Button, `align="block-end"` the toolbar under a chat `InputGroupTextarea`.
-- Button — one `default` per decision (Law 8); every other action is `outline`, `ghost` or `link`. Its label names the outcome, never the click (Law 10). The icon sizes keep an icon-only control square and on the scale. An icon-only Button carries an `aria-label`, a Tooltip names it on approach, and its glyph is one the audience owns — link, star, more. It is never the only name of a primary action (Law 10).
+- Button names an action. Use a primary variant for the main decision, a quieter one for supporting actions and a real link for navigation. Give icon-only buttons a name through hidden text or a label. A tooltip can explain an existing name. Check the full target size, including compact variants.
 - Button Group — one boundary for a cluster instead of three, so the record's action cluster reads as one unit and spends one cue (Law 5). Also the split button and the pager.
-- Sidebar — the left pane of the three-pane surface, part for part: `SidebarHeader` with the workspace switcher, `SidebarInput` for search, `SidebarGroupLabel` as the landmark with `SidebarGroupAction` holding the add affordance on its end edge, `SidebarMenuButton isActive` as the one filled pill, `SidebarMenuBadge` for a count on the end edge in `tabular-nums`. `collapsible="icon"` keeps the glyph column and names each row through `tooltip`, so recognition survives the narrow width; confirm in the accessibility snapshot that each collapsed row keeps its text as its name (`Lost name`). The default `offcanvas` throws the glyphs away. Keep `variant="sidebar"`, which meets the main pane with one hairline; `floating` and `inset` wrap the panes in enclosures the surface does not need. `SidebarMenuAction showOnHover` hides its action from `md` up, which lets a width stand in for an input; gate it on hover instead, per States below.
+- Sidebar groups destinations under `SidebarGroupLabel`. Align labels, icons and trailing counts as in `composition.md`. Show the current page visually and expose it to assistive technology. When collapsing to icons, verify each destination keeps its name. In compact navigation, test opening, dismissal and focus return. Keep row actions accessible without hover.
 - Breadcrumb — the head of the main column: where the record sits, said once, above its title.
-- Chart — the vessel for a magnitude or a trend (Law 1). `ChartConfig` gives each series a label, an icon and a color, written as `color: "var(--chart-1)"` and read back as `fill="var(--color-<key>)"`, so the tooltip and the legend read by glyph. `ChartTooltipContent indicator="dot"` is the comparison chart's tooltip: each value behind its own dot and named. Replace the stock `--chart-*` with the category set.
+- Chart uses `ChartConfig` to associate series with labels and colors. Keep a visible key or direct labels and check line or bar contrast. A tooltip can supplement an accessible data table or text summary.
 - Table — two edges: text on the start edge, compared figures `text-right tabular-nums` on the end edge with the header aligned the same way. Data Table is a recipe, TanStack Table over Table, that adds sort, filter and selection. Its faceted filters are Badges, and its status and priority columns lead with a glyph.
 - Collapsible — the right rail's section heading with a chevron on its end edge. Each section opens on its own, and the frequent ones open by default.
 - Command — the one reveal that opens on its primary action by construction: the search field. `CommandItem` leads with a glyph and ends in `CommandShortcut`, two contacts per row.
-- Dropdown Menu — the rung for rare actions, behind an `Ellipsis` Button at the end of the cluster. Items lead with a glyph and end in `DropdownMenuShortcut`, and a destructive item takes `variant="destructive"` below a `DropdownMenuSeparator`. A frequent action inside it is `Buried` (Law 13).
-- Popover — a secondary task in place, grown from its trigger through `origin-(--transform-origin)`, which is Law 19's origin rule already wired. It opens on its own primary action.
-- Select, Native Select and Combobox — enum entry. In a read-mostly row the current value is a Badge with a glyph and the choices open from it (`encodings.md`, Enum); in a form it is a field. A set longer than one menu is a Combobox with search. Native Select wins on touch, where the platform picker is the one the hand already knows.
+- Dropdown Menu. Use a named menu trigger for occasional actions. If the button shows only an `Ellipsis` icon, give it an accessible name such as “More actions for invoice 42”. Separate destructive items with `DropdownMenuSeparator` and use `variant="destructive"`. Keep frequent actions visible (Law 13).
+- Popover supports a brief anchored interaction. Keep its trigger reachable, open with a useful focus target and test dismissal and return.
+- For a short set, compare Radio Group, Select and Native Select. Use Combobox for type-ahead search. Keep the current choice visible, allow for long translated values and check keyboard and touch operation.
 - Message and Marker — the conversation's row and landmark. A Message carries the face, the author and the time on two edges, which is the activity feed's reply block. A Marker in its `separator` variant labels a run of turns — Today, Yesterday — which is Law 6's grouping in a thread, and in its `default` variant it states a system event inline.
 - Attachment — a file as `encodings.md` draws it: a glyph or a thumbnail for its kind, the name in its own casing, and a `state` of idle, uploading, processing, error or done. The state is the hidden layer, designed.
 - Message Scroller — follows a streamed reply only while the reader is pinned to the bottom, and holds their place once they scroll up. That is Law 19's rule against moving what is being read, already written.
 - Empty — the designed empty state: an `EmptyMedia` glyph, an `EmptyTitle`, one line of `EmptyDescription`, and `EmptyContent` holding the action that fills the region. Centered is correct here, because nobody compares it.
 - Skeleton — loading at the region's real size. Compose it from the row's own geometry, an Item-shaped skeleton under a list and a plot-shaped one under a chart, so nothing moves when the data lands.
-- Spinner — pending beside a kept label, inside the Button that fired it with `data-icon="inline-start"`, never in place of the label (`states.md`). The official skill writes that Button `disabled`, which drops focus to the page; `aria-disabled` keeps focus on it while it runs.
+- Spinner shows progress beside the original label. Prevent repeat submissions while pending, including Enter from a field. If focus must stay on the trigger, `aria-disabled` can announce unavailability but the handler must enforce it. Restore interaction on failure.
 - Separator — the third cue. Between panes, and between a stat strip and the actions under it. Never between rows that two edges already hold.
 - Tooltip — names an icon-only control on approach, and a Kbd inside it teaches the shortcut on the same approach. It carries no meaning the control lacks at rest. The provider ships with no delay, so a pointer crossing a toolbar flashes one name per glyph; give it a short delay.
 
@@ -56,7 +53,7 @@ Right under one condition, wrong outside it. The condition is the whole verdict.
 - Alert — a state the data produced, placed inside the region it concerns: an error, a stale source, a quota near its limit. As a routine tip it is `Loud default` and `Overexplained`.
 - Hover Card — a preview of a person or a link on approach. Touch has no approach, so the link it decorates still reaches the same fact.
 - Bubble — a conversation between two parties, where the side a bubble sits on names its sender. In an agent transcript only one side needs an enclosure: the user's turn takes a `muted` or `tinted` Bubble, and the reply takes `variant="ghost"`, which draws no surface, so the difference carries the speaker (Law 8) and no turn sits in a box it did not need (Law 4).
-- Questionnaire — questions asked one at a time, when each answer changes the next or the set is too long to scan. A short set of independent questions is one Field form shown whole. This is Law 13's ladder run in time: point at one step, wait, then offer the next.
+- Questionnaire. Show a short set of independent questions together with Field. Use steps when an answer determines the next question or the form needs sections. Check that Back preserves answers and changing an earlier choice removes inapplicable questions from validation and submission.
 - Accordion — headings people scan on a brand FAQ. A single-open Accordion — the Base UI default, `type="single"` on Radix — closes one section when another opens, so the reader loses what they were comparing; a product rail takes one Collapsible per section instead.
 - Resizable — two panes whose width the user genuinely trades: a mail list against its message, code against its preview. Otherwise each region is capped by its content (Law 3) and no handle is owed.
 - Pagination — a collection where position in the set matters, such as search results. A feed or a task list takes grouping (Law 6) and loads on scroll.
@@ -69,12 +66,12 @@ Right under one condition, wrong outside it. The condition is the whole verdict.
 - Context Menu — a right-click mirror of a visible Dropdown Menu for pointer users. Never the only path: touch has no right click, and nothing at rest says it exists.
 - Menubar — a document editor's File, Edit and View. On a product screen it buries frequent actions in menus (`Buried`).
 
-## Against the grain
+## Panels and carousels
 
-The default shape breaks a Law. Use one only for the exception named.
+Check the interaction before deciding whether the shape fits.
 
-- Sheet — a Dialog drawn as a side panel, so it is level 4: a scrim, a focus trap, the page inert behind it. Every property then works against the Laws. It covers the record it was opened from, so the fact the user was comparing against goes dark under the scrim and the form loses contact with the row it edits (Law 3). It slides in from the viewport edge rather than growing from its trigger, so the eye crosses the screen to find it (Law 19). It opens on a title and a description and pins its footer to the far foot with `mt-auto`, so the primary action sits as far from the eye as the panel allows (`Headless reveal`). Its width stops at `sm:max-w-sm`, which squeezes whatever it holds (`Squeezed vessel`). And it is a page in a panel's costume (`Detour`). The work it usually carries has a better home: record details in a persistent right rail, a few fields in place or in a Popover, a blocking decision in a Dialog, a real task on its own route. The exception is navigation at a narrow width, which is where the Sidebar already renders one. Replacing a Sheet a product already ships is a migration, so fix mode proposes it rather than applying it.
-- Drawer — an edge panel driven by a swipe: Base UI's Drawer, or vaul in the Radix build. On touch it is the gesture rung and follows the hand, which Law 19 asks for. On a pointer surface it is a costume: a swipe handle nobody drags with a mouse, a panel rising far from its trigger, and a header centered on a vertical swipe below `md`, which is `Ceremonial body` once its description is read. Snap points park content below the drawer's own fold. Use it as the touch rung of a Dialog or a Popover, and switch on input with a `(pointer: coarse)` media query, never on a width borrowed from a device (`Device breakpoint`).
+- Sheet suits a focused temporary task such as compact filters. Check the local dialog behavior. For a comparison that needs the record and the list interactive together, prefer a persistent pane.
+- Drawer can keep a short choice near the hand. Include a visible alternative to swiping, test the scroll boundary and open the keyboard. If a wide layout uses a different component, preserve selection and draft state and expose only one active instance.
 - Carousel — one item visible, the rest behind a swipe or an arrow. Content hidden to fit is what Law 21 forbids, and autoplay is `Hostage rotation`. A product surface shows the set as a grid or a list. A brand gallery where every item matters may keep one, paused on approach and operable without waiting.
 
 ## Plumbing
@@ -116,10 +113,10 @@ Each skeleton in `composition.md`, named by the parts that build it.
 ```
 
 - Stat strip — a `dl` on `grid-cols-2 @sm:grid-cols-4` under an `@container` ancestor, the label in `text-xs text-muted-foreground` above the value in `font-semibold tabular-nums`, and no Card per figure.
-- Settings row — a Toggle Group track, then Items: a bare glyph, the setting's name, and in `ItemActions` a Badge with its own glyph that opens the choices, then a ChevronRight. The one boolean is a Switch, and the only saturated fill in the panel.
+- Settings row uses a labelled picker trigger with the current value and a chevron. A Badge can style the value inside the trigger. Use a Switch for an immediate reversible toggle.
 - Checklist enclosure — a Card holding an `ItemGroup`, and the stock `CardFooter`, already separated by tone: a Kbd on the start edge, the named progress ring on the end edge.
 - Profile header — a cover band in an Aspect Ratio, an Avatar pulled up across its lower edge with an `AvatarBadge` holding a BadgeCheck, and the action cluster sitting on the same edge through `items-end`. Then the name, the tagline, a meta line behind MapPin and Link, a stat strip, a Separator, and two unequal Buttons, `outline` and `ghost`.
-- Comparison chart — a Card, a `CardTitle` led by a ChartColumn glyph, a Select in `CardAction`, a horizontal bar chart with the current series in its hue and the comparison in the pale step behind it, and `ChartTooltipContent indicator="dot"`.
+- Comparison chart combines a title and period Select with a horizontal bar chart. Pair the two bars on a shared scale and label both periods. Check the comparison without pointer hover.
 
 ## Tailwind
 
@@ -127,15 +124,15 @@ Tailwind v4 is configured in CSS. `@theme` declares a token and the utility that
 
 ### Scale
 
-- Spacing — `--spacing: 0.25rem`, so `gap-3` is 12px and every step is a multiple. An arbitrary `p-[13px]` or `mt-[7px]` is `Off-scale`; search a diff for `-\[[0-9.]+px\]`.
-- Gaps belong to the parent: `gap-*` on the flex or grid container, never a margin on a child, or one relationship is spaced twice (`Orphan inset`). Gaps grow outward — `gap-1.5` between a glyph and its label, `gap-3` between rows, `gap-6` to `gap-8` between groups — and the gap above a heading runs about twice the gap under it (Law 22).
+- Compare the rendered gaps with the project's spacing scale. For example, with `--spacing: 0.25rem` and a 16px root, `gap-3` is 12px. Trace an arbitrary value to its use before reporting drift.
+- Prefer parent `gap-*` for repeated siblings. Check for double spacing from child margins. Toggle optional items and inspect the first and last row after wrapping. Keep deliberate optical corrections local.
 - Radius — shadcn derives every step from one `--radius` of `0.625rem`, `sm` at 0.6 times it up to `4xl` at 2.6 times, so one number moves every corner together. The stock parts already scale radius with the surface, as `material.md` asks: a Badge is a pill, a Button and a Popover `rounded-lg`, a Card and a Dialog `rounded-xl`. An inner corner is the outer minus the inset: inside a `rounded-xl p-2` surface, `rounded-[calc(var(--radius-xl)-0.5rem)]`.
-- Elevation — the stock scale spends tone and hairline before shadow, which is `material.md`'s order. A Card and a Dialog wear `ring-1 ring-foreground/10` and no shadow. A Popover and a Hover Card add `shadow-md`. A Sheet and a Toast take `shadow-lg`. The ring is an alpha hairline, so it sits on any surface and flips to a white alpha in dark. Keep the scale and add no level. The overlays portal out and stack by themselves, so they take no manual `z-index`. A preset's translucent `menuColor` is glass, and it holds only where content sits behind the menu (`material.md`).
-- Motion — declare `motion.md`'s curves as `--ease-decelerate`, `--ease-accelerate` and `--ease-both` in `@theme`, and `ease-decelerate` exists as a utility. The stock Button, Toggle and Tabs trigger ship `transition-all`, which `motion.md` rules out; name the properties in the component file, `transition-[color,background-color,border-color,translate]`, since v4's `translate-*` utilities move the `translate` property rather than `transform`. Leave `box-shadow` out: it is the focus ring, and a ring that transitions shows late. The stock Sheet runs `duration-200 ease-in-out` and the Popover, Dropdown Menu, Hover Card and Dialog run `duration-100`, both outside `motion.md`'s bands, so set them in the component file too. `motion-reduce:` removes the movement and keeps the fade.
+- Elevation follows the local scale. Inspect the actual portal container when a popover or menu opens in a dialog. Check the theme, clipping, focus and stacking together before changing a `z-index`.
+- Use the installed motion tokens and name the properties that transition. Keep focus immediate. Check the rendered state with reduced motion. A `motion-reduce:` variant applies only the utility it prefixes. See `motion.md`.
 
 ### Color
 
-- Hues — `color.md`'s category set is Tailwind's own palette at the same OKLCH values: `blue-600`, `violet-600`, `green-600`, `red-600`, `amber-600` and `pink-600`. A chip is the 100 step for the tint and the 700 step for the ink, with 950 and 300 in dark. These are the values the tokens hold, never classes at a call site.
+- Choose status and category tokens from the project's palette. For a Badge, try a 100 tint with 700 text in light mode and 950 with 300 in dark. Measure the rendered pair in both themes.
 - Name the job, not the hue. Wrap each pair in a token that flips with the theme, so a status changes hue in one place, no call site carries `dark:`, and a chip is a Badge variant built on `bg-success-tint text-success-ink`:
 
 ```css
@@ -162,46 +159,33 @@ Tailwind v4 is configured in CSS. `@theme` declares a token and the utility that
 - Product text is `text-sm`, group labels and captions `text-xs` and no smaller, a pane heading `text-base font-semibold`, a record title `text-2xl font-semibold tracking-tight`.
 - `tabular-nums` on every figure a user compares, and `text-right` on the cell and its header together.
 - `text-balance` on headings, `text-pretty` on paragraphs, `max-w-prose` on anything read at length.
-- `truncate` needs `min-w-0` on its flex or grid child, or one long value pushes its siblings off their edges (`Crowded cell`). The full value stays reachable in a Tooltip or on the record.
+- A flex child that must shrink can use `min-w-0`. Wrap distinguishing text. If `truncate` is necessary, make the full value available by keyboard and touch, such as on the record.
 - A chip's tag of four characters or fewer and a pane's section label may take `uppercase tracking-wider`; every other word stays in sentence case (`typography.md`).
 
 ### Icons
 
 - One family per repo, set once as `iconLibrary` in `components.json`, which the CLI reads when it writes a component. The choices are `lucide`, the default, `tabler`, `hugeicons`, `phosphor` and `remixicon`, and Remix Icon is no longer open source (`tools.md`). `npx shadcn migrate icons` moves a repo between families whole. A second family is `Mixed family`.
 - Stroke follows the text weight through the family's stroke prop, `strokeWidth` in Lucide, at the values in `typography.md`.
-- Size follows the text. The stock parts size an unsized child glyph through `[&_svg:not([class*='size-'])]:size-4`, so a glyph beside `text-sm` is 16px and one inside a Badge is 12px. A glyph never grows for emphasis (`Loud glyph`).
+- Size a glyph for the surrounding text. Inspect the local SVG selectors before overriding a default size. Keep the target larger than the artwork when needed.
 - `data-icon="inline-start"` or `"inline-end"` on a glyph inside a Button, a Badge or a Toggle trims the padding on that side, so the glyph's ink rather than its box sits the same distance from the edge (Law 22).
 - A routine glyph is `text-muted-foreground`; a status glyph takes its status ink. `shrink-0` keeps it whole in a tight row.
-- Lucide hides every glyph from assistive technology unless it is given an `aria-label` or a `title`, so a decorative glyph needs nothing and a semantic one needs its name.
+- Hide a decorative glyph from assistive technology. Check the computed name of the control that owns it. Give a standalone meaningful graphic a text equivalent.
 - One glyph per data type across the product, so the glyph column becomes a third edge (`composition.md`). The roles are named here in Lucide; map each to its match in the repo's `iconLibrary`. Calendar for a date, Clock for a time or a deadline, User for a person, Users for a team, MapPin for a place, Globe for a region, Link for a URL, Mail for an address, Tag for a category, Folder and FileText for files, CreditCard and Receipt for money moved, ChartColumn for a comparison, TrendingUp and TrendingDown for a direction, CircleCheck, CircleAlert and TriangleAlert for outcomes, BadgeCheck for verified, ChevronsUpDown for a switcher, Ellipsis for more, CircleQuestionMark for help. A second glyph for a type already solved is `Second answer`.
 
 ### States
 
-- Every part carries `data-slot`, and `shadcn/tailwind.css` registers `data-open:`, `data-closed:`, `data-checked:`, `data-selected:`, `data-active:` and `data-disabled:` to match the Base UI and Radix attributes alike; `npx shadcn eject` inlines that file and drops the dependency, and the variants then live in the repo's own CSS. Style a state through its variant: `data-open:bg-accent`, `aria-invalid:border-destructive`, `has-data-checked:border-primary`.
+- Inspect the rendered attributes and the project's Tailwind imports. Use state variants the project supplies, such as `data-open:bg-accent` or `aria-invalid:border-destructive`. A selector for a different base primitive may never match.
 - A parent reaches a part through its slot, with no new prop: `[&_[data-slot=item-media]]:text-muted-foreground` mutes every routine row glyph in one list, while a status glyph keeps the hue on its own class.
 - Focus stays visible. The stock ring is `focus-visible:ring-3 focus-visible:ring-ring/50`, a box-shadow, and the Button, Toggle, Native Select and Toast pair it with `outline-none`. Forced-colors mode drops box-shadows, so that pairing leaves no focus indicator there (`states.md`). Swap the bare `outline-none` for `focus-visible:outline-hidden` in the component file: it removes the browser outline everywhere except under forced colors, where it paints a 2px outline on the focused control.
-- Tailwind v4 wraps every `hover:` in `@media (hover: hover)`. `opacity-0 group-hover:opacity-100` therefore never shows on a touch screen, and the action is stranded (`Hover-only action`). Hide it only where hover exists, and reveal it on focus too:
-
-```tsx
-<Button
-  variant="ghost"
-  size="icon-sm"
-  aria-label="Copy value"
-  className="group-hover/row:opacity-100 group-focus-within/row:opacity-100 [@media(hover:hover)]:opacity-0"
->
-  <Copy />
-</Button>
-```
-
-- `pointer-coarse:` and `pointer-fine:` branch by input, which is how a rung changes with the hand rather than with the width.
+- Keep actions available to touch and keyboard, including on hybrid devices. A quiet visible Button can gain emphasis with `group-hover/row:` and `group-focus-within/row:` inside a `group/row` parent. Test the resting state without hover. Pointer capability is a hint for spacing and feedback.
 
 ### Breakpoints
 
 - `@container` on a region and `@md:` on its children reflow the region on its own width. Name the container when regions nest: `@container/rail`, then `@sm/rail:grid-cols-4`. Viewport variants such as `md:` belong to the page frame alone (`Viewport reflow`). Container sizes run from `@3xs` at 16rem to `@7xl` at 80rem, in rem, so they move with the user's font size (`states.md`).
-- The Table wraps itself in `overflow-x-auto`, which is `Squeezed vessel` as a default. Below the width its columns need, render the rows as Items with the key figure on the end edge.
+- For row-by-row reading, consider Items below the width the columns need. Preserve labels, sort, selection and actions. For genuine two-axis comparison, keep Table with headers in a discoverable, keyboard-scrollable region.
 
 ### Dark
 
 - `@custom-variant dark (&:is(.dark *))` and one token set under `.dark`. shadcn's dark set raises `--card` and `--popover` by lightness and draws `--border` as a white alpha, which is `material.md`'s dark surface already written. Keep it, and never patch a component with `dark:` where a token would flip.
 
-Two cautions. shadcn edits its components in place, and a copied file stays as edited until one of the three overwriting commands above runs, so the installed `components/ui` is the truth. This reference is a map read on 2026-09-22 from the shadcn docs and the `base-nova` registry, Tailwind CSS 4.3.3 and lucide-react 1.31, and checked on 2026-09-29 against the shadcn source; `npx shadcn@latest docs <component>` prints the URLs of a part's docs, examples and API reference, which hold its current composition, and `npx shadcn@latest info` names the style and base a repo runs. And every verdict here is about a default: a Sheet rebuilt as a non-modal pane that grows from its trigger is no longer the Sheet rejected above, and a Card with its ring gone is no longer a box.
+These examples come from the September 2026 `base-nova` registry, Tailwind CSS 4.3.3 and lucide-react 1.31. Compare the [component documentation](https://ui.shadcn.com/docs/components) with the project's copied source. The rendered component determines the finding.

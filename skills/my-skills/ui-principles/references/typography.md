@@ -22,19 +22,18 @@ Laws 14 and 15 rule the scale and the type. This sheet carries their numbers: ra
 - Emphasis inside a role is a weight change, `400` to `600`. It is not a size change.
 - Fluid steps use `clamp(min, intercept + slope * 1vw, max)`. Slope is `(max − min) / (maxViewport − minViewport)` expressed in `vw`; intercept is `min − slope × minViewport`.
 - Worked: `1.5rem` at a 320px viewport up to `2.25rem` at 960px is `clamp(1.5rem, 1.125rem + 1.875vw, 2.25rem)`.
-- The `rem` term in that expression is load-bearing. A `clamp()` built from `vw` alone ignores the reader's browser font size and fails SC 1.4.4.
+- Include a font-relative term and verify the result at larger text sizes. A fluid rule can counteract zoom as the effective viewport narrows.
 
 ## Measure and leading
 
-- Long-form body runs 60 to 75 characters per line. `max-inline-size: 65ch` measures it directly, one `ch` being the advance of `0` in the current font.
+- For long prose, try 60 to 75 characters per line. Start near `max-inline-size: 65ch` and count a few rendered lines. The width of the zero glyph only approximates the width of ordinary text.
 - At a `1rem` body size that range lands near 560px to 680px, and it moves when the family or the size moves. Recheck it after either changes.
 - Display and headings run shorter, 20 to 40 characters, which is one to three balanced lines.
 - Line-height falls as size rises, and the values are unitless so they scale with `font-size`. A fixed `24px` does not.
 - `2rem` and above: `1.05` to `1.15`. `1.5rem` to `2rem`: `1.2`. `1.125rem` to `1.5rem`: `1.3`. Body at `1rem`: `1.5` to `1.6`. Captions at `0.8125rem`: `1.4`.
 - Any text that wraps to three or more lines takes at least `1.4`, whatever its size and however tight the row.
 - Paragraph gap is roughly one line: `margin-block-end: 1em` measured in the paragraph's own em, so it tracks the size.
-- Space above a heading runs about twice the space below it — `margin-block-start` near `1.5em` against a `margin-block-end` near `0.5em`, in the heading's em.
-- Those gaps are measured to the box, not the ink. `text-box: trim-both cap alphabetic` removes the font's reserved leading so the rendered gap matches the number. Chromium 133+ and Safari 18.2+, not Firefox, so unsupported browsers keep the default leading.
+- Start with more space above a heading than below it, for example `1.5em` above and `0.75em` below. Compare the visible gaps after wrapping and with fallback fonts. Account for line height and any margins the parent already supplies.
 
 ## Weight, tracking and optical size
 
@@ -60,13 +59,12 @@ Laws 14 and 15 rule the scale and the type. This sheet carries their numbers: ra
 - `font-variant-numeric: diagonal-fractions` (`frac`) draws a real fraction instead of stacking a slash between two full-size digits.
 - Reach a numeric feature through `font-variant-numeric`, never `font-feature-settings`, because each `font-feature-settings` declaration replaces every feature it does not repeat.
 - Compared numbers hang from the end edge: `text-align: end` on the cell and on its header together, so the header never drifts off its column.
-- Decimal alignment has no shipped implementation. `text-align: <string>` is defined in CSS Text Level 4 and implemented nowhere, so fix the decimal count instead with `Intl.NumberFormat` and `minimumFractionDigits`, then end-align.
+- When precision is fixed by the task, format consistently for the locale and end-align the figures. If precision varies, keep the significant digits and align the decimal separators without rounding away a difference.
 - A monospace family gives equal digit widths when the text family ships no `tnum`. It changes the voice of the column, so it is a fallback, not a first move.
 
 ## Wrapping and punctuation
 
-- `text-wrap: balance` evens the line lengths of a short block. Chromium caps it at six lines and ignores it past that, which is why it belongs on headings and not on paragraphs.
-- `text-wrap: pretty` stops a single word landing alone on the last line. It is the screen answer for descriptions and long-form.
+- Try `text-wrap: balance` for short headings and `text-wrap: pretty` for paragraphs. Inspect the actual breaks and fallback behavior at narrow widths.
 - The CSS `orphans` and `widows` properties default to `2` but apply only to fragmented contexts — print, paged media, multicol. They do nothing in continuous flow.
 - `overflow-wrap: break-word` keeps a long URL, token or ID inside its container. `white-space: nowrap` keeps a label or badge on one line.
 - `hyphens: auto` needs a correct `lang` attribute or the browser has no dictionary to break against. `hyphenate-limit-chars: 6 3 3` stops two-letter fragments.
@@ -88,13 +86,13 @@ Laws 14 and 15 rule the scale and the type. This sheet carries their numbers: ra
 ## Floors
 
 - Long-form body starts at `1rem` (16px). Interface text starts near `0.875rem` (14px), captions at `0.8125rem` (13px), and rarely goes below `0.75rem` (12px).
-- iOS Safari zooms the page when an input's text renders below 16px. Hold the input at `1rem`, or keep `font-size: 16px` and scale the box down with a compensated width and line-height.
-- WCAG 2.2 SC 1.4.3 sets 4.5:1 for text and 3:1 for large text, where large is 18pt (24px) or 14pt (18.66px) bold. SC 1.4.6 raises those to 7:1 and 4.5:1 at AAA.
-- SC 1.4.4 requires text to resize to 200% with no loss of content or function. Test at 200% browser zoom and again at a 32px root font size, since the two exercise different code paths.
+- Start mobile text entry near `1rem` and check the actual size with the keyboard open. Keep text and hit areas legible at focus and after zoom. Avoid scaling the control down to fit.
+- Use the text and non-text AA requirements in the Contrast section of `color.md`. For AAA text contrast, SC 1.4.6 raises the thresholds to 7:1 for normal text and 4.5:1 for large text.
+- [Resize text](https://www.w3.org/WAI/WCAG22/Understanding/resize-text.html) through 200%. Verify actual text growth and continued access to content and controls across breakpoints. Test system text settings separately as described in `states.md`.
 - SC 1.4.12 requires no loss of content at `line-height: 1.5`, paragraph spacing of 2× the font size, `letter-spacing: 0.12em` and `word-spacing: 0.16em`. A fixed-height row fails it before anything else does.
 - Sizing in `rem` inherits the reader's setting. `html { font-size: 16px }` overrides it and removes the preference from the page.
 - `user-select: none` removes selection. A drag or gesture surface needs it; running text loses the reader's ability to copy, quote and look up.
-- SC 1.4.5 bars images of text at AA where real text can do the job, and SC 1.4.9 closes the remaining exceptions at AAA. Real text stays searchable, translatable, resizable and selectable; a picture of text is none of those.
+- Prefer real text for readability, selection, translation and resizing. Check the applicable exceptions for images of text, including essential presentations such as logotypes.
 - `lang` drives hyphenation, quote marks and pronunciation. `dir` set at the boundary where direction changes, with `<bdi>` isolating a mixed-direction value, keeps digit order intact.
 
 Two cautions. Every value on this sheet is a starting point checked against a rendered page, never a substitute for one: wrapping, widows, truncation and the real character count only appear at real content lengths, and a computed style proves none of them. And support is uneven at the edges — `text-box` misses Firefox, `text-wrap: pretty` and `balance` differ in how many lines each engine will treat, and `text-align: <string>` exists only on paper, so each is progressive enhancement over a layout that already holds without it.

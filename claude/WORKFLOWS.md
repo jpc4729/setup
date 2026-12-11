@@ -72,6 +72,8 @@ replies to send to others     /replies, or add <who and where>; /replies off
 Claude Code's bug review      /code-review
 simpler code                  /simplify
 write or fix a skill          /skills-claude
+review changed UI             /ui-principles review --changed
+fix and recheck a screen      /ui-principles fix <path> and rate each attribute
 a rough prompt to sharpen     /sharpen-prompt <prompt>
 with a session as context     add "use session <id>" or "find the session about <words>"
 conflicts after a rule edit   /doctor prompt-audit

@@ -1,37 +1,35 @@
 # States
 
-Law 12 rules the hidden layer, Law 13 the rung each piece sits on, Law 21 the widths and the targets. This sheet is the inventory a review exercises: the states a region owes, the data shapes that break it, the widths, inputs and environments that reach it, the numbers a target and a focus ring have to clear, and the evidence that proves each row.
+Use Law 12 to find states, Law 13 to check how people reach them and Law 21 to test layout and targets. Choose rows the task, data and platform can produce. Check transitions too. A selected row can also have focus when a refresh fails. Use the platform equivalents of the web examples below.
 
 ## States
 
-- Rest — the surface before anything happens, and the baseline every other state is judged against.
-- Hover — gate it behind `@media (hover: hover)`. On touch `:hover` latches after a tap and holds until the user taps elsewhere, so it reads as a stuck selection.
-- Focus — programmatic focus on the control. A wrapper lights up through `:focus-within` when the input inside it is the thing focused.
-- Focus-visible — the ring the engine shows for keyboard and assistive technology and suppresses for a mouse click. Style `:focus-visible`, never bare `:focus`, and never write `outline: none` without a visible replacement. The ring appears on the frame focus lands and never transitions in.
-- Active — the frame between pointer down and commit. Missing here, a control feels dead on a slow network.
-- Selected — carried by `aria-selected` or `aria-checked`. A selected default still needs its selection cue even though Law 9 mutes it.
-- Disabled — where contrast collapses first. `disabled` removes the control from the tab order and from copy; a control that must stay reachable uses `aria-disabled` and explains why it cannot act. A tooltip on a natively disabled control never opens for keyboard or touch, so a control that explains itself is `aria-disabled`.
-- Read-only — the value is present and editing is closed. `readonly` keeps focus, selection and copy where `disabled` takes all three.
-- Loading — a skeleton at the region's real size, or a spinner beside the original label, with `aria-busy="true"` on the region while it fills. A bare spinner replacing a label leaves assistive technology with no name for what is busy.
-- Empty — zero items, with a message and the action that fills it.
-- Partial — some of the data arrived and some failed. It belongs to the region, not to the page.
-- Error — inline beside the field, with `aria-invalid="true"` and `aria-describedby` pointing at the message, and the message names how to recover. A red border alone carries meaning in color alone.
-- Success — announced through a polite live region. A confirmation carrying the only undo link never expires on a timer.
-- Offline — the queued write, the retry and the marker that says the view is not live.
-- Stale — data still rendered after its refresh failed. It says how old it is.
-- First-run — one pointer at one action, then the next, which is Law 13's ladder running in time.
-- Announcement — a banner, a badge or a what's-new. Each is a region with its own spine, and each is dismissible.
+- Rest gives the baseline for comparison.
+- Hover adds feedback where the pointer supports it. Use `@media (hover: hover)` for optional effects. A tap can leave `:hover` latched.
+- Focus identifies the current control. A wrapper can use `:focus-within` to show focus inside it.
+- Focus-visible (`:focus-visible`) follows the browser's judgment, including some pointer clicks. Keep the native indicator or provide an immediate visible replacement. Test keyboard focus separately from selection.
+- Active (pressed) gives feedback during activation, before any wait for a response.
+- Selected defaults still need a cue. Use native state where available. Match ARIA to the control, such as `aria-selected` for a tab, `aria-checked` for a custom checkbox, `aria-pressed` for a toggle button and `aria-current="page"` for the current link.
+- Disabled controls need a visible reason when the cause is unclear. Native `disabled` removes supported form controls from tab order and form submission. [`aria-disabled="true"`](https://developer.mozilla.org/en-US/docs/Web/Accessibility/ARIA/Reference/Attributes/aria-disabled) alone leaves behavior and focusability unchanged. Guard activation by pointer, keyboard and any form submission path. Keep the reason accessible without hovering.
+- Read-only text fields use `readonly` to allow focus, selection, copy and submission while preventing edits.
+- Loading keeps the action's name. Put progress beside the label or reserve the region's space with a skeleton. If you set `aria-busy`, clear it when the update ends, including on failure.
+- Empty distinguishes first use from no matches. Offer a relevant next step, such as clearing filters.
+- Partial results stay usable. Identify which part failed.
+- Error identifies what failed, how to recover and which input survived. Keep valid entries.
+- Success shows the result. Keep the only way to undo available beyond a timed confirmation.
+- Offline distinguishes unsaved, queued and synced changes. Offer retry when safe.
+- Stale data stays marked with the last successful refresh time.
+- First-run guidance points to one action at a time.
+- Announcements such as tips and banners can be dismissed when safe.
 
-Every interactive region owes rest, hover, focus-visible and disabled. What it owes beyond that comes from what it holds:
-
-| Region                                 | States it also owes                                           |
-| -------------------------------------- | ------------------------------------------------------------- |
-| Collection: table, list, grid          | Empty, one item, many, loading, partial, stale                |
-| Form field                             | Active, error, success, read-only, disabled with a reason     |
-| Async action: button, form submit      | Active, loading with the label kept, error, success           |
-| Overlay: menu, popover, dialog, drawer | Selected, first-run, and the dismissal that returns focus     |
-| Disclosure: accordion, collapsible     | Open and closed, carried by `aria-expanded` on the trigger    |
-| Chart or map                           | Empty, loading, partial, stale, and the non-visual equivalent |
+| Region                        | Transitions to consider                                                  |
+| ----------------------------- | ------------------------------------------------------------------------ |
+| Collection                    | Empty, one, many, loading, partial, stale, retry                         |
+| Form field                    | Edit, invalid, correct, read-only, disabled                              |
+| Async action                  | Pressed, pending, repeat attempt, failure, success                       |
+| Menu, popover, dialog, drawer | Open, interact, cancel or commit, exit, resume                           |
+| Disclosure                    | Open and closed, exposed natively or with `aria-expanded` on the trigger |
+| Chart or map                  | Empty, loading, partial, stale, equivalent nonvisual access              |
 
 ## Data edges
 
@@ -39,8 +37,8 @@ Every interactive region owes rest, hover, focus-visible and disabled. What it o
 - One item, against a grid or a layout composed around plural content.
 - Two items, where a layout that works at one and at many still splits badly.
 - Ten times the realistic count, for missing pagination, an unsticking sticky header and a collapse in render time.
-- Truncation, where one long cell must lose its tail so its siblings keep their edges, which is Law 3.
-- One unbroken string with no wrap opportunity: a 60-character URL, or `Donaudampfschiffahrtsgesellschaft`.
+- When text is truncated, keep rows aligned and let people read the full value by keyboard and touch. Wrap text needed to tell choices apart.
+- One unbroken string, such as a 60-character ID or `Donaudampfschiffahrtsgesellschaft`.
 - A very large number, a negative one, a zero and a null, each distinct on screen. Columns that align use `font-variant-numeric: tabular-nums`.
 - A missing image, where a broken `src` leaves alt text sitting in a box sized for a picture. Every image declares its `width` and `height` or an `aspect-ratio`, so its box is held before it loads, and its alt text is its meaning or empty when it is decoration.
 - Mixed-direction text: an LTR product name inside an RTL sentence, and an RTL name inside an LTR one.
@@ -49,104 +47,103 @@ Every interactive region owes rest, hover, focus-visible and disabled. What it o
 
 ## Widths
 
-320 CSS px is the floor. WCAG 2.2 SC 1.4.10 asks for reflow with vertical scrolling only at a viewport equivalent to 320 CSS px wide, which is 400% zoom on a 1280px viewport. Content read across both axes is the exception: a data grid, a map or a code block scrolls inside its own container rather than scrolling the page. A table read row by row changes vessel instead, per Law 21.
+[WCAG 2.2 SC 1.4.10](https://www.w3.org/WAI/WCAG22/Understanding/reflow.html) checks reflow at 320 CSS px wide for vertically scrolling content or 256 CSS px high for horizontally scrolling content. Keep information and actions usable without scrolling both ways. Confine two-axis scrolling to parts whose use or meaning requires it, such as a map or a comparison grid. Reflow row-by-row reading where possible.
 
-Container widths are the real test, because a region reflows on its own width and not the viewport's. Exercise a 320px container, the region squeezed by a flex or grid sibling until `min-content` blows the layout out, a narrow middle width where the vessel has to change, and a very wide one where the measure runs unbounded and the controls stretch. Render each as a fixed container on one page. Resizing the window scenario by scenario observes a different set of regions each time.
+Exercise each region at its narrowest supported width, squeezed by a flex or grid sibling, on both sides of its breakpoint and at its widest. Try fixed containers side by side. Check for overflow, stretched controls and unbounded lines.
 
-200% zoom is SC 1.4.4, and all content and functionality survives it with the page still zoomable. Enlarged system text is the same width in another costume: a larger base font size pushes text past a fixed `height` first, so anything holding text takes `min-height` and grows. A breakpoint declared in `rem` or `em` switches when the text needs it; the same breakpoint in `px` never does. A viewport meta tag carrying `user-scalable=no` or a `maximum-scale` takes pinch zoom away, so it never ships.
+[SC 1.4.4](https://www.w3.org/WAI/WCAG22/Understanding/resize-text.html) checks that text can grow to 200% without losing content or functionality. Captions and images of text are exceptions. Preserve zoom. Let controls grow with text, using `min-height` where needed.
 
-Viewport units lie at the edges. `100vw` includes the scrollbar gutter, so a full-bleed `100vw` block overflows by the scrollbar's width; take `100%` of a full-width parent. `100vh` on a phone runs under the browser's own bars; `dvh` follows them and `svh` holds the smallest height. A scroll container that cuts off its content lets the next item peek 16px to 32px past the edge, so the scroll reads as possible.
+Test full-width blocks with a scrollbar. `100vw` can overflow where `100%` fits. On mobile, check expanding browser bars, safe areas and the on-screen keyboard. Compare `dvh` for changing viewport height with `svh` for the smaller height. Cue more content with a visible scroll affordance or a glimpse of the next item.
 
 ## Inputs
 
-Keyboard — DOM order, reading order and tab order stay identical at every width, and a positive `tabindex` is what breaks that match. A composite widget such as a tab list, a menu, a toolbar or a radio group occupies one tab stop and moves inside itself with arrow keys. Escape dismisses whatever opened last. A dialog traps focus, marks the background `inert`, and returns focus to the trigger on close. It opens with focus on its first field or its primary action, and a destructive confirmation opens on the least destructive one. It carries a title, visually hidden if need be, and opening it never scrolls the page behind. Where its content scrolls, its action row stays put. Tab through a long page and every stop is visible and reachable; a stop that disappears behind a sticky header is a trap with extra steps.
+Keep keyboard, pointer and touch available together where supported. Switch inputs midway through a task. Avoid inferring input from window width.
 
-A native `button`, `a` or `input` brings its keyboard behavior with it. A `div` given `role="button"` owes Enter and Space, a tab stop and a name, and a menu, combobox or dialog comes from an established primitive rather than from hand-built focus code. ARIA fills what native semantics lack; where the element already says it, ARIA says it twice.
+Keep reading order and [keyboard focus movement](https://www.w3.org/WAI/ARIA/apg/practices/keyboard-interface/) logical at every width. Prefer DOM order over positive `tabindex`. Use native buttons, links with `href` and inputs. A custom button needs a name, role, tab stop, Enter and Space. Use established primitives for composite widgets and test their own keys, such as arrows within a tab list.
 
-Pointer — anything that looks clickable is clickable across its whole visible extent, with no dead zone between a checkbox and its label, and nothing that is inert wears the pointer cursor. A decorative layer painted over a control absorbs every pointer event its box covers, so a gradient, a glow or a full-bleed pseudo-element takes `pointer-events: none`; an enabled control never does. A native input hidden behind a custom surface hands its focus ring to that surface through `:focus-within`.
+Give dialogs a name and a reachable close control. A [modal dialog](https://www.w3.org/WAI/ARIA/apg/patterns/dialog-modal/) keeps focus inside and makes the background inert. Focus the first useful field, the heading for long content or a safe choice before an irreversible action. Test Escape on the top layer. On close, return focus to the trigger or the next logical step. A nonmodal dialog leaves the page interactive and needs a keyboard route back to it.
 
-Touch — there is no hover. An action that only appears on approach is unreachable, so it needs another rung on a touch surface. `touch-action: manipulation` removes the double-tap zoom delay on interactive elements. A surface running its own pan, zoom or drag scopes `touch-action: none` to itself and never to the page.
+With a pointer, check the entire visible target and its label. Keep decorative overlays from intercepting clicks. If a native input sits behind a custom surface, show focus on that surface.
 
-Screen reader — every control has an accessible name, every semantic icon has one and every decorative one is hidden. A client-side route change announces nothing on its own, so the title updates and focus moves into the new view.
+On touch, keep actions discoverable without hover. For a custom [drag](https://www.w3.org/WAI/WCAG22/Understanding/dragging-movements.html), swipe or multi-finger gesture, provide a simple tap alternative unless the gesture is essential. For example, offer Move up and Move down to reorder. Check keyboard access separately. Preserve scrolling and pinch zoom outside any area that needs custom gesture handling.
 
-The markup carries the same structure the eye sees. Headings descend without skipping a level. A view holds one `main`, each `nav` beside another takes its own `aria-label`, and a rail is a labelled `aside`. A list is a `ul` or `ol`, a data table has `th` headers and a caption, and a group of fields is a `fieldset` with a `legend`.
+For screen readers, name each control. Hide decorative icons and expose meaningful icons once. Reflect structure with headings, landmarks, lists, table headers and field groups. Distinguish navigation regions with different purposes. On a new client-side page, update the title and orient the user in the new view. Keep focus stable for inline updates.
 
-Announcements climb a ladder and stop at the first rung that works: move focus, then `aria-describedby`, then a polite `role="status"`, and `role="alert"` only for an interruption that cannot wait.
+Use `aria-describedby` for related help. Announce [status changes](https://www.w3.org/WAI/WCAG22/Understanding/status-messages.html) without moving focus, for example with `role="status"`. Reserve `role="alert"` for urgent interruptions. Check for missing or duplicate announcements.
 
-Forms — submit stays enabled until the request starts; validation runs on submit and moves focus to the first error. A placeholder is an example, never the label. A required field says so in its label and through `required` or `aria-required`. Fields take `autocomplete` and `inputmode`, so the browser fills them and the phone opens the right keyboard. Paste is never blocked.
+In forms, keep visible labels, mark required fields visually and programmatically, allow paste and use relevant `autocomplete` and `inputmode` values. Let people submit to discover errors. Show the correction by each field and associate it with the input, for example with `aria-invalid="true"` and `aria-describedby`. If submission fails validation, focus the first invalid input or a summary with links to the fields. Clear resolved errors. Prevent duplicate writes while pending.
 
-Media — speech takes captions, nothing autoplays with sound, and a video holds a poster until it plays.
+For video, caption speech, avoid autoplay with sound and show a poster before playback.
 
-Voice control — a user says the visible label. Where the accessible name does not start with the visible text, the spoken command reaches nothing, so an `aria-label` that renames a visibly labelled button breaks the control it was meant to help.
+For voice control, ensure the [accessible name contains the visible label](https://www.w3.org/WAI/WCAG22/Understanding/label-in-name.html), preferably at the start. Try speaking it.
 
 ## Environment
 
-- Light and dark, each designed rather than inverted.
-- `forced-colors: active`, where authored colors, background images and backdrop filters are dropped and only system colors remain.
-- `prefers-contrast: more`, where the foreground and background gap widens by at least 15 points of perceived lightness, remeasured rather than judged by eye.
-- `prefers-reduced-motion`, exercised as a row: every animated region rendered under the preference, checked for feedback that vanished with the movement. `motion.md` owns the implementation.
-- `prefers-reduced-transparency`, where every translucent surface goes opaque and still separates.
-- Locale, tested with pseudo-localization rather than a percentage budget. Short strings grow the most in proportion, so a one-word label can double where a paragraph grows by a third, and some translations run shorter.
-- Number and date format, where the grouping and decimal separators swap and the date order changes. Format through `Intl`, never by concatenating parts.
-- Reading direction, where the whole layout mirrors. Logical properties carry it; physical `left` and `right` do not. An icon that points along the reading line flips with it — back and forward arrows, send, a speaker's sound waves — through `scale: -1 1`. Logos, checkmarks, clocks and media playback controls never flip.
+- Check light and dark themes on the actual surfaces.
+- In [forced colors](https://developer.mozilla.org/en-US/docs/Web/CSS/Reference/At-rules/@media/forced-colors), check focus, boundaries and selection when system colors replace authored colors and shadows disappear.
+- Under `prefers-contrast: more`, measure contrast again and check subtle cues.
+- Under `prefers-reduced-motion`, confirm that feedback survives the change in motion. See `motion.md`.
+- Under `prefers-reduced-transparency`, check that opaque surfaces still separate.
+- Try real translations or pseudo-localization. Short labels can double or shrink. Format numbers and dates for the locale with `Intl` or the platform equivalent.
+- Test right-to-left layout, including mixed text. Use logical properties and check direction-sensitive icons such as Back. Preserve brand marks and the meaning of playback controls.
 
 ## Floors
 
-- 24 by 24 CSS px — WCAG 2.2 SC 2.5.8, Level AA, the hard floor for a pointer target.
-- 44 by 44 CSS px — SC 2.5.5, Level AAA, and the practical size for a primary touch control.
-- 44 by 44 pt — the iOS and iPadOS default. 28 by 28 pt on macOS.
-- 48 by 48 dp — the Android minimum.
-- Spacing exception — an undersized target still passes SC 2.5.8 when a 24px circle centered on it intersects no other target and no other such circle. In the plain case, 20px targets need 4px of gap.
-- Breathing room — past the floor, adjacent bordered or filled controls keep about 12px between them, and borderless text and icon controls about 24px, so a slip lands on nothing.
+Measure the hit area, including padding. Apply each standard in its own units.
 
-The visible element stays small; the hit area is what grows. Expand it with a pseudo-element on the wrapping `<label>` or `<button>`, never on the `<input>`, since a replaced element does not render `::before` or `::after` reliably. Where the box can simply be bigger, `min-width` and `min-height` with `place-items: center` hands the engine real geometry. Overlapping hit areas send a tap to whichever element paints on top, so an expanded area that collides shrinks to the largest size that does not.
+- [WCAG 2.2 SC 2.5.8, AA](https://www.w3.org/WAI/WCAG22/Understanding/target-size-minimum.html) calls for 24 by 24 CSS px for pointer targets. Check exceptions for spacing, a compliant equivalent control on the same page, inline text, unmodified browser sizing and presentations that are essential or legally required.
+- For the spacing exception, center a circle 24 CSS px in diameter on each undersized target's bounding box. It must overlap neither another target nor another such circle. In a row of 20px square targets, a 4px gap works.
+- [SC 2.5.5, AAA](https://www.w3.org/WAI/WCAG22/Understanding/target-size-enhanced.html) calls for 44 by 44 CSS px with its own exceptions. Spacing alone cannot qualify.
+- [Apple](https://developer.apple.com/design/human-interface-guidelines/accessibility) lists a 44 by 44 pt default and 28 by 28 pt minimum on iOS and iPadOS. The macOS default is 28 by 28 pt.
+- [Android](https://developer.android.com/guide/topics/ui/accessibility/apps) recommends at least 48 by 48 dp for touch.
 
-A focus indicator is checked around its whole perimeter, against every color it crosses: the component fill, the page surface, an image, a gradient, and the hover and selected states underneath it. The browser's own ring adapts to the platform and to forced colors, so adding only `outline-offset: 2px` keeps that adaptation. A custom ring in `currentColor` has been checked against nothing.
+Give frequent and risky actions extra room. Keep a small glyph centered inside a larger button or label with real minimum dimensions. If a pseudo-element expands the hit area, use the wrapper and test for overlaps and dead zones at the edges.
 
-A platform minimum and a WCAG criterion are separate floors, and the higher one governs. None of these rows is proved by a still image: hover, focus, disclosure, keyboard order and pointer behavior each need the interaction actually run, and a row nobody ran stays a prediction.
+Check the whole focus indicator against each color it crosses, including gradients, images and hovered or selected fills. Verify that clipping, sticky bars and the keyboard leave the focused control visible and reachable.
 
 ## Evidence
 
-A row is proved one of three ways. A source row is a pattern that is the defect wherever it appears, confirmed by reading the code. A rendered row needs the interaction run and captured. A direction row is judged against the brief and recorded as an observation. Any browser driver does the rendered work; the capability matters, not the tool.
+Match evidence to the claim. Record the platform, input, starting state, action and observed result. Label simulations and state what remains unverified. A still can show an appearance. Behavior requires interaction. Judge visual direction against the brief and report it as an observation.
 
 ### Rendered
 
-- Rest and hover — capture the region at rest, move the pointer onto the target, capture the same element again.
-- Focus and keyboard order — press Tab from the top and capture after each stop. The accessibility snapshot gives the order and every name, which turns `Unlabeled`, `Nameless icon` and `Order break` from predictions into observations.
-- Environments — emulate `prefers-reduced-motion`, `forced-colors`, `prefers-contrast` and `prefers-color-scheme`, then capture. Nothing emulates `prefers-reduced-transparency`, so set the opaque fallback by hand and say so.
-- Widths — render each container width as a fixed box on one page, and resize the viewport to 320px wide.
-- Zoom — 200% zoom is the viewport at half its width, and enlarged text is a 32px root font size. Run both.
-- Touch — open in a mobile device profile, where hover does not exist.
-- Data edges — intercept the request and return an empty list, one item, ten times the count, an error status, a slow response and a network failure.
-- Motion — record video, since a still proves nothing about movement.
-- Geometry — read positions and computed styles from the page, never from a picture, for near-misses, gaps, radii and sizes. Measure the ink: an icon by its drawn shape, `getBBox()` mapped through `getScreenCTM()` plus half its stroke, never by its viewBox; a text run by `Range.getClientRects()`; a control with a fill, a full border or a shadow by its box. Within 1px of an edge is on it, because that is a glyph's side bearing; 2px or more is a `Near-miss`.
-- Edges — for each region, list its edges: the start, the centre of the icon column, the start of the labels, the start of its boxed controls, the end, and the centre of the end column. An edge is where most rows already sit. Then list every row that misses one, with its offset. Measure the selected, hovered and focused rows inside their fill too, because a check that reads only the fill's edge passes a glyph or a label that is off its column.
-- A repair — capture the same element and the same accessibility snapshot before and after, and diff the snapshots.
+- Capture rest and hover on the same target. Try reaching and dismissing revealed content with both pointer and keyboard.
+- Press Tab and Shift+Tab. Track actual focus and its visible indicator at each stop. Test widget keys, activation, dismissal and return focus.
+- Inspect the accessibility tree for computed names, roles, states and descriptions. It cannot establish tab order or spoken output. To report announcements, run the flow with the named screen reader and platform.
+- Exercise the relevant environment settings. Distinguish an OS preference from browser emulation and a manually forced style.
+- Render the container widths and the reflow viewport above. A 1280 CSS px viewport at 400% browser zoom gives the 320 CSS px width equivalent.
+- Test actual browser zoom through 200% and verify text growth and usability. Try large system text separately, including Dynamic Type or Android font scaling as applicable. Narrowing the viewport or forcing a 32px root font can expose layout problems. Neither proves zoom or system scaling.
+- Tap targets and their edges, scroll and use gesture alternatives. A mobile browser profile tests emulation. Verify device-specific behavior such as keyboard insets, safe areas and touch conflicts on the target device.
+- Use test data or intercepted responses for empty, one, many, slow, failed and offline states. Exercise retry and check what persists. Label simulated failures.
+- Record motion or capture a timed sequence through interruption and completion.
+- Measure geometry in the render. For an SVG with translation and axis-aligned scaling, map the artwork's `getBBox()` through `getScreenCTM()` and account for stroke. With rotation or skew, measure the transformed artwork itself. Transforming the corners of its original box gives only an estimate and cannot prove a miss. Check clipping and the visible ink. Use `Range.getClientRects()` for text layout boxes and the visible control's box for a filled or bordered control.
+- For peers meant to align on the web, within 1 CSS px counts as aligned. Flag a difference of 2 CSS px or more as a `Near-miss` to investigate. For fractional gaps between the two, inspect rounding at another scale. Exclude deliberate optical offsets. On native surfaces use the platform's layout units and compare against local peers.
+- For each region, list the edges most peers share, including start, icon center, label start, boxed control start, end and end-column center. Report each row that misses and its offset. Measure the glyph and label inside the fill of selected, hovered and focused rows too.
+- For a repair, repeat the same steps and compare before and after captures, including accessibility snapshots when semantics changed.
 
 ### Source
 
-Each pattern is a lead. The confirmed ones are the defect wherever they appear.
+Search hits are leads. Trace the active component, its defaults, overrides and handlers. Report only what the source establishes. Confirm effects in the render or flag them as predictions.
 
-| Pattern                                                                        | Failure                        |
-| ------------------------------------------------------------------------------ | ------------------------------ |
-| `outline: none` or `outline-none` with no `:focus-visible` replacement         | `Quieted floor`, confirmed     |
-| An icon-only `button` with no `aria-label` and no text                         | `Nameless icon`, confirmed     |
-| `tabindex` above 0                                                             | `Order break`, confirmed       |
-| `user-scalable=no` or `maximum-scale` in the viewport meta                     | Zoom, Widths above, confirmed  |
-| A `placeholder` on a field with no label                                       | `Unlabeled`, confirmed         |
-| A `div` or `span` with a click handler and no role, key handler or tab stop    | `Costume`, confirmed           |
-| A paste handler that calls `preventDefault`                                    | Forms above, confirmed         |
-| An arbitrary value such as `p-[13px]`, or a raw px value outside the scale     | `Off-scale`                    |
-| `space-x-*`, `space-y-*`, or margins on the children of a flex or grid         | `Orphan inset`                 |
-| A hand-written `@media` at exactly 640, 768, 1024 or 1280px inside a component | `Device breakpoint`            |
-| A `z-index` outside the stacking bands in `material.md`                        | `Off-scale`                    |
-| More distinct `box-shadow` values than elevation levels                        | `Flat elevation` or `Two suns` |
-| More than two `font-family` values                                             | `Second family`                |
-| A hardcoded `fill` or `stroke` color inside an icon SVG                        | `Mixed family`                 |
-| `text-align: center` on text that is compared                                  | `Ceremonial body`              |
-| Physical `margin-left`, `left` or `pl-*` in a translated layout                | Reading direction above        |
-| `100vw`, `100vh` or `h-screen`                                                 | Widths above                   |
-| `disabled` on a submit that waits for the form to be valid                     | Forms above                    |
-| `transition: all` or `transition-all`                                          | `motion.md`                    |
+| Pattern                                   | What to verify                                               |
+| ----------------------------------------- | ------------------------------------------------------------ |
+| `outline: none` or `outline-none`         | Visible replacement during keyboard use and in forced colors |
+| Icon-only button without `aria-label`     | Computed name, including `aria-labelledby` and hidden text   |
+| Positive `tabindex`                       | Actual forward and reverse focus order                       |
+| `user-scalable=no` or `maximum-scale`     | Effective zoom limits on the target browser and device       |
+| `placeholder` without a nearby label      | Persistent visible label and accessible name                 |
+| Click handler on `div` or `span`          | Actual control, role, name, tab stop and keyboard activation |
+| Paste handler with `preventDefault`       | Whether a valid paste still inserts the expected value       |
+| `disabled` until a form is valid          | How users discover errors and recover                        |
+| `p-[13px]` or a raw value                 | Token and scale in context (`Off-scale`)                     |
+| `space-x-*`, `space-y-*` or child margins | Gaps after wrapping or hiding an item (`Orphan inset`)       |
+| Fixed breakpoint such as 768px            | Where this content breaks (`Device breakpoint`)              |
+| Unusual `z-index` or many shadows         | Stacking and elevation in `material.md`                      |
+| More than two font families               | Loaded fonts, fallbacks and intended roles (`Second family`) |
+| Hardcoded SVG `fill` or `stroke`          | Theme and icon family consistency                            |
+| Centered comparison text                  | Whether readers can scan comparable values                   |
+| Physical `margin-left`, `left` or `pl-*`  | Reading direction and intended physical placement            |
+| `100vw`, `100vh` or `h-screen`            | Overflow and browser bars                                    |
+| `transition: all` or `transition-all`     | Properties that actually animate, per `motion.md`            |
 
-Counts open a look and are never a finding on their own: six or more cards on one surface (`Box in a box`), five or more pills in one region (`Confetti`), one spacing value covering two thirds of the gaps (`Monotone gap`), and a type scale whose largest step is less than twice its smallest (`Flat field`).
+Use counts to choose what to inspect. Six cards can suggest `Box in a box`, five pills in one region `Confetti`, one spacing value across two thirds of gaps `Monotone gap`, and a type scale with less than a twofold range `Flat field`. Each needs a demonstrated effect.

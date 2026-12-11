@@ -1,5 +1,5 @@
 interface:
   display_name: "UI Principles"
-  short_description: "Manifesto for clean, scannable UI layout"
+  short_description: "Build, review or fix mobile and web interfaces"
 policy:
   allow_implicit_invocation: true

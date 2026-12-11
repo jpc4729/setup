@@ -4,7 +4,7 @@ Law 16 rules depth. This sheet carries its values: the elevation levels and thei
 
 ## Elevation
 
-One scale per surface. Five levels is the whole vocabulary, and a level exists only where a real stacking relationship exists.
+Map the roles in use to the product's elevation scale. These five levels illustrate one system.
 
 - Level 0 — the page. No shadow, no ring. The background every other level is measured against.
 - Level 1 — the resting object: a card, an input. A hairline ring and the faintest shadow, nothing more.
@@ -12,15 +12,13 @@ One scale per surface. Five levels is the whole vocabulary, and a level exists o
 - Level 3 — the transient overlay: a dropdown, a popover, a tooltip. It sits above whatever opened it and closes on Escape, so it reads as temporary rather than as structure.
 - Level 4 — the blocking layer: a dialog, a sheet. It pairs with a scrim, and only its own overlays sit above it.
 
-A level is a height, not a style. Two objects at the same height take the same shadow, the same ring and the same radius logic, and a difference between them means a difference in height.
+Use consistent treatments for peers. Test a popup over a scroller, then a picker inside a dialog. A menu belonging to the background must not cover a blocking dialog. The dialog's own picker must stay above it and receive input.
 
-Each level owns one stacking band, set as a token, and no `z-index` sits outside the bands. Levels 0 and 1 stay in the flow. Level 2 takes 10, level 4 takes 40, and level 3 takes 50, so a menu opened inside a dialog still clears it. A toast takes 60. An overlay renders outside any ancestor that clips or transforms it, through a portal, because `overflow: hidden` cuts it off and a transformed ancestor re-anchors `position: fixed` to itself.
+Follow the platform or library's layering model. Inspect clipping, stacking contexts and the portal destination before changing `z-index`. A larger number cannot escape an ancestor's stacking context. Keep focus, input and dismissal with the active layer. See `components.md`.
 
 ## Shadow
 
-One light source per surface, placed above and slightly forward. Every shadow on that surface travels down the block axis only. A shadow with a horizontal offset on one object and none on its neighbor describes two suns.
-
-A single blurred shadow reads as cheap because a real object casts two: a tight contact shadow where it meets the surface, and a wide ambient one that falls off slowly. One blur radius gives neither shape. The recipe is a 1px ring, a key shadow with a short offset and a negative spread, and an ambient shadow with a long offset and a wide blur.
+Keep light direction consistent across peers. A subtle shadow can separate a floating surface. Where a single shadow looks flat, try a short contact shadow and a broader ambient one. The examples include a 1px ring. Check them against the actual background.
 
 - Level 1 — `0 0 0 1px oklch(0 0 0 / 0.06), 0 1px 2px -1px oklch(0 0 0 / 0.06), 0 2px 4px 0 oklch(0 0 0 / 0.04)`
 - Level 2 — `0 0 0 1px oklch(0 0 0 / 0.06), 0 4px 6px -2px oklch(0 0 0 / 0.08), 0 12px 16px -4px oklch(0 0 0 / 0.06)`
@@ -29,7 +27,7 @@ A single blurred shadow reads as cheap because a real object casts two: a tight 
 
 Offset and blur grow together as the level rises, because a higher object casts a longer, softer shadow. Alpha rises with them, since the ambient shadow of a high object covers more ground and needs to stay visible. A larger surface reads as thicker at the same level: raise the blur, not the alpha.
 
-Hover lifts within a level rather than to the next one. Raise each alpha by about `0.02` and leave the geometry alone, then transition `box-shadow` over `150ms ease`. Animating the shadow costs a repaint of the whole box, so a surface that lifts constantly animates `opacity` on a duplicate shadow layer instead.
+If hover changes elevation, keep the target in place and preserve a distinct focus indicator. Check rendering cost before adding another shadow layer.
 
 Shadow is depth. A divider is layout. A `border-block-end` between list items, a table cell boundary and a hairline in dense UI sit at level 0, where Law 5's escalation already puts a line before a shadow.
 
@@ -37,11 +35,11 @@ Shadow is depth. A divider is layout. A `border-block-end` between list items, a
 
 Escalate in Law 5's order, one step at a time. A tone step is a background one or two steps along the neutral ramp, and it separates two regions with no ink at all. A hairline is the next step. A full border is the last, and Law 4 has already asked whether the enclosure earns it.
 
-Alpha beats a solid color for every ring and every hairline. `oklch(0 0 0 / 0.1)` sits correctly over a white panel, a tinted panel, a photograph and a gradient. A solid `#e5e7eb` was picked against one background and reads as grime against the next. Black alpha over light and white alpha over dark inherit whatever tint sits beneath them, so the ring stays inside the palette Law 11 sets without carrying a hue of its own.
+A subtle translucent line can separate decorative surfaces. If a boundary identifies a control or state, check its contrast against each adjacent color as described in `color.md`.
 
-Draw a hairline with `outline: 1px solid oklch(0 0 0 / 0.1)` and `outline-offset: -1px`. An outline adds no width or height at any offset and follows `border-radius`, so a ring can be added to a laid-out box without moving anything. A `border` changes the box, so it belongs where the line is part of the structure.
+A decorative inset outline must leave keyboard focus visible. On controls, keep a distinct focus indicator and test it without shadows and in forced colors. Check that adding a border on hover, selection or error does not move content.
 
-An image takes the same inset hairline, `oklch(0 0 0 / 0.1)` in light and `oklch(1 0 0 / 0.1)` in dark, so a photograph whose edge matches the page keeps its boundary. A near-black neutral there reads as dirt on the edge.
+An optional inset hairline can separate a photograph from a similar background. Try `oklch(0 0 0 / 0.1)` in light themes or `oklch(1 0 0 / 0.1)` in dark themes. Verify the edge at actual size.
 
 An inner highlight puts the light source back on the top edge: `inset 0 1px 0 0 oklch(1 0 0 / 0.08)` on a raised surface, and the same over a translucent one where the bright edge reads as light catching the material. One highlight per surface, on the edge nearest the light.
 
@@ -55,9 +53,9 @@ Glass needs something behind it. A translucent bar works when content scrolls un
 
 Over an unknown backdrop, contrast is not one number. It varies continuously across the surface, so measure the worst region rather than the average. Where the worst region fails, raise the background alpha toward `0.85` until it holds, or put a scrim behind the text. Text on glass runs one weight heavier with a small positive `letter-spacing`, and color sits on the solid layer beneath rather than on the translucent foreground.
 
-A scrim is a flat dim, not a blur: `oklch(0 0 0 / 0.4)` behind a level 4 dialog. A blocking layer takes one. A parallel non-blocking panel takes translucency and an offset with no scrim, because dimming the page behind it breaks a flow the user has not left. A decorative scrim takes `pointer-events: none` and `aria-hidden="true"`; a scrim that dismisses on click is a control and keeps both.
+A modal scrim can dim the background with `oklch(0 0 0 / 0.4)`. Let the dialog primitive handle outside interaction and focus. Keep a visible close or cancel action. A parallel pane used for comparison leaves the other pane available.
 
-Two environments delete the effect. Under `prefers-reduced-transparency: reduce`, set an opaque background and `backdrop-filter: none`. Under `forced-colors: active`, the filter is dropped by the engine, so the surface needs a `Canvas` background and a real border in a system color or it merges with whatever is behind it.
+Under `prefers-reduced-transparency: reduce`, set an opaque background and `backdrop-filter: none`. Under [forced colors](https://www.w3.org/TR/css-color-adjust-1/#forced-colors-properties), remove the blur explicitly if needed. Test the boundary with a `Canvas` background and a border in a system color.
 
 ## Radius
 

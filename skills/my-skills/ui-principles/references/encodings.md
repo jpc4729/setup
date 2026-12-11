@@ -4,15 +4,15 @@ The catalogue the gate and Laws 6, 10 and 17 assume: one kind of fact per sectio
 
 ## Person
 
-A person is a face. A round avatar at the height of the line it sits in, the name beside it, and a badge on the lower corner for a fact about the person rather than about the account. The CRM task row reads "Upload Q2 invoice folder to Jeff in accounting" with Jeff's avatar inline at line size, and the user card enlarges that same avatar over a cover band and hangs a blue check on its lower right. The face fails when the audience does not already hold it: an unfamiliar avatar is a colored disc, and initials rank below the name they abbreviate.
+Lead with the name or identifier people know. Add an avatar when it helps them recognize a person. In a compact assignment list with two people called Alex Chen, keep the distinguishing team or account visible. A photo may be missing and initials can collide.
 
 ## Category or tag
 
-A category is a chip. A rounded fill, a label in one or two words, and a leading glyph when the category has a kind — the VC chip in the task list carries a folder, the Finance chip a card, the Payroll chip a document. The chip fails when the set is open: a free string in a chip promises a set that does not exist, and Law 6 already leaves open strings as text.
+Use a chip when a short category must stand out inside mixed text or a removable filter needs a boundary. In a column already labelled Category, aligned words may scan faster. Reserve a remove affordance for an actual control and name the value it removes.
 
 ## Status
 
-A status is a chip whose fill traces to the state it names, with the state spelled out in the label. "Closed won" sits green in the activity feed, a word pair no reader decodes. The status chip fails when every value in the set is lit: with all of them accented nothing ranks, and Law 9 already rules which values earn the fill.
+Spell out the state. Emphasize the exceptions people need to find, such as “Overdue” among paid invoices. A chip with a status tint is one option. Keep the distinction without color and avoid making a static status look editable.
 
 ## State transition
 
@@ -24,7 +24,7 @@ A near deadline reads relative, a far one reads absolute, both behind a clock gl
 
 ## Magnitude
 
-A magnitude is a bar from a shared baseline, ordered longest first, read against ticks rather than labels. The Expense report runs Software, AI Credits and Servers against a 0 to 10K axis and lays a pale bar behind each colored one so the comparison sits in the same row. The bar fails with one value and no scale: a lone bar carries no more than the number printed on it.
+Use bar length to compare magnitudes from a shared zero baseline. In the Expense report, give Software, AI Credits and Servers each a row with paired bars for the current and previous periods. Label both periods and keep their order stable. Check that both values remain readable when the current value is larger, smaller, equal or zero. For one amount with no comparison, print the number and unit.
 
 ## Trend over time
 
@@ -40,11 +40,11 @@ A file is a glyph stating its kind, the name in the file's own casing, and the e
 
 ## Boolean
 
-A boolean applied on the spot is a toggle; a boolean committed with a form is a checkbox. The settings panel gives "Keep human edits" a filled blue track, and the six checklist rows sit as thin square outlines with no fill at all, since off is the absence of the signal. The toggle fails when the change is not immediate or not cheap to reverse: an action that needs a confirmation is a button on the rung Law 13 sets, and a fact with a third value is an enum.
+Use a switch for an immediate, reversible setting such as “Keep human edits”. Use a checkbox for each independent checklist item. A mixed group checkbox means some items are selected. For an action that requires confirmation, use a button that names the action and follow Law 13.
 
 ## Enum
 
-An enum is the current value on the surface and the set one tap behind it: a monochrome chip carrying a leading glyph and the value in words, with the chevron on the row outside it. The settings panel reads down a column of them — "Suggest only", "Blank only", "Stale > 30d", "Sources only", "Save as suggestion" — so the whole configuration is legible without opening anything. The chip fails when the set outgrows one menu, and when the values are not exclusive, since a chip that shows one value hides the others that are also true.
+Show the current value in the row. If editable, expose the choice with a labelled control. A short set can stay visible. A long set may need search. When several choices can apply, show the selection count or the selected values and allow people to inspect them together.
 
 ## Tier or level
 

@@ -1,6 +1,19 @@
 # Composition
 
-The anatomy Laws 1, 2, 5 and 20 assume: the panes a working surface splits into, what each pane owns, the skeletons that repeat inside them, and the edges each one hangs from. Every skeleton here is read off a built surface and carries no identity. Which visual form a fact takes lives in `references/encodings.md`, and color values live in `references/color.md`.
+Start with the task and the space available. Use the checks below for layouts, then consult the relevant examples. See `apps.md` for compact layouts and return paths, `encodings.md` for how to show a fact and `color.md` for contrast.
+
+## Geometry checks
+
+1. Find the intended reference. Start with the content area inside the safe insets, then the local container. Compare peer edges, label baselines and the centers of visible glyphs in the same state. A nested row belongs to its own level. Use the measurement method in `states.md`.
+2. Test symmetry where intended. Compare the space from each end of the group to its container. Half the difference between opposing gaps is the displacement of the group's center. For a title meant to stay centered between unequal toolbars, compare its center with the available frame's center and test both toolbars at their longest. Protect the title from collisions before insisting on centering.
+3. Check balance at a glance. Compare the size, contrast and density of primary and supporting regions. A list and its detail pane can have different widths. If the rail dominates, try lowering its emphasis or returning width to the task. Keep useful asymmetry.
+4. Follow each gap to its source. Toggle optional content, try zero, one and several items, then inspect the last row of an incomplete grid. Look for space left by hidden controls, empty columns, fixed minimum heights, stretched siblings or stacked margins. Collapse only unused space. Keep the final row aligned with the rows above. Avoid moving items out of reading order to fill holes.
+5. Identify what each element stays attached to. Scroll to both ends, open an overlay at a corner, resize and change text direction. Keep row actions with their row. Let the overlay shift or flip at an edge. Ensure a sticky footer leaves the last field and its error reachable with the keyboard open.
+6. Compare the same landmarks before and after loading, selection, validation and dismissal. Check the action's position as well as the container's. Reserve predictable space for late content, allow long errors to grow and keep the current reading or focus target in view.
+
+### Example
+
+A selected label starts 4px after its peers. Fix the inset inside the selection. A header group has 16px and 32px of clearance, so its center is 8px off. Check for a deliberate inset before correcting it. Replacing a 112px margin with a 16px gap and 24px of reserved status space brings the action 72px closer. Verify it stays put when the status appears. Use the local spacing scale for the actual repair.
 
 ## The three-pane surface
 
@@ -66,7 +79,7 @@ The label is muted and never wraps. The value carries the weight.
 
 A leading glyph sits inside the value column, before the value, and it is chosen by the data type rather than by the row: a calendar for a date, a person for a person, a place mark for a region, a badge for a level. Rows sharing a type share a glyph, and the glyph column becomes a third edge for free.
 
-A value from a closed set drops the glyph and becomes a chip. A value from an open set stays text.
+Use a chip when a category needs a distinct boundary. Otherwise let the aligned text carry the value.
 
 The row has no divider and needs none, because two edges already hold it.
 
@@ -104,6 +117,6 @@ A card. A heading led by a small chart glyph on the spine, a period selector on 
 
 Three category rows, labels on the spine, bars growing from a shared zero edge, the value axis ticked under the plot. The labels are the card's spine and the zero edge is the plot's, one spine per region.
 
-Each row carries two bars on one track: the current period saturated and in front, the comparison pale and behind. One row, one comparison, no legend.
+Show current and comparison values on the same scale. Use paired bars with stable positions and labels. If bars share one track, verify that a larger foreground bar cannot hide the comparison.
 
-The pointer lands and a guide drops through the row, with both values stacked beside it, each behind its own dot and named — this period, the average. The figures live in the hidden layer; the shape lives at rest.
+Offer exact figures on focus and tap as well as hover, or print them directly. Name both periods and units. Provide the same information as accessible text or a table.

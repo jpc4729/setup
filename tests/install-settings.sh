@@ -308,3 +308,20 @@ printf '%s\n' 'invalid [' > "$fixture/codex/config.toml"
 if apply normal; then fail 'invalid source TOML was accepted'; fi
 [[ ! -e "$live" ]] || fail 'invalid source TOML created settings'
 [[ -z "$(find "$fixture_home" "$tmp/logs" -name '.setup-settings.*' -print)" ]] || fail 'settings staging files were left behind'
+
+# Upgrade an existing home with the shipped Codex settings and roles.
+cp "$repo/codex/config.toml" "$fixture/codex/"
+cp -R "$repo/codex/agents" "$fixture/codex/"
+printf '%s\n' 'model = "old"' 'review_model = "old"' 'model_reasoning_effort = "medium"' \
+  '[agents]' 'default_subagent_model = "old"' 'default_subagent_reasoning_effort = "low"' > "$live"
+apply normal || fail 'Codex upgrade failed'
+yq -p toml -o json '.' "$live" | jq -e '
+  .model == "gpt-6.3-astra" and .review_model == .model and
+  .model_reasoning_effort == "xhigh" and
+  .agents.enabled == true and .agents.default_subagent_model == .model and
+  .agents.default_subagent_reasoning_effort == "high"
+' > /dev/null || fail 'expected Codex Astra at xhigh with Astra subagents at high'
+for role in "$fixture_home"/.codex/agents/*.toml; do
+  yq -p toml -o json '.' "$role" | jq -e '.model == null and .model_reasoning_effort == null' > /dev/null ||
+    fail "$role overrides the Codex model or reasoning effort set at spawn"
+done

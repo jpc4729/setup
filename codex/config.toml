@@ -3,16 +3,16 @@
 
 # Full Access for ordinary work; explicit prompt rules still require approval.
 approval_policy = "on-request"
-model = "gpt-6.2-astra"
-review_model = "gpt-6.2-astra"
-model_reasoning_effort = "medium"
+model = "gpt-6.3-astra"
+review_model = "gpt-6.3-astra"
+model_reasoning_effort = "xhigh"
 model_verbosity = "low"
 sandbox_mode = "danger-full-access"
 service_tier = "default"
 
 [agents]
 enabled = true
-default_subagent_model = "gpt-6.2-sol"
+default_subagent_model = "gpt-6.3-astra"
 default_subagent_reasoning_effort = "high"
 max_concurrent_threads_per_session = 3
 

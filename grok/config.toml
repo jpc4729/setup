@@ -21,8 +21,8 @@ channel = "unified"
 installer = "internal"
 
 [models]
-default = "grok-4.6"
-default_reasoning_effort = "high"
+default = "grok-4.7"
+default_reasoning_effort = "xhigh"
 
 # Compact at 400K, as Claude does: 80% of the default model's 500K window.
 [session]

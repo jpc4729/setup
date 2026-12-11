@@ -30,10 +30,10 @@ The same flow for every task. A small task skips the plan.
 +----------------+
         |
         v
-+----------------+   1 reviewer (none for a typo or comment fix),
-| 5. Review once |   plan or costly: also 1 verifier; 1 fix round,
-+----------------+   re-checked; a defect left goes first in the report
-        |            no scores, no loops
++----------------+   by size: trivial none; normal 1 reviewer;
+| 5. Review      |   plan or costly: deep reviewer + 1 verifier;
++----------------+   make it fail first, 1 fix round, re-checked;
+        |            a Stop hook asks for it; no scores, no loops
         |
         v
 +----------------+   changes, checks, findings,
@@ -54,6 +54,8 @@ eval a skill                  paste "Eval the skill <name>"
 stop after the plan           add "plan only"
 options before any work       add "ask first"
 proof for risky work          add "verify this"
+skip the review               add "no review"
+a bug hunt in the review      add "deep review"
 proof from Opus and Fable     add "verify this with two models"
 parts built in parallel       add "use workers"
 cheap summaries or counts     add "use clerks"
@@ -67,7 +69,7 @@ bugs in a diff or an area     "find bugs in <diff or path>"
 what a PR does                /wtf-pr <PR>
 a short list of changes       /changelist, or add <PR, branch, commit or range>
 replies to send to others     /replies, or add <who and where>; /replies off
-a deeper bug review           /code-review
+Claude Code's bug review      /code-review
 simpler code                  /simplify
 write or fix a skill          /skills-claude
 a rough prompt to sharpen     /sharpen-prompt <prompt>

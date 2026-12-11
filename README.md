@@ -7,7 +7,7 @@ My agent setup, Claude Code first. I build and tune it in Claude Code. Codex, Gr
 
                         Opus 5.5 · high · main session
                                       |
-        one flow for every task: understand, plan, build, check, review once,
+        one flow for every task: understand, plan, build, check, review by size,
                     report. A small task skips the plan.
                                       |
           +-------------------+-------+-----------+-------------------+
@@ -23,7 +23,7 @@ My agent setup, Claude Code first. I build and tune it in Claude Code. Codex, Gr
           +-------------------+-------+-----------+-------------------+
                                       |
               main session runs the checks and the full tests,
-            a reviewer on each diff except a typo or comment fix,
+      a reviewer sized to the change: none when trivial, deep for a plan,
                  one fix round, a report, and never a score
 
    by kind of work: researcher (Opus 5.5 · high) for the web, reviewer (Opus 5.5 ·
@@ -36,25 +36,25 @@ My agent setup, Claude Code first. I build and tune it in Claude Code. Codex, Gr
 
 ## Claude Code first
 
-- `claude/` is the reference. A change starts there, and each other tool copies it in its own syntax.
+- `claude/` is the reference. A change starts there, and each other tool copies it in its own syntax. Until a tool copies it, that tool keeps its earlier text: the review by size and its Stop hook, `plan-build.md`, the reviewer's two passes and deep mode, and the rules that `CLAUDE.md` dropped because a hook or a tool already gives them are in `claude/` only for now.
 - Claude's ask list is the source of the git approval rules in the other tools.
 - Only Claude Code has the `clerk` subagent. The other tools have `scout`, `worker`, `verifier`, `planner`, `researcher`, `reviewer` and `browser`, and run the same flow. In them, no subagent starts another agent.
 - Each tool gives each role its analogous model:
 
 ```text
 role        Claude Code          Codex                   Grok               opencode
-main        Opus 5.5 · high       GPT-6.2 Astra · medium  grok-4.6 · high    glm-5.3-flash · high
-scout       Opus 5.5 · medium     GPT-6.2 Sol · high      grok-4.6 · high    glm-5.3-flash · high
-worker      Opus 5.5 · high       GPT-6.2 Sol · xhigh     grok-4.6 · xhigh   glm-5.3 · high
-verifier    Opus 5.5 · xhigh      GPT-6.2 Sol · xhigh     grok-4.6 · xhigh   glm-5.3 · high
-planner     Fable 5.2 · high      GPT-6.2 Astra · high    grok-4.6 · xhigh   glm-5.3 · high
+main        Opus 5.5 · high       GPT-6.2 Astra · medium  grok-4.7 · xhigh   glm-5.3-flash · high
+scout       Opus 5.5 · medium     GPT-6.2 Sol · high      grok-4.7 · high    glm-5.3-flash · high
+worker      Opus 5.5 · high       GPT-6.2 Sol · xhigh     grok-4.7 · xhigh   glm-5.3 · high
+verifier    Opus 5.5 · xhigh      GPT-6.2 Sol · xhigh     grok-4.7 · xhigh   glm-5.3 · high
+planner     Fable 5.2 · high      GPT-6.2 Astra · high    grok-4.7 · xhigh   glm-5.3 · high
 clerk       Haiku 5.5 · high      none                    none               none
-researcher  Opus 5.5 · high       GPT-6.2 Sol · high      grok-4.6 · high    glm-5.3-flash · high
-reviewer    Opus 5.5 · high       GPT-6.2 Sol · xhigh     grok-4.6 · xhigh   glm-5.3 · high
-browser     Sonnet 5.5 · high     GPT-6.2 Sol · high      grok-4.6 · high    glm-5.3-flash · high
+researcher  Opus 5.5 · high       GPT-6.2 Sol · high      grok-4.7 · high    glm-5.3-flash · high
+reviewer    Opus 5.5 · high       GPT-6.2 Sol · xhigh     grok-4.7 · xhigh   glm-5.3 · high
+browser     Sonnet 5.5 · high     GPT-6.2 Sol · high      grok-4.7 · high    glm-5.3-flash · high
 ```
 
-- Grok's subagents use its default model and set only the effort.
+- Grok's subagents use its default model and set only the effort. A second verifier in a two-model check runs on `grok-4.6`.
 - Codex uses Sol at `high` for explorers and other light work. The main agent sets each role's model and effort at spawn and may raise either within the `gpt-6.2-sol` and `gpt-6.2-astra` allowlist. A second verifier in a two-model check uses Astra at `xhigh`. It runs `/review` on GPT-6.2 Astra, and the desktop app opens it in a separate chat. Codex replies at low verbosity, has memories and analytics off, and its status line shows the folder, branch, model, effort, context left and usage limits.
 
 ## Install
@@ -106,11 +106,11 @@ bin/scratch        → ~/.local/bin/         a new task folder in /tmp/agents/<o
 bin/agent-stats    → ~/.local/bin/         Claude Code agent runs, minutes, efforts, list-price costs and quality guards
 bin/cs             → ~/.local/bin/         start, go to or resume Claude Code and Codex sessions in ~/.local/src
 bin/agent-browser  → ~/.local/bin/         runs the real agent-browser: at most 3 sessions, none when memory is low, nice 10, 10-minute idle stop
-src/AGENTS.md      → ~/.local/src/         layout, branch names and cleanup for each clone and worktree
+src/AGENTS.md      → ~/.local/src/         rules for agents: layout, branch names and worktrees
 worktrunk/         → ~/.config/worktrunk   the worktree path for that layout, merged
 herdr/             → ~/.config/herdr       theme, tab bar, host vitals, repo labels and session titles for herdr, config merged
 herdr-app/         → ~/.config/herdr-app   spaces by repo with session titles for the Herdr desktop app, layout made from its own
-docs/                                      the cs demo and the VHS tape that makes it
+docs/                                      the cs demo, its VHS tape, and local-src.md, the ~/.local/src notes for people
 AGENTS.md                                  rules for an agent that edits this repo
 .githooks/commit-msg                       Conventional Commits subject, 72 characters at most
 ```
@@ -126,7 +126,7 @@ Every tool gets the same short core:
 - Follow the repo's test rule. When it has none, add a test for each bug fix and each new branch of logic, where the repo keeps tests of that kind, through the public interface.
 - Do each step, also outside the repo, and stop only at a critical step: data that nothing can bring back, money, a production or shared system, something sent as you, credentials or access, or what only you have.
 - Reply in ASD-STE100 Simplified Technical English, with evidence and no bold.
-- Run one flow for every task: understand, plan, build, check, review once, report. A small task skips the plan. Each diff gets one `reviewer`, except a typo or comment fix, and a defect left after one fix round goes first in the report.
+- Run one flow for every task: understand, plan, build, check, review, report. A small task skips the plan. A defect left after one fix round goes first in the report. Claude Code reviews by size: a trivial change gets no review, each other change one `reviewer`, and a plan or a costly change a deep `reviewer` and a `verifier`, and a Stop hook asks once for the review when a change past trivial has none. The other tools still give each diff one `reviewer`, except a typo or comment fix.
 - Start a workflow, loop or cloud task only when you ask, with 3 retry rounds at most.
 
 Git:
@@ -167,7 +167,7 @@ Git:
   fi
   ```
 
-- `~/.local/src/AGENTS.md` has the full rules. Claude Code reads it in each session under `~/.local/src`, because `claude/settings.json` loads `AGENTS.md` together with `CLAUDE.md`.
+- `~/.local/src/AGENTS.md` has the rules for agents, and [docs/local-src.md](docs/local-src.md) the notes for people, with the `wt` commands and cleanup. Claude Code reads it in each session under `~/.local/src`, because `claude/settings.json` loads `AGENTS.md` together with `CLAUDE.md`.
 
 ## Subagents
 
@@ -177,7 +177,7 @@ Git:
 - `planner`: writes 1 to 5 tickets when the work has two or more parts, and a fresh `worker` builds each one. Tickets that share no file and wait for no open ticket run at the same time. In each tool the planner writes its plan file in `~/.local/state/plans` itself, and the main session shows you the plan path and its tickets.
 - `clerk`: Claude only. One narrow task on Haiku 5.5, such as a summary, a list or a count.
 - `researcher`: answers one question from the web and current docs, and gives each fact with its URL and the date of the source. Read-only.
-- `reviewer`: finds the defects in a diff or an area of code, most severe first, each with its evidence. It does not fix. Unlike `verifier`, it starts from no list of claims. One reviews each final diff, except a typo or comment fix, and then checks the fixes once, as `FIXED` or `OPEN`.
+- `reviewer`: finds the defects in a diff or an area of code, most severe first, each with its evidence. It does not fix. Unlike `verifier`, it starts from no list of claims. In Claude Code, one reviews each change past 2 files or 30 lines, and with `depth: deep` for a plan or a costly change, which proves each defect with a run; it then checks the fixes once, as `FIXED` or `OPEN`. In the other tools, one reviews each final diff, except a typo or comment fix.
 - `browser`: checks a web page or app in a real browser with the `agent-browser` CLI, and gives PASS or FAIL for each expected result. It changes no code.
 - In Claude Code, `scout`, `planner` and `reviewer` can start a `clerk`, and `worker` and `verifier` a `clerk` or a `browser`. The `nested-agents.sh` hook refuses any other agent type and any `model` override, and refuses a `model` or `effort` override on the `planner`, which always runs on Fable. A `clerk`, `researcher` or `browser` starts nothing.
 - The parent gives subagents wide reads, big split changes and reviews, and checks each diff they return. The final review reads the diffs of plan tickets.

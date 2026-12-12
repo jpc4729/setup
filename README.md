@@ -26,8 +26,9 @@ My agent setup, Claude Code first. I build and tune it in Claude Code. Codex, Gr
       a reviewer sized to the change: none when trivial, deep for a plan,
                  one fix round, a report, and never a score
 
-   by kind of work: researcher (Opus 5.5 · high) for the web, reviewer (Opus 5.5 ·
-         high) for defects, browser (Sonnet 5.5 · high) for a real browser
+    Opus 5.5 · high     researcher for the web, designer for UX and UI,
+                        reviewer for correctness and code design
+    Sonnet 5.5 · high   browser for checks in a real browser
 
   scout, planner and reviewer can start a Haiku 5.5 clerk, and worker and verifier
           a clerk or a browser. No subagent can start any other agent.
@@ -38,7 +39,7 @@ My agent setup, Claude Code first. I build and tune it in Claude Code. Codex, Gr
 
 - `claude/` is the reference. A change starts there, and each other tool copies it in its own syntax. Until a tool copies it, that tool keeps its earlier text: the review by size and its Stop hook, `plan-build.md`, the reviewer's two passes and deep mode, and the rules that `CLAUDE.md` dropped because a hook or a tool already gives them are in `claude/` only for now.
 - Claude's ask list is the source of the git approval rules in the other tools.
-- Only Claude Code has the `clerk` subagent. The other tools have `scout`, `worker`, `verifier`, `planner`, `researcher`, `reviewer` and `browser`, and run the same flow. In them, no subagent starts another agent.
+- All four tools have `scout`, `worker`, `verifier`, `planner`, `researcher`, `designer`, `reviewer` and `browser`. Only Claude Code has `clerk` and lets a subagent start another agent.
 - Each tool gives each role its analogous model:
 
 ```text
@@ -50,6 +51,7 @@ verifier    Opus 5.5 · xhigh      GPT-6.3 Astra · xhigh   grok-4.7 · xhigh   
 planner     Fable 5.2 · high      GPT-6.3 Astra · xhigh   grok-4.7 · xhigh   glm-5.3 · high
 clerk       Haiku 5.5 · high      none                    none               none
 researcher  Opus 5.5 · high       GPT-6.3 Astra · high    grok-4.7 · high    glm-5.3-flash · high
+designer    Opus 5.5 · high       GPT-6.3 Astra · high    grok-4.7 · high    glm-5.3 · high
 reviewer    Opus 5.5 · high       GPT-6.3 Astra · xhigh   grok-4.7 · xhigh   glm-5.3 · high
 browser     Sonnet 5.5 · high     GPT-6.3 Astra · high    grok-4.7 · high    glm-5.3-flash · high
 ```
@@ -95,10 +97,10 @@ For merged settings, a changed file gets a private `.bak` containing its previou
 ## Layout
 
 ```text
-claude/            → ~/.claude             the reference: rules, settings, eight agents, hooks, status line, worklog mod (off)
-codex/             → ~/.codex              rules, config, seven agents, policy, command rules
-grok/              → ~/.grok               rules, config, seven agents
-opencode/          → ~/.config/opencode    rules, config, seven agents
+claude/            → ~/.claude             the reference: rules, settings, nine agents, hooks, status line, worklog mod (off)
+codex/             → ~/.codex              rules, config, eight agents, policy, command rules
+grok/              → ~/.grok               rules, config, eight agents
+opencode/          → ~/.config/opencode    rules, config, eight agents
 skills/my-skills/  → ~/.agents/skills      skills I wrote or adapted
 skills/vendored/   → ~/.agents/skills      vendored skills, pinned in skills-lock.json
 bin/quiet          → ~/.local/bin/quiet    one line on a pass, full output on a failure
@@ -122,6 +124,7 @@ To turn on the commit hook in a clone, run `git config core.hooksPath .githooks`
 Every tool gets the same short core:
 
 - Do exactly what you ask, at the quality a strict senior reviewer would approve.
+- Favor clear code. Share logic that must stay in sync. Check callers, configuration and public contracts before removing obsolete code or dependencies.
 - Check the smallest thing while working, then run the repo's checks on the changed files and its full test suite.
 - Follow the repo's test rule. When it has none, add a test for each bug fix and each new branch of logic, where the repo keeps tests of that kind, through the public interface.
 - Do each step, also outside the repo, and stop only at a critical step: data that nothing can bring back, money, a production or shared system, something sent as you, credentials or access, or what only you have.
@@ -177,9 +180,10 @@ Git:
 - `planner`: writes 1 to 5 tickets when the work has two or more parts, and a fresh `worker` builds each one. Tickets that share no file and wait for no open ticket run at the same time. In each tool the planner writes its plan file in `~/.local/state/plans` itself, and the main session shows you the plan path and its tickets.
 - `clerk`: Claude only. One narrow task on Haiku 5.5, such as a summary, a list or a count.
 - `researcher`: answers one question from the web and current docs, and gives each fact with its URL and the date of the source. Read-only.
-- `reviewer`: finds the defects in a diff or an area of code, most severe first, each with its evidence. It does not fix. Unlike `verifier`, it starts from no list of claims. In Claude Code, one reviews each change past 2 files or 30 lines, and with `depth: deep` for a plan or a costly change, which proves each defect with a run; it then checks the fixes once, as `FIXED` or `OPEN`. In the other tools, one reviews each final diff, except a typo or comment fix.
+- [`designer`](claude/WORKFLOWS.md#prompts-to-copy) compares UX or UI options and recommends a flow and checks. Give it the task, constraints, evidence and any visual direction from the user or product. The main session includes the chosen flow and checks in the plan or implementation brief.
+- `reviewer` finds bugs and code design defects without making changes. Each bug needs a reachable input or state. Each design finding needs evidence of a cost in the source and a simpler alternative that preserves behavior. Claude Code starts a reviewer for changes past 2 files or 30 lines. For a plan or a costly change, it uses `depth: deep`, which requires a failing run for each confirmed bug. The reviewer checks fixes once as `FIXED` or `OPEN`. The other tools review each final diff except a typo or comment fix.
 - `browser`: checks a web page or app in a real browser with the `agent-browser` CLI, and gives PASS or FAIL for each expected result. It changes no code.
-- In Claude Code, `scout`, `planner` and `reviewer` can start a `clerk`, and `worker` and `verifier` a `clerk` or a `browser`. The `nested-agents.sh` hook refuses any other agent type and any `model` override, and refuses a `model` or `effort` override on the `planner`, which always runs on Fable. A `clerk`, `researcher` or `browser` starts nothing.
+- In Claude Code, `scout`, `planner` and `reviewer` can start a `clerk`, and `worker` and `verifier` a `clerk` or a `browser`. The `nested-agents.sh` hook refuses any other agent type and any `model` override, and refuses a `model` or `effort` override on the `planner`, which always runs on Fable. A `clerk`, `researcher`, `designer` or `browser` starts nothing.
 - The parent gives subagents wide reads, big split changes and reviews, and checks each diff they return. The final review reads the diffs of plan tickets.
 - Details for Claude are in [claude/README.md](claude/README.md).
 
@@ -211,7 +215,7 @@ Short text:
 Subagents:
 
 - A subagent keeps the main context small: it does the wide read or the long run, and only its result comes back.
-- `scout`, `verifier`, `reviewer`, `researcher` and `browser` do not edit: a map does not change what it maps, a judge does not fix what it judges, and a check does not change what it checks.
+- `scout`, `verifier`, `reviewer`, `researcher`, `designer` and `browser` do not edit. In Codex, `designer` inherits the session's permissions and relies on read-only instructions.
 - `verifier` starts with a fresh context and has no quota of problems, because invented findings cost extra rounds.
 - Subagents do not follow the main session's rules, because "ask me" or "run the checks" would fight their jobs.
 - `clerk` costs at least 20 times less than Opus 5.5 for a prompt up to 100K tokens. It is weaker at judgment, so the parent checks each result.
@@ -223,6 +227,8 @@ The 24 skills are in [skills/](skills/README.md), one copy for every tool:
 
 - `skills/my-skills/`: 16 skills that I wrote, or adapted from other skills, such as `wayfinder` and `handoff` from Matt Pocock's skills.
 - `skills/vendored/`: 8 skills from upstream, each with its upstream `LICENSE`.
+
+Use [Context Doctor](skills/my-skills/context-doctor/SKILL.md) to review project `AGENTS.md` files. Its default `checkup` is read-only. Use `treat` to trim existing instructions or `scaffold` to add missing guidance. Run `bash tests/context-doctor.sh` to test the skill.
 
 ## License
 

@@ -7,7 +7,7 @@ Every skill in this setup. `./install.sh` copies each skill folder into `~/.agen
 Skills that I wrote, or that I adapted, changed or took ideas from another skill, vendored or public. They are under the repo's MIT license. When a skill comes from another one, its line names the source.
 
 - `changelist`: writes a short list of the changes in a session, a branch, a commit or a PR, in plain words, ready to paste into a PR, a chat or a standup.
-- `context-doctor`: trims agent context files to what earns its tokens.
+- [`context-doctor`](my-skills/context-doctor/SKILL.md) reviews only project-owned `AGENTS.md` files and skips all `.<tool>/rules/` trees. It asks which mistake each instruction prevents, cites evidence for its findings and uses sentence case for headings. The default `checkup` proposes cuts without editing. Use `treat` to trim existing guidance or `scaffold` to fill a proven gap.
 - `diagnose`: finds a bug's cause from a command that shows the failure. Inspired by [diagnosing-bugs](https://github.com/mattpocock/skills/tree/main/skills/engineering/diagnosing-bugs) from Matt Pocock's skills, MIT.
 - `figma-ux`: does UX and UI design work in Figma and FigJam through the Figma MCP server, the way a product designer works, from research to handoff. Its `scripts/contrast.py` measures WCAG contrast.
 - `handoff`: turns a conversation into a handoff document and a kickoff prompt. Adapted from [handoff](https://github.com/mattpocock/skills/tree/main/skills/productivity/handoff) from Matt Pocock's skills, MIT.

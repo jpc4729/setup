@@ -32,8 +32,9 @@ The same flow for every task. A small task skips the plan.
         v
 +----------------+   by size: trivial none; normal 1 reviewer;
 | 5. Review      |   plan or costly: deep reviewer + 1 verifier;
-+----------------+   make it fail first, 1 fix round, re-checked;
-        |            a Stop hook asks for it; no scores, no loops
++----------------+   reproduce bugs, check design in the source
+        |            1 fix round, re-checked. A Stop hook asks
+        |            for review. No scores, no loops.
         |
         v
 +----------------+   changes, checks, findings,
@@ -72,6 +73,8 @@ replies to send to others     /replies, or add <who and where>; /replies off
 Claude Code's bug review      /code-review
 simpler code                  /simplify
 write or fix a skill          /skills-claude
+review project AGENTS.md      /context-doctor checkup
+choose a UX or UI flow        "Ask designer to compare ways to <task>. Change nothing."
 review changed UI             /ui-principles review --changed
 fix and recheck a screen      /ui-principles fix <path> and rate each attribute
 a rough prompt to sharpen     /sharpen-prompt <prompt>
@@ -85,6 +88,14 @@ A workflow stays small, under about 5 agents (`workflowSizeGuideline`), unless t
 ## Prompts to copy
 
 Fill the `<...>` parts. A prompt that says to stop does only that. The others run the whole flow.
+
+When the interaction is open, give `designer` the task, constraints, evidence and any visual direction from the user or product.
+
+```text
+Ask designer how to let a visitor change a booking without losing the original slot if the new one is taken. Use <screen or file path> and <support report>. Compare the options, recommend a flow and give a check for that failure. Change nothing.
+```
+
+For example, a visitor has a 10 am booking and tries to switch to 11 am. Someone else takes 11 am before confirmation. The visitor should see that 10 am is still booked and be able to choose another time. If you proceed, Claude passes the chosen flow and checks into the plan or implementation brief.
 
 Build a feature:
 

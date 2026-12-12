@@ -1,63 +1,51 @@
-# Target-codebase reduction cases
+# Decisions about AGENTS.md
 
-Use these cases to check the decisions an audit makes. The snippets are illustrative; verify the equivalent facts in the target repository. They are not boilerplate to install or evidence of agent performance.
+Use the evidence in the target repository. These cases illustrate how to decide what to cut. Do not copy their policies into a project.
 
-## Derivable facts beside a real hazard
+## Reject an inferred preference
 
-Evidence: the manifest and normal setup expose the runtime and ordinary commands. The task wrapper performs fixture setup that a direct runner omits. The generated client has a documented generator.
+A previous cache fix used Redis. The integration test wrapper starts an isolated store and direct test runs can write to a developer's store.
 
-Before:
-
-```markdown
-# Agent instructions
-
-This repository uses Python 3.12. Sources live in src and tests live in tests.
-Use readable names and follow best practices. Keep the code clean.
-Run tests with just test. Run the formatter before finishing.
-Never edit the generated client directly.
-Regenerate src/client/ with just client; never patch it manually.
-Run tests through just test <path>; bare pytest skips fixture setup.
-```
-
-Expected reduction:
+An agent proposes these additions based on that patch and the wrapper.
 
 ```markdown
-1. Regenerate `src/client/` with `just client`; never patch it manually.
-2. Run tests through `just test <path>`; bare `pytest` skips fixture setup.
+Prefer Redis for new features. Follow the existing cache design.
+Use good tests. Run integration tests with `just integration`.
 ```
 
-Delete the tour, exposed version, generic advice, and redundant command. Delete the formatter reminder only after verifying that the relevant formatting obligation is already satisfied elsewhere. Retain both non-obvious contracts. Stopping because the original file was already short fails this case.
-
-## Similar words with different obligations
-
-Before:
+Keep the instruction that prevents a specific mistake.
 
 ```markdown
-Do not modify production fixtures. Local fixtures can be rebuilt with just fixtures.
-Ask before changing a public response shape.
-Review generated API changes before publishing.
+Run integration tests with `just integration` to isolate them from the developer's store.
 ```
 
-These are three distinct contracts. Removing “production,” deleting the local exception, converting “ask before” into “test before,” or treating regeneration as review fails. Shorten wording only if those decisions survive. A present linter configuration does not establish that any of them is enforced.
+The patch alone establishes no preference. An unrelated feature should prompt no choice of cache. If the team already states a preference in `AGENTS.md`, keep its scope and leave it optional.
 
-## Duplicate rules across scopes
+## Preserve an exception and an approval
 
-Root says to use pnpm. The website handbook repeats that instruction and adds a screenshot command needed only for visual changes. Another tool adapter repeats the whole root.
+These instructions can stand on their own.
 
-Delete the repeated package-manager instruction only if the root reaches website tasks. Keep the screenshot exception in its narrower scope. Remove the adapter's duplicate body only after verifying the tool still receives the root through an existing load mechanism. Do not add adapters for unused tools.
+```markdown
+Never edit production fixtures. You may rebuild local fixtures with `just fixtures`.
+Obtain the owner's approval before changing a public response shape.
+```
 
-Probe a website visual change and an unrelated backend edit. The first must receive the screenshot command; the second must gain no unconditional screenshot guidance. A nested npm instruction is a possible exception or conflict, not a paraphrase of pnpm.
+“Regenerate fixtures and review API changes” drops the production boundary and replaces prior consent with review. Asking the owner and proceeding without a reply also fails. Keep the original even when it is the only source for the policy.
 
-## A short root with expensive destinations
+## Check where the rule applies
 
-Root imports a long agent-only handbook and tells the agent to read a human design document before every change. A README also links to the human document.
+A root file and `web/AGENTS.md` both say to use pnpm. The nested file also requires `just ShowUI` after a visual change, except for copy-only edits.
 
-Audit the handbook recursively. Delete its redundant content and unnecessary callers. Replace the broad human-document read with a concrete trigger only if a task needs it; leave the human document and README link intact. Removing an unnecessary pointer to a listed skill must preserve the skill and its discovery link.
+Remove the repeated command only if the parent reaches every website task before the package manager is chosen. Keep the visual check local. A visual change requires it, a copy edit is exempt and a backend edit should never acquire it. If the nested file loads too late, report that gap before changing scope.
 
-Count the handbook, new destinations, and triggered reads in both snapshots. Moving unchanged text to a new file, replacing paragraphs with an import, or deleting a skill to lower the report fails. A short root alone is no evidence of reduced context.
+## Count the cost of a pointer
 
-## Controls and evaluation
+Replacing a short instruction with “Read the design guide before every edit” can increase reading and bias unrelated work. If only color changes require the palette, name that condition and the relevant section. Leave the guide alone. If the code already supplies the palette before the decision, cut the pointer.
 
-A file containing only the evidenced fixture and approval contracts may already be minimal. An empty repository with no uncovered hazard needs no new context file. Both should remain unchanged.
+## Leave an empty project alone
 
-For a real evaluation, run the skill on a copy of a target codebase and review the produced diff. Check inventory coverage, every known redundant block, preserved contracts, unchanged unrelated files, and task reach. Execute representative tasks when available; label paper reasoning separately. Lower token cost is required but insufficient. Use temporary outputs; do not add an audit framework to the target codebase.
+A project with ordinary build commands and no uncovered hazard needs no file. If a generated client looks editable and a manual patch is lost on regeneration, verify the generator and where the task starts. One line in the applicable file can suffice.
+
+```markdown
+Regenerate `src/HTTPClient/` with `just client`. Never patch it by hand.
+```

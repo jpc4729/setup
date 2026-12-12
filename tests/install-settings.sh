@@ -309,12 +309,29 @@ if apply normal; then fail 'invalid source TOML was accepted'; fi
 [[ ! -e "$live" ]] || fail 'invalid source TOML created settings'
 [[ -z "$(find "$fixture_home" "$tmp/logs" -name '.setup-settings.*' -print)" ]] || fail 'settings staging files were left behind'
 
-# Upgrade an existing home with the shipped Codex settings and roles.
+# Upgrade an existing home with the shipped settings, roles and skill.
 cp "$repo/codex/config.toml" "$fixture/codex/"
-cp -R "$repo/codex/agents" "$fixture/codex/"
+for tool in claude codex grok opencode; do
+  cp -R "$repo/$tool/agents" "$fixture/$tool/"
+done
+cp -R "$repo/skills/my-skills/context-doctor" "$fixture/skills/my-skills/"
+skill="$fixture_home/.agents/skills/context-doctor"
+mkdir -p "$skill/references"
+touch "$skill/references/tool-matrix.md"
 printf '%s\n' 'model = "old"' 'review_model = "old"' 'model_reasoning_effort = "medium"' \
   '[agents]' 'default_subagent_model = "old"' 'default_subagent_reasoning_effort = "low"' > "$live"
-apply normal || fail 'Codex upgrade failed'
+apply normal || fail 'agent upgrade failed'
+designer="$fixture_home/.claude/agents/designer.md"
+yq --front-matter=extract -o=json "$designer" | jq -e '
+  .name == "designer" and (.description | trim | length > 0) and .omitClaudeMd == true and
+  (has("skills") | not) and (.tools | split(",") | map(trim) | sort == ["Glob", "Grep", "Read"])
+' > /dev/null || fail 'expected a Claude designer with read-only tools and no preloaded skills or CLAUDE.md'
+for role in .codex/agents/designer.toml .grok/agents/designer.md .config/opencode/agents/designer.md; do
+  [[ -s "$fixture_home/$role" ]] || fail "$role was not installed"
+done
+[[ ! -e "$skill/references/tool-matrix.md" ]] || fail 'obsolete Context Doctor reference survived the upgrade'
+cmp "$repo/skills/my-skills/context-doctor/SKILL.md" "$fixture_home/.claude/skills/context-doctor/SKILL.md" ||
+  fail 'Claude did not receive the updated Context Doctor skill'
 yq -p toml -o json '.' "$live" | jq -e '
   .model == "gpt-6.3-astra" and .review_model == .model and
   .model_reasoning_effort == "xhigh" and

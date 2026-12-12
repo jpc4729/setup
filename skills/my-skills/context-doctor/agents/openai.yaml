@@ -1,5 +1,5 @@
 interface:
   display_name: "Context Doctor"
-  short_description: "Minimize the target repository’s agent-context Markdown"
+  short_description: "Keep AGENTS.md minimal without losing essential rules"
 policy:
   allow_implicit_invocation: false

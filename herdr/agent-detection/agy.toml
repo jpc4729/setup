@@ -1,0 +1,85 @@
+# Local overrides replace the whole manifest. Keep Herdr's 2026.10.05.1
+# rules until its agy manifest covers herdrdev/herdr#6141.
+aliases = ["antigravity", "antigravity-cli"]
+id = "agy"
+min_engine_version = 1
+updated_at = "2026-12-15T00:00:00Z"
+version = "2026.12.15.3"
+
+[[rules]]
+contains = ["navigate", "tab amend"]
+id = "permission_prompt"
+priority = 300
+region = "bottom_non_empty_lines(2)"
+state = "blocked"
+visible_blocker = true
+
+[[rules]]
+contains = ["navigate", "esc skip"]
+id = "question_prompt"
+priority = 290
+region = "bottom_non_empty_lines(2)"
+state = "blocked"
+visible_blocker = true
+
+[[rules]]
+contains = ["do you trust the contents of this project?", "yes, i trust this folder", "enter confirm"]
+id = "trust_prompt"
+priority = 280
+region = "bottom_non_empty_lines(8)"
+state = "blocked"
+visible_blocker = true
+
+# agy 1.5 can show only the navigation and cancel rows, or end at the
+# numbered answers. In both layouts a custom status line can follow the
+# footer. Ignore quoted dialogs when the prompt or spinner is back.
+[[rules]]
+any = [
+  { regex = [
+    '(?im)^\s*↑/↓ Navigate\b.*\n\s*(?:─{3,}\s*)?esc to cancel\b.*(?:\n[ \t]*[^\s>❯›].*)?\s*\z',
+  ] },
+  { regex = [
+    '(?im)^\s*(?:🔓\s*)?(?:accept this file edit|allow creation of this file|allow access to this (?:file|url)|run this command|allow sandbox bypass for command execution|allow administrator elevation|allow calling this tool|grant requested permission)\?\s*\n\s*(?:[>❯›]\s*)?1\.\s+\S',
+    '(?im)^\s*(?:[>❯›]\s*)?[2-9]\.\s+\S.*\s*(?:(?:↑/↓ Navigate\b|(?:─{3,}\s*)?esc to cancel\b).*(?:\n[ \t]*[^\s>❯›].*)?|« .*\| ctx \d+%.*)?\s*\z',
+  ] },
+]
+id = "compact_permission_prompt"
+# Earlier output can contain the same hints. Only the active footer counts.
+not = [
+  { regex = ['(?i)\? for shortcuts.*(?:\n[ \t]*« .*)?\s*\z'] },
+  { regex = ['(?i)\btab complete\b.*(?:\n\s*(?:─{3,}\s*)?esc to cancel\b.*)?(?:\n[ \t]*« .*)?\s*\z'] },
+  { regex = ['(?m)^\s*[\u2801-\u28FF]+\s+\S.*\s*\z'] },
+]
+priority = 275
+region = "bottom_non_empty_lines(10)"
+state = "blocked"
+visible_blocker = true
+
+# Pre-1.1.28 permission dialog.
+[[rules]]
+any = [
+  { contains = ["do you want to proceed?"] },
+  { contains = ["tab amend", "edit command"] },
+]
+contains = ["requesting permission for:"]
+id = "legacy_permission_prompt"
+priority = 270
+region = "whole_recent"
+state = "blocked"
+visible_blocker = true
+
+[[rules]]
+id = "esc_cancel_footer_working"
+priority = 110
+regex = ['(?m)^\s*─{3,}\s*esc to cancel\b']
+region = "bottom_non_empty_lines(2)"
+state = "working"
+visible_working = true
+
+[[rules]]
+id = "spinner_working"
+line_regex = ['^\s*[\u2801-\u28FF]+\s+\S']
+priority = 100
+region = "bottom_non_empty_lines(12)"
+state = "working"
+visible_working = true

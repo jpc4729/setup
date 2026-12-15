@@ -58,9 +58,22 @@ def record(thread, checkouts, roots):
     path = Path(cwd)
     if not path.is_absolute() or ".." in path.parts:
         return None
-    if path not in roots and checkouts.isdisjoint(path.parents):
+    root = path if path in roots else next((p for p in path.parents if p in checkouts), None)
+    # An indexed subdirectory may now redirect to a different checkout.
+    try:
+        if root is None or root.is_symlink() or not path.is_dir():
+            return None
+        if path != root and not path.resolve(strict=True).is_relative_to(root.resolve(strict=True)):
+            return None
+    except (OSError, RuntimeError):
         return None
-    if not os.path.isdir(path):
+    # The index can outlive the rollout file. Some servers omit its path.
+    rollout = thread.get("path")
+    if rollout is not None and (
+        not isinstance(rollout, str)
+        or not os.path.isabs(rollout)
+        or not os.path.isfile(rollout)
+    ):
         return None
     for key in ("name", "preview"):
         title = thread.get(key)
@@ -93,21 +106,45 @@ def has_writer(lock):
     return False
 
 
-def recent_threads(folders):
-    checkouts = {Path(folder) for folder in folders}
-    roots = checkouts | {path.parent for path in checkouts}
-    codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
-    locks = codex_home / "thread-writer-locks"
-    rows = {}
-    params = {
+def thread_pages(server):
+    filters = {
         "sourceKinds": [],  # The server's interactive sources include local desktop threads.
         "archived": False,
         "currentAccountOnly": True,
         "modelProviders": [],
         "sortKey": "updated_at",
         "sortDirection": "desc",
-        "limit": 100,
+        # A larger page can exhaust the deadline before any rows arrive.
+        "limit": LIMIT,
     }
+    request_id = 1  # initialize
+    # Scan logs only if the index is unavailable or runs out of usable threads.
+    for options in ({"useStateDbOnly": True}, {}):
+        params = filters | options
+        cursors = set()
+        while True:
+            request_id += 1
+            try:
+                page = request(server, request_id, "thread/list", params)
+            except ValueError:
+                break
+            data = page.get("data")
+            if not isinstance(data, list):
+                break
+            yield data
+            cursor = page.get("nextCursor")
+            if not isinstance(cursor, str) or not cursor or cursor in cursors:
+                break
+            cursors.add(cursor)
+            params["cursor"] = cursor
+
+
+def recent_threads(folders):
+    checkouts = {Path(folder) for folder in folders}
+    roots = checkouts | {path.parent for path in checkouts}
+    codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
+    locks = codex_home / "thread-writer-locks"
+    rows = {}
     with sp.Popen(
         ["codex", "app-server"], stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL
     ) as server:
@@ -117,14 +154,8 @@ def recent_threads(folders):
             client = {"name": "cs", "title": "cs picker", "version": "0.1.0"}
             request(server, 1, "initialize", {"clientInfo": client})
             send(server, {"method": "initialized", "params": {}})
-            request_id = 2
-            cursors = set()
-            while len(rows) < LIMIT:
-                page = request(server, request_id, "thread/list", params)
-                data = page.get("data")
-                if not isinstance(data, list):
-                    break
-                for thread in data:
+            for page in thread_pages(server):
+                for thread in page:
                     row = record(thread, checkouts, roots)
                     if (
                         row is not None
@@ -132,12 +163,8 @@ def recent_threads(folders):
                         and not has_writer(locks / f"{row[1]}.lock")
                     ):
                         rows[row[1]] = row
-                cursor = page.get("nextCursor")
-                if not isinstance(cursor, str) or not cursor or cursor in cursors:
+                if len(rows) >= LIMIT:
                     break
-                cursors.add(cursor)
-                params["cursor"] = cursor
-                request_id += 1
         except (DeadlineReached, OSError, ValueError):
             # A failed later page still leaves usable threads from earlier pages.
             pass

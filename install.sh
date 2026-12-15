@@ -267,7 +267,8 @@ copy src "$HOME/.local/src"
 
 # Every tool's rules run checks through quiet, so it must be on PATH.
 [[ -n "$dry" ]] || mkdir -p "$HOME/.local/bin"
-rsync -a ${dry:+"$dry"} --backup --suffix=.bak "$repo"/bin/{quiet,scratch,agent-stats,cs,cs-codex.py,agent-browser} "$HOME/.local/bin/"
+rsync -a ${dry:+"$dry"} --backup --suffix=.bak \
+  "$repo"/bin/{quiet,scratch,agent-stats,cs,cs-agy.py,cs-codex.py,cs-limits.py,agent-browser} "$HOME/.local/bin/"
 case ":$PATH:" in
   *":$HOME/.local/bin:"*) ;;
   *) echo "install.sh: add ~/.local/bin to PATH, so the agents can run quiet" >&2 ;;
@@ -277,6 +278,7 @@ for f in $merged; do
 done
 merge worktrunk/config.toml "$HOME/.config/worktrunk/config.toml"
 merge herdr/config.toml "$HOME/.config/herdr/config.toml"
+copy herdr/agent-detection "$HOME/.config/herdr/agent-detection"
 # tab_bar_right in the herdr config runs this script. merge made its folder.
 rsync -a ${dry:+"$dry"} --backup --suffix=.bak "$repo/herdr/status.sh" "$HOME/.config/herdr/"
 # The repo-label plugin names each workspace in ~/.local/src after its repo.

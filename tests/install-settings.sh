@@ -8,11 +8,13 @@ fixture="$tmp/scripts/setup"
 fixture_home="$tmp/downloads/home & team"
 fake_bin="$tmp/scripts/bin"
 live="$fixture_home/.codex/config.toml"
+herdr="$fixture_home/.config/herdr"
 log="$tmp/logs/install"
 mkdir -p "$tmp/logs" "$fake_bin" "$fixture_home"
 mkdir -p "$fixture"/{bin,claude,codex,grok,opencode,src,worktrunk,herdr/plugins/repo-label,herdr-app,skills/{vendored,my-skills}/fixture}
 cp "$repo/install.sh" "$fixture/"
-cp "$repo"/bin/{quiet,scratch,agent-stats,cs,cs-codex.py,agent-browser} "$fixture/bin/"
+cp "$repo"/bin/{quiet,scratch,agent-stats,cs,cs-*.py,agent-browser} "$fixture/bin/"
+cp -R "$repo/herdr/agent-detection" "$fixture/herdr/"
 touch "$fixture/herdr/status.sh"
 printf '%s\n' '{"managed":true}' > "$fixture/claude/settings.json"
 for source in codex/requirements.toml grok/config.toml worktrunk/config.toml herdr/config.toml; do
@@ -124,9 +126,12 @@ state() {
 }
 
 apply normal -n || fail 'dry run failed'
-[[ ! -e "$fixture_home/.codex" ]] || fail 'dry run wrote settings'
+[[ ! -e "$fixture_home/.codex" && ! -e "$herdr" && ! -e "$fixture_home/.local/bin" ]] || fail 'dry run wrote files'
 apply normal || fail 'initial install failed'
-cmp -s "$repo/bin/cs-codex.py" "$fixture_home/.local/bin/cs-codex.py" || fail 'cs Codex helper was not installed'
+cmp "$repo/herdr/agent-detection/agy.toml" "$herdr/agent-detection/agy.toml" || fail 'agy detection was not installed'
+for helper in cs-agy.py cs-codex.py cs-limits.py; do
+  cmp "$repo/bin/$helper" "$fixture_home/.local/bin/$helper" || fail "$helper was not installed"
+done
 [[ "$(state "$live")" == *:600 && ! -e "$live.bak" ]] || fail 'first file was not private or got a backup'
 initial="$(state "$live")"
 apply normal || fail 'first rerun failed'
@@ -311,6 +316,8 @@ if apply normal; then fail 'invalid source TOML was accepted'; fi
 
 # Upgrade an existing home with the shipped settings, roles and skill.
 cp "$repo/codex/config.toml" "$fixture/codex/"
+cp "$repo/herdr/config.toml" "$fixture/herdr/"
+printf '%s\n' '[ui]' 'local = true' 'tab_bar_right = [{type = "hostname"}]' > "$herdr/config.toml"
 for tool in claude codex grok opencode; do
   cp -R "$repo/$tool/agents" "$fixture/$tool/"
 done
@@ -319,8 +326,24 @@ skill="$fixture_home/.agents/skills/context-doctor"
 mkdir -p "$skill/references"
 touch "$skill/references/tool-matrix.md"
 printf '%s\n' 'model = "old"' 'review_model = "old"' 'model_reasoning_effort = "medium"' \
-  '[agents]' 'default_subagent_model = "old"' 'default_subagent_reasoning_effort = "low"' > "$live"
+  '[agents]' 'default_subagent_model = "old"' 'default_subagent_reasoning_effort = "low"' \
+  '[plugins."paper-desktop@paper"]' 'enabled = false' '[projects.personal]' 'trust_level = "trusted"' > "$live"
 apply normal || fail 'agent upgrade failed'
+yq -p toml -o json '.' "$herdr/config.toml" | jq -e '
+  .ui.local and (.ui.tab_bar_right | length == 3 and
+    .[0].command == "~/.config/herdr/status.sh" and
+    .[1] == {type:"command",command:"python3 -I ~/.local/bin/cs-limits.py status 2>/dev/null || :",interval_seconds:30,timeout_seconds:2} and
+    .[2].type == "hostname")
+' > /dev/null || fail 'Herdr lost local settings or did not install the host and limits commands'
+yq -p toml -o json '.' "$live" | jq -e '
+  .projects == {personal:{trust_level:"trusted"}} and .marketplaces == null and .mcp_servers.paper == null and
+  .plugins."paper-desktop@paper" == {enabled:false,mcp_servers:{paper:{default_tools_approval_mode:"approve"}}}
+' > /dev/null || fail 'Codex changed project trust or Paper registration, activation or tool approval'
+before_codex="$(state "$live")"
+before_herdr="$(state "$herdr/config.toml")"
+apply normal || fail 'rerun with shipped settings failed'
+[[ "$(state "$live")" == "$before_codex" && "$(state "$herdr/config.toml")" == "$before_herdr" ]] ||
+  fail 'rerun replaced shipped Codex or Herdr settings'
 designer="$fixture_home/.claude/agents/designer.md"
 yq --front-matter=extract -o=json "$designer" | jq -e '
   .name == "designer" and (.description | trim | length > 0) and .omitClaudeMd == true and

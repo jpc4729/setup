@@ -24,11 +24,14 @@ git clone https://github.com/<owner>/<repo>.git ~/.local/src/<owner>/<repo>/main
 wt switch -c feat/oauth-refresh   # new branch and worktree, from the default branch
 wt switch pr:123                  # worktree of the branch of pull request 123
 wt switch ^                       # go to the primary clone
+cs                                # choose a checkout or resume a session
 wt list                           # each worktree of this repo and its state
 wt remove                         # remove this worktree, and its branch when merged
 wt merge                          # squash into the local default branch, then remove the worktree
 ls -d ~/.local/src/*/*/*/         # each checkout on this Mac
 ```
+
+In [cs](../README.md#cs), select a repo to see its checkouts or a checkout to see its changes and recent commits. Ctrl-T opens a shell in the selected folder. Run `exit` to return to the shell that started `cs`.
 
 ## Upkeep
 

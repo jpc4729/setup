@@ -33,9 +33,9 @@ prefix_rule(
 )
 
 prefix_rule(
-    pattern = ["just", ["deploy", "release", "publish", "apply", "brew-bundle", "bootstrap", "macos-defaults", "skills"]],
+    pattern = ["just", ["deploy", "release", "publish", "macos-defaults", "skills"]],
     decision = "prompt",
     justification = "This recipe may publish or change files and settings outside the repository. Read it and confirm the concrete change first.",
-    match = ["just deploy", "just apply", "just brew-bundle", "just skills update"],
-    not_match = ["just full-check", "just diff"],
+    match = ["just deploy", "just release", "just publish", "just macos-defaults", "just skills update"],
+    not_match = ["just full-check", "just diff", "just apply", "just apply --force", "just brew-bundle", "just bootstrap"],
 )

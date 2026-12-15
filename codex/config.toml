@@ -65,10 +65,10 @@ url = "https://mcp.context7.com/mcp"
 [mcp_servers.sentry]
 url = "https://mcp.sentry.dev/mcp"
 
-# Paper Desktop MCP: plugin only — never also [mcp_servers.paper].
-# MCP URL is http://127.0.0.1:29979/mcp (Paper Desktop must have a file open).
-# Declare no [marketplaces.*] / [plugins.*] here: that would enforce half a pair
-# whose package this repo does not ship. See the Paper setup in README.md.
+# Only the Paper Desktop plugin registers http://127.0.0.1:29979/mcp.
+# Leave installation and activation to Codex. See README.md for setup.
+[plugins."paper-desktop@paper".mcp_servers.paper]
+default_tools_approval_mode = "approve"
 
 # ChatGPT Apps connectors (the built-in codex_apps server): off unless listed.
 # Codex keys an app by its connector id, not its name; find ids in the

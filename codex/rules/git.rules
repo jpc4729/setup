@@ -2,15 +2,30 @@
 # these commands. They mirror permissions.ask in claude/settings.json, which
 # is the source. Prefix rules match whole leading tokens only, so a git global
 # option such as -C, a flag after a remote or another word, and wrappers pass;
-# AGENTS.md binds those. AGENTS.md also says that the user must ask for each
-# write, and that one ask to commit or push covers a run of work.
+# AGENTS.md defines which writes the user's request covers.
 
 prefix_rule(
-    pattern = ["git", ["am", "apply", "bisect", "checkout", "checkout-index", "cherry-pick", "clone", "fetch", "filter-branch", "filter-repo", "gc", "init", "merge", "mv", "prune", "prune-packed", "pull", "read-tree", "rebase", "replace", "reset", "restore", "revert", "rm", "sparse-checkout", "switch", "update-index", "update-ref"]],
+    pattern = ["git", ["am", "apply", "bisect", "checkout", "checkout-index", "cherry-pick", "clone", "filter-branch", "filter-repo", "gc", "init", "mv", "prune", "prune-packed", "pull", "read-tree", "rebase", "replace", "reset", "restore", "revert", "rm", "sparse-checkout", "switch", "update-index", "update-ref"]],
     decision = "prompt",
     justification = "Changes or discards work, a branch or the index; run it only when the user asked for this action.",
-    match = ["git reset --hard HEAD~1", "git switch main", "git checkout -b feature", "git fetch origin", "git filter-repo --path src", "git checkout-index -a -f", "git sparse-checkout set docs"],
-    not_match = ["git status", "git branch -a", "git stash list", "git add file", "git commit -m message", "git push"],
+    match = ["git reset --hard HEAD~1", "git switch main", "git checkout -b feature", "git pull --ff-only origin main", "git filter-repo --path src", "git checkout-index -a -f", "git sparse-checkout set docs"],
+    not_match = ["git status", "git branch -a", "git stash list", "git add file", "git commit -m message", "git push", "git fetch origin main", "git merge main", "git merge --no-commit --no-ff origin/main"],
+)
+
+prefix_rule(
+    pattern = ["git", "fetch", ["-f", "-p", "-P", "-fp", "-fP", "-pf", "-pP", "-Pf", "-Pp", "-fpP", "-fPp", "-pfP", "-pPf", "-Pfp", "-Ppf", "--force", "--prune", "--prune-tags"]],
+    decision = "prompt",
+    justification = "Can overwrite or delete local refs.",
+    match = ["git fetch --force origin main", "git fetch -p", "git fetch --prune-tags", "git fetch -pP origin", "git fetch -fpP origin"],
+    not_match = ["git fetch origin main", "git fetch upstream feature"],
+)
+
+prefix_rule(
+    pattern = ["git", "merge", ["--abort", "--quit"]],
+    decision = "prompt",
+    justification = "Stops a merge in progress and can discard conflict resolutions.",
+    match = ["git merge --abort", "git merge --quit"],
+    not_match = ["git merge --no-edit main", "git merge --no-commit --no-ff main"],
 )
 
 prefix_rule(

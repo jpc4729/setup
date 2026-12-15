@@ -9,15 +9,19 @@ import re
 import select
 import shutil
 import signal
+import sqlite3
 import struct
 import subprocess
 import sys
 import termios
 import time
+from contextlib import closing
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 THREAD = "01234567-89ab-7def-8123-456789abcdef"
+CONVERSATION = "12345678-89ab-4def-8123-456789abcdef"
+CODEX_BYPASS = "--dangerously-bypass-approvals-and-sandbox"
 
 
 def account(used, saved):
@@ -59,6 +63,9 @@ def fake(tool, args):
             request = json.loads(line)
             if request["method"] == "initialize":
                 result = {}
+            elif request["method"] == "account/rateLimits/read":
+                window = {"windowDurationMins": 300, "usedPercent": 42}
+                result = {"rateLimits": {"primary": window}}
             elif request["method"] == "thread/list":
                 result = {
                     "data": [
@@ -75,15 +82,26 @@ def fake(tool, args):
                 continue
             print(json.dumps({"id": request["id"], "result": result}), flush=True)
         return
+    if tool == "agy" and args[:2] == ["conversations", "list"]:
+        assert args[2:] == ["--limit", "0", "--sort", "age"]
+        print("ID SIZE MODIFIED STATUS TITLE")
+        print(CONVERSATION, "1.2 MB 2026-12-01 07:00 idle Known agy session")
+        return
+    if tool == "agy" and args == ["usage", "--json"]:
+        bucket = {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.7}
+        data = {"groups": [{"buckets": [bucket]}]}
+        command = {"name": "usage", "data": data}
+        print(json.dumps({"status": "SUCCESS", "command": command}))
+        return
     if tool == "shell" and args:
         os.execvp("zsh", ["zsh", "-f", *args])
-    assert tool in ("claude", "codex", "shell"), tool
+    assert tool in ("claude", "codex", "agy", "shell"), tool
     profile = os.environ.get("CLAUDE_CONFIG_DIR") if tool == "claude" else None
     with open(os.environ["CS_TEST_LOG"], "a", encoding="utf-8") as log:
         print(json.dumps([tool, os.getcwd(), profile, *args]), file=log)
 
 
-def run_picker(command, env, args=(), key=b"", ready=lambda output: True):
+def run_picker(command, env, args=(), key=b"", ready=lambda output: True, expected_exit=0):
     """Runs cs in a terminal and types key once fzf shows and ready(output) is true."""
     pid, tty = pty.fork()
     if not pid:
@@ -114,7 +132,7 @@ def run_picker(command, env, args=(), key=b"", ready=lambda output: True):
     finally:
         os.close(tty)
         _, status = os.waitpid(pid, 0)
-    assert not key and status == 0, (
+    assert not key and os.waitstatus_to_exitcode(status) == expected_exit, (
         args,
         status,
         output[-600:].decode(errors="replace"),
@@ -185,7 +203,10 @@ def test(root):
         env=env,
         ready=lambda output: True,
     ):
-        run_picker(command, env, args, key, ready)
+        def loaded(output):
+            return not any(Path(env["TMPDIR"]).glob("*/loading")) and ready(output)
+
+        run_picker(command, env, args, key, loaded)
         got = (
             [json.loads(line) for line in log.read_text().splitlines()]
             if log.exists()
@@ -265,7 +286,7 @@ def test(root):
             state.parent.mkdir(exist_ok=True)
             state.write_text(json.dumps(account(used, at)))
         shutil.rmtree(refreshed / ".cache", ignore_errors=True)
-        prompt = f"{name} {10 if name == 'a' else 50} ❯".encode()
+        prompt = f"{name} {10 if name == 'a' else 50}% ❯".encode()
         case(
             ["claude", str(place), str(refreshed / f".claude-{name}")],
             key=b"\r",
@@ -298,15 +319,50 @@ def test(root):
     case(["shell", str(checkout), None], key=b"\x14")
 
     (bin_dir / "codex").symlink_to(fake_tool)
-    case(["codex", str(checkout), None], ("--work", "--verbose"), key=b"\x07")
-    case(
-        ["codex", str(nested), None, "resume", THREAD],
-        ("Known Codex thread", "--work", "--verbose"),
+    # A custom accept binding can end fzf while discovery is still running.
+    slow = root / "scripts/slow"
+    slow.mkdir()
+    delayed = slow / "fzf"
+    delayed.write_text(
+        '#!/bin/sh\nexport FZF_DEFAULT_COMMAND="$FZF_DEFAULT_COMMAND; exec /bin/sleep 3"\n'
+        'exec "$CS_TEST_FZF" "$@"\n'
     )
+    delayed.chmod(0o755)
+    run_picker(
+        bin_dir / "cs",
+        {
+            **env,
+            "PATH": f"{slow}:{bin_dir}",
+            "CS_TEST_FZF": str(bin_dir / "fzf"),
+            "FZF_DEFAULT_OPTS": "--bind=alt-enter:accept",
+        },
+        ("--codex",),
+        key=b"\x1b\r",
+        ready=lambda output: b"Loading" in output,
+        expected_exit=1,
+    )
+    assert not log.exists()
+
+    for session, flags in (
+        (env, [CODEX_BYPASS]),
+        ({**env, "HERDR_ENV": "1"}, ["--no-daemon", CODEX_BYPASS]),
+    ):
+        case(
+            ["codex", str(checkout), None, *flags],
+            ("--work", "--verbose"),
+            key=b"\x07",
+            env=session,
+        )
+        case(
+            ["codex", str(nested), None, *flags, "resume", THREAD],
+            ("Known Codex thread", "--work", "--verbose"),
+            env=session,
+        )
     # The codex row: --codex or tab selects it, and Enter starts Codex with none of
     # the claude args. A Claude resume keeps the profile that owns it, with no copy.
-    case(["codex", str(checkout), None], ("--codex", "--verbose"), b"\r")
-    case(["codex", str(checkout), None], ("--work", "--verbose"), b"\t\r")
+    start_codex = ["codex", str(checkout), None, CODEX_BYPASS]
+    case(start_codex, ("--codex", "--verbose"), b"\r")
+    case(start_codex, ("--work", "--verbose"), b"\t\r")
     case(
         ["claude", str(checkout), str(profile), "--resume", "claude-id"],
         ("Known Claude transcript", "--codex"),
@@ -316,10 +372,50 @@ def test(root):
     found = rows(env, "python3() { print -u2 function ran; }; ")
     assert [row[1] for row in found if row[0] == "x"] == [THREAD], found
 
+    (bin_dir / "agy").symlink_to(fake_tool)
+    case(
+        ["agy", str(checkout), None],
+        ("--agy", "--verbose"),
+        b"\r",
+        env={**env, "PATH": f"{with_curl}:{bin_dir}", "TMPDIR": str(short)},
+        ready=lambda output: "agy 30% ❯".encode() in output,
+    )
+    case(["agy", str(checkout), None], ("--codex",), b"\t\r")
+    case(
+        ["claude", str(checkout), str(profile), "--resume", "claude-id"],
+        ("Known Claude transcript", "--agy"),
+    )
+    # A saved agy conversation needs a checkout that Git still recognizes.
+    (checkout / ".git").mkdir()
+    git = bin_dir / "git"
+    git.unlink()
+    git.write_text("#!/bin/sh\nprintf '# branch.head main\\n'\n")
+    git.chmod(0o755)
+    state = home / ".gemini/antigravity-cli"
+    (state / "conversations").mkdir(parents=True)
+    (state / "conversations" / f"{CONVERSATION}.db").touch()
+    with closing(sqlite3.connect(state / "conversation_summaries.db")) as db:
+        db.execute("""CREATE TABLE conversation_summaries (
+            conversation_id, title, preview, last_modified_time, workspace_uris,
+            status, nesting_depth, parent_conversation_id, not_fully_idle, killed, step_count
+        )""")
+        db.execute(
+            """INSERT INTO conversation_summaries VALUES
+               (?, 'Known agy session', '', '2026-12-01T07:00:00Z', ?,
+                'CASCADE_RUN_STATUS_IDLE', 0, '', 0, 0, 1)""",
+            (CONVERSATION, json.dumps([nested.as_uri()])),
+        )
+        db.commit()
+    case(
+        ["agy", str(nested), None, "--conversation", CONVERSATION],
+        ("Known agy session", "--codex"),
+        env={**env, "HERDR_ENV": "1"},
+    )
+
     # An update that replaces cs while it shows leaves the keys of that cs as they were.
     copy = root / "copy"
     copy.mkdir()
-    for name in ("cs", "cs-codex.py"):
+    for name in ("cs", "cs-codex.py", "cs-agy.py", "cs-limits.py"):
         shutil.copy(REPO / "bin" / name, copy / name)
 
     def update(output):
@@ -327,11 +423,11 @@ def test(root):
         (copy / "new").replace(copy / "cs")
         return True
 
-    case(["codex", str(checkout), None], key=b"\x07", command=copy / "cs", ready=update)
+    case(start_codex, key=b"\x07", command=copy / "cs", ready=update)
     # The tree shows a separate repo row once it has two checkouts.
     (checkout.parent / "feature").mkdir()
     env["CS_LAYOUT"] = "tree"
-    case(["codex", str(checkout.parent), None], key=b"\x07")
+    case(["codex", str(checkout.parent), None, CODEX_BYPASS], key=b"\x07")
 
     (tmp / "open").touch()
     action = subprocess.check_output(

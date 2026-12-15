@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Prints a scratch directory with the fake HOME and commands for docs/cs.tape.
 # It holds example Git repos, Claude Code profiles and transcripts, one saved
-# Codex thread and two open herdr sessions. Needs git, jq and macOS date.
+# Codex thread, agy usage and two open Herdr sessions. Needs git, jq,
+# Python 3.9 or later and macOS date.
 set -euo pipefail
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 D=$(cd "$repo_root" && bin/scratch cs-demo)
@@ -136,11 +137,22 @@ cat > "$D/bin/codex" << EOF
 read -r _
 printf '%s\n' '{"id":1,"result":{}}'
 read -r _
-read -r _
-cat "$D/codex-thread-list.json"
+read -r request
+case \$request in
+  *account/rateLimits/read*) printf '%s\n' '{"id":2,"result":{"rateLimits":{"primary":{"windowDurationMins":300,"usedPercent":24},"secondary":{"windowDurationMins":10080,"usedPercent":38}}}}' ;;
+  *thread/list*) cat "$D/codex-thread-list.json" ;;
+esac
 EOF
-chmod +x "$D/bin/herdr" "$D/bin/codex"
+cat > "$D/bin/agy" << 'EOF'
+#!/usr/bin/env bash
+[[ $1 == usage ]] || exit 1
+printf '%s\n' '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"buckets":[{"id":"gemini-5h","window":"5h","remaining_fraction":0.85},{"id":"3p-weekly","window":"weekly","remaining_fraction":0.45}]}]}}}'
+EOF
+chmod +x "$D/bin/herdr" "$D/bin/codex" "$D/bin/agy"
 ln -s /usr/bin/false "$D/bin/claude"
-cp "$repo_root/bin/cs" "$repo_root/bin/cs-codex.py" "$D/bin/"
+cp "$repo_root/bin/cs" "$repo_root"/bin/cs-*.py "$D/bin/"
+for tool in codex agy; do
+  env -i HOME="$HOME" PATH="$D/bin:$PATH" python3 -I "$D/bin/cs-limits.py" refresh "$tool"
+done
 trap - EXIT
 printf '%s\n' "$D"

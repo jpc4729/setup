@@ -59,12 +59,13 @@ def fake(tool, args):
         )
         return
     if tool == "codex" and args == ["app-server"]:
+        reserve = os.environ.get("CODEX_HOME") == str(Path.home() / ".codex-reserve")
         for line in sys.stdin:
             request = json.loads(line)
             if request["method"] == "initialize":
                 result = {}
             elif request["method"] == "account/rateLimits/read":
-                window = {"windowDurationMins": 300, "usedPercent": 42}
+                window = {"windowDurationMins": 300, "usedPercent": 81 if reserve else 42}
                 result = {"rateLimits": {"primary": window}}
             elif request["method"] == "thread/list":
                 result = {
@@ -73,7 +74,7 @@ def fake(tool, args):
                             "id": THREAD,
                             "cwd": os.environ["CS_TEST_CWD"],
                             "updatedAt": int(time.time()),
-                            "name": "Known Codex thread",
+                            "name": "Reserve thread" if reserve else "Known Codex thread",
                         }
                     ]
                 }
@@ -97,6 +98,8 @@ def fake(tool, args):
         os.execvp("zsh", ["zsh", "-f", *args])
     assert tool in ("claude", "codex", "agy", "shell"), tool
     profile = os.environ.get("CLAUDE_CONFIG_DIR") if tool == "claude" else None
+    if tool == "codex":
+        profile = os.environ.get("CODEX_HOME")
     with open(os.environ["CS_TEST_LOG"], "a", encoding="utf-8") as log:
         print(json.dumps([tool, os.getcwd(), profile, *args]), file=log)
 
@@ -153,6 +156,7 @@ def test(root):
     transcript(project / "claude-id.jsonl", checkout, "Known Claude transcript")
     for tool in (
         "awk",
+        "bash",
         "chmod",
         "cp",
         "env",
@@ -411,6 +415,91 @@ def test(root):
         ("Known agy session", "--codex"),
         env={**env, "HERDR_ENV": "1"},
     )
+
+    primary, reserve = home / ".codex", home / ".codex-reserve"
+    primary.mkdir()
+    launcher = bin_dir / "codex-reserve"
+    launcher.symlink_to(REPO / "bin/codex-reserve")
+    inherited = {**env, "CODEX_HOME": str(reserve)}
+    start_primary = ["codex", str(checkout), str(primary), CODEX_BYPASS]
+
+    def unavailable():
+        blocked = subprocess.run(
+            [bin_dir / "cs", "Known Claude transcript", "--codex", "--codex-reserve"],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert blocked.returncode == 1 and "codex-reserve" in blocked.stderr, blocked
+        assert not log.exists()
+
+    unavailable()
+    case(start_primary, key=b"\x07", env=inherited)
+    reserve.symlink_to(primary)
+    unavailable()
+    reserve.unlink()
+    reserve.mkdir()
+    auth, other = primary / "auth.json", reserve / "auth.json"
+    auth.symlink_to(other)
+    unavailable()
+    auth.unlink()
+    auth.touch()
+    other.symlink_to(auth)
+    unavailable()
+    other.unlink()
+    other.hardlink_to(auth)
+    unavailable()
+    assert [row[4] for row in rows(env) if row[0] == "x"] == ["codex"]
+    other.unlink()
+    other.touch()
+    (primary / "config.toml").touch()
+    (reserve / "config.toml").hardlink_to(primary / "config.toml")
+    unavailable()
+    (reserve / "config.toml").unlink()
+    launcher.unlink()
+    unavailable()
+    launcher.symlink_to(REPO / "bin/codex-reserve")
+    (bin_dir / "codex").unlink()
+    unavailable()
+    (bin_dir / "codex").symlink_to(fake_tool)
+
+    # Both homes have the same thread ID in the same checkout.
+    found = rows(env)
+    assert sorted((row[1], row[4], row[10]) for row in found if row[0] == "x") == [
+        (THREAD, "codex", "Codex · Known Codex thread"),
+        (THREAD, "codex-reserve", "Codex-reserve · Reserve thread"),
+    ], found
+    case(
+        ["codex", str(nested), str(primary), CODEX_BYPASS, "resume", THREAD],
+        ("Known Codex thread", "--codex-reserve"),
+        env=inherited,
+    )
+    case(
+        ["codex", str(nested), str(reserve), "--no-daemon", CODEX_BYPASS, "resume", THREAD],
+        ("Reserve thread", "--codex"),
+        env={**env, "HERDR_ENV": "1"},
+    )
+    start_reserve = ["codex", str(checkout), str(reserve), CODEX_BYPASS]
+    case(
+        start_reserve,
+        ("--codex-reserve", "--verbose"),
+        b"\r",
+        env={**inherited, "PATH": f"{with_curl}:{bin_dir}", "TMPDIR": str(short)},
+        ready=lambda output: "codex-reserve 81% ❯".encode() in output,
+    )
+    case(
+        start_reserve,
+        ("--codex",),
+        b"\t\r",
+        env=inherited,
+        ready=lambda output: "codex 42% ❯".encode() in output,
+    )
+    case(start_primary, ("--codex-reserve",), b"\x07", env=inherited)
+    case(["shell", str(checkout), None], ("--codex-reserve",), b"\x14")
+    shadow = home / ".claude-codex-reserve"
+    shadow.mkdir()
+    case(["claude", str(checkout), str(shadow)], ("--codex-reserve",), b"\r")
 
     # An update that replaces cs while it shows leaves the keys of that cs as they were.
     copy = root / "copy"

@@ -1,57 +1,47 @@
-# Design to code — the implement direction
+# Design to code
 
-Read the design out of Paper, then write the target project's code. Never paste what Paper returns.
+Use the export as a reference. Adapt it to the project's framework, styling system, component library and conventions.
 
 ## The call order
 
-1. `list_comment_threads({ fileId, nodeId })` for open feedback on the node before implementing it.
-2. `get_tree_summary` on the artboard to see its shape before spending anything larger.
-3. `get_jsx` on the node you actually need, with the `format` the project uses: `tailwind` for a Tailwind project, `inline-styles` for anything else. By default each element carries its node id as `id`, which step 4 uses; layer names are absent, so take those from the `get_tree_summary` of step 2, matched by order and text. For markup that goes toward the codebase, call it again with `includeNodeIds: false`, so no Paper id reaches the code. Paper's canvas is DOM-like, so the output is closer to a web codebase's own idiom than a translation layer would be — but it is still a reference, not the file you ship.
-4. `get_computed_styles` for exact values, batched over the node ids you care about. This is the only correct source for a colour, a size or a radius.
-5. `get_fill_image` for any image fill you must reproduce.
-6. `get_screenshot` to check your result against the design — never as the input to it. Capture the implementation at the board's viewport and put both side by side on the initiative's prototype page — or the explorations page when there is none, never a new page for one check — with numbered differences (`review.md`, Checking an implementation).
+For a definition, take its id from `get_basic_info.components` and call `export_jsx_component({ fileId, componentId })`. Check the API and source link against the repo. Use the node steps below only for a placed example. If none exists, report that visual comparison is pending.
 
-Never read a value off a screenshot. A screenshot verifies; it does not measure.
+For a screen or instance, use its node id.
 
-## The output is a reference
+1. Read open feedback with `list_comment_threads({ fileId, nodeId })` and relevant replies with `get_comment_thread`.
+2. Inspect the artboard with `get_tree_summary({ fileId, nodeIds })`. It shows names, ids, instances and layers with overrides.
+3. Use `export_jsx({ fileId, nodeId, styles: "inline" })`. Use `styles: "tailwind"` for Tailwind. Code components and their overrides still use inline styles. Read the block beside the code before reusing anything.
+4. For design details, `get_jsx` shows ids, imports, props and slots. Overrides appear in comments and are lost if written back. Use `expandInstances: true` to inspect rendered layers and their ids only. Writing expanded JSX back turns instances into plain layers.
+5. Read exact values with `get_computed_styles` on the relevant ids and images with `get_fill_image`. Never measure a screenshot.
+6. Compare `get_screenshot` with the implementation at the same viewport. For a review, put both side by side with numbered differences on the initiative's prototype page or the existing explorations page (`review.md`, Checking an implementation). Never create a page for one check.
 
-What comes back describes the design, not your codebase. Adapt it to the project's framework, styling system, component library and conventions, and match the code around it.
+## Reusing project code
 
-Before writing anything new, look for what the project already has: a component with that shape, a layout primitive with that behaviour, a token with that value. Reuse beats generation every time, and it is the only way the result still matches the design system a month later.
-
-## Hint priority
-
-Earlier sources override later ones.
-
-1. A token reference. `find_nodes` on a value reports token-bound usages as `var(--token)`. In a mirrored file, `get_tokens({ fileId, format: "json" })` returns each token's description, and its `code: <path>#<name>` line names the project's own token; use that name. Without the line, match by value.
-2. The layer name. Names in this file are roles in domain words (L4), so `Total row` names the component you should be reaching for, not a div to invent. A clone carries its sheet cell's name, so `Button · primary · lg` is `<Button variant="primary" size="lg">` (`components.md`).
-3. The canonical copy on the components page — or, on a `Proto` page, that initiative's forked copy. If the node is a clone, the canonical one is the definition — read that, and implement it once.
-4. Computed styles. Exact values, for everything the three above did not settle.
-5. Raw literals. A literal where the file has a token for that value is a defect in the design (audit C9), not a licence to hardcode. Fix it on a design-owned page; on a code-owned page, record it for the re-mirror.
+- Read the source links beside the export. `export_jsx` prints instances with nested overrides as their rendered layers. The accompanying block identifies each such instance and its overrides in code order. Preserve those differences even if the linked component looks close.
+- Check the actual repo or package export, a call site or example, and the Paper definition and full link from `get_jsx_component`. Verify that the API supports the content, props, slots, styles, states and overrides the design needs. Reuse the export when it fits. Otherwise adapt the implementation locally and explain the mismatch. Ask before changing shared code.
+- Without a verified link, check the manifest, layer names and sheet examples (`components.md`). For example, `Button · primary · lg` suggests a variant and size to check in the project. Look for an existing layout primitive or component before adding one. Implement repeated patterns once.
+- Read token descriptions with `get_tokens({ fileId, format: "json" })`. In a mirror, `code: <path>#<name>` identifies the project token. Check purpose, type, name and source before mapping a value. A spacing and a radius can both be 8px. A literal that should use a token is a C9 finding. Record it for the re-mirror on code-owned pages.
 
 ## Sizing intent
 
-The board says whether each container fills, hugs or is fixed (`css-to-paper.md`). Map fill to the project's stretch or flex-grow primitive, hug to its default sizing, and a fixed px only where the board fixed it. Carry `min-width` and `max-width` over as they are. A layout that came back all fixed px was authored without intent: report it, do not ship it.
+The board says whether each container fills, hugs or is fixed (`css-to-paper.md`). Map fill to the project's stretch or flex-grow primitive, hug to its default sizing, and a fixed px only where the board fixed it. Carry `min-width` and `max-width` over as they are. Report an all-fixed layout if sizing intent is unclear.
 
 ## Assets
 
-- `get_fill_image` returns a resized JPEG for AI. Ship the original from the URL in its metadata, never the resized JPEG, and never author a substitute.
-- Icons in this file are SVG, never emoji. Take the SVG with `get_jsx`, do not redraw it; `get_fill_image` returns only a message for an SVG.
-- A generated image may still be rendering. Poll `get_node_info` until `imageGeneration.status` is `ready` before reading it; `error` means there is no image.
+- `get_fill_image` returns a JPEG preview that may be resized. Use the original from the URL in its metadata.
+- Use the project's icons or the exported SVG. Inspect SVGs with `get_jsx`. `get_fill_image` returns only a message for an SVG.
+- For a generated image, poll `get_node_info` while `imageGeneration.status` is `processing`. Read the result when `ready` and report an `error`.
 - Anything generated with `paper-gen://` is a placeholder by definition. It never ships to a codebase.
-- Size explicitly: both dimensions on the container, the leaf image filling it. Never `auto`.
+- Set both dimensions on the container and fill it with the image.
 
 ## The link back
 
-Paper stores no link between a design node and the code component it stands for. The link is carried by two things and no others:
+When asked to push a linked component to code, update only verified project source. If the link is stale, report it and skip the change. For a package export, leave the installed package untouched and ask how to apply the change in the project through props, a theme or a wrapper.
 
-- Names. The layer and artboard names are the only in-file evidence of what a node is. This is why L4 is not a tidiness rule.
-- The manifest. Source path to node id, kept in the repo. Without it, the second person to open the file cannot tell which component produced which board.
+For a component created in Paper, check for an existing implementation first. If none fits, implement it once. On import back into Paper, reuse the definition and link it to the verified export.
 
-Treat both as load-bearing. In Paper they are the whole mapping layer.
+When linking is in scope, use `set_component_link` only after verifying the export and its usage. Leave visual references unlinked and report their sources. A link does not sync either side. Sync only on request and merge changes from both sides if both changed (`components.md`). Keep the manifest for mirrored boards and plain copies (`mirroring.md`).
 
 ## When this direction is allowed to lead
 
-In a mirrored file the artboards are derived output and the code is the source. Reading one back into code is a round trip that should change nothing — and if it does, something drifted.
-
-A design change leads only from a `Proto` page. Implement from the prototype board, never from a code-owned one. The change closes when the re-mirror promotes that board, not when the implementation lands (`prototypes.md`, Close).
+In a mirrored file, implement proposals from a `Proto` page. Differences on code-owned pages are drift to investigate. The change closes when the re-mirror verifies the shipped UI (`prototypes.md`, Close).

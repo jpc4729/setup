@@ -1,6 +1,6 @@
 # The chaos catalogue
 
-Each entry: the symptom, the cause, the detection, the fix. Paper-specific entries are marked, and they are the dangerous ones: Paper's tool surface makes them either impossible to repair or invisible until handoff.
+Each entry gives the symptom, cause, detection and fix. During an audit, only report findings. For repairs, follow L2, L9 and L10. Route code-owned content and changes that affect it through a re-mirror.
 
 ## File level
 
@@ -22,7 +22,7 @@ The trash-can page. `Archive` that is really `everything I did not want to think
 
 Page-per-variant. A page for each state or screen of one flow, or for each width of one responsive layout. Cause: pages used where artboards belong. Detection: page names differing by one word. Paper-specific: no tool deletes or merges a page, so each one stays until a human removes it. Fix: one page for the flow, ordinal bands for states and widths; a page per platform only when the layouts differ (`page-taxonomy.md`).
 
-The one-page file. Every flow, audit and proposal on one canvas. Cause: the file started small and nobody split it. Detection: one page holding several flows, or about forty artboards. Paper-specific: every `get_basic_info` returns every board, placement fills one ever-larger canvas, and no `pageId` can scope a search, a comment list or an export. Fix: one page per flow; with a yes, `move_nodes` each board to its page, then re-grid each page.
+The one-page file. Every flow, audit and proposal shares a canvas because nobody split the file as it grew. Look for several flows or about forty artboards on one page. With approval, use `move_nodes` to group boards by flow and restore each grid. Then `pageId` can scope searches, comments and exports to a flow.
 
 The shuffled page list. `Page 1`, `80 · Explorations`, `11 · Home`, `10 · Article`, `02 · Components`, `00 · Index`. Cause: `create_page` puts each new page after the page in view, and nobody moved it. Detection: C3, prefixes out of order in `get_basic_info.pages[]`. Fix: after a yes (L10), one `arrange_pages` call with the whole list in prefix order and a divider at each band boundary (`page-taxonomy.md`).
 
@@ -32,7 +32,7 @@ No index. The reader's first move is to click every page. Cause: the file grew. 
 
 Sprawl. Artboards wherever the tool dropped them. Cause: `create_artboard` places the board itself and nobody corrected it. Detection: C7 — ordinals disagree with `worldY`/`worldX` order. Fix: re-grid per L8 with `update_styles({ fileId, updates: [{ nodeIds, styles: { top, left } }] })`.
 
-Loose nodes at the page root. A card floating outside every artboard. Cause: `write_html` targeted `rootNodeId`. Detection: C7. Fix: once the user agrees, `move_nodes` into its artboard.
+Loose nodes at the page root. A card floats outside every artboard because `write_jsx` targeted `rootNodeId` (C7). Once the user agrees, use `move_nodes` to put it in its artboard.
 
 The orphan. An artboard nothing references, from a flow that changed. Cause: explorations left in the production page. Detection: a board whose ordinal has no neighbours and whose state appears nowhere in the flow. Fix: report it; with an explicit ask, `move_nodes` to the archive page, dated (L9).
 
@@ -42,15 +42,17 @@ Overlap. Two boards touching, so a screenshot catches both. Cause: manual placem
 
 `Frame 4823`. The reason a developer has to guess which board is the checkout button. Cause: naming deferred to "later". Detection: C8. Fix: `layer-name` at write time (L4); `rename_nodes` only to repair.
 
-Wrapper chains. Four nested frames to hold one text node. Cause: HTML written as if for a browser DOM. Detection: `get_tree_summary` — a chain of single-child frames. Fix: lift the content out with `move_nodes` and restyle the frame that stays with flex, padding and gap; delete the empty frames only when this session made them, and report the others (L9).
+Wrapper chains. `get_tree_summary` shows four nested frames holding one text node. For plain layers, use `move_nodes` to lift out the content and give the remaining frame flex, padding and gap. Delete empty frames only when this session made them. Report the rest (L9).
 
-Duplicate-and-tweak. The same row written twice, then edited in one place. Cause: no component tool, so reuse was done by hand. Paper-specific: the MCP exposes no component or instance link, so nothing detaches and nothing propagates — the two copies simply diverge. Detection: C11, plus `find_nodes` on the row's text. Fix: one canonical copy on the components page, `x-paper-clone` or `duplicate_nodes` for the rest (L5), on boards this session made; report the others (L9).
+Duplicate-and-tweak. A row built by hand misses an update to the file's row component. Compare `find_nodes({ fileId, componentId })` with the rows in `get_tree_summary` (C11). Use instances on sheets and screens (`components.md`). In a file without components, offer to convert plain repeats and wait for a request. Never replace work from before this session (L9).
 
-The 72-board button. Every variant, size and state of one component as its own artboard. Cause: Paper has no variants, so each state became a board. Detection: several boards on the components page named for one component. Fix: one sheet per component, variants as rows and states as columns, each cell a canonical copy (`components.md`).
+The 72-board button. Each size, variant and state gets its own artboard. Group examples on one sheet. For native components, use one definition with props and show representative instances (`components.md`).
 
-The stale clone. A cell changed, and its clones on the screens still show the old version. Cause: clones do not track their source. Detection: a screen's clone differs from its sheet cell in `get_computed_styles`. Fix: the propagate procedure — replace each clone, restore its texts (`components.md`).
+The masked prop. A label stays the same after `update_props` because a direct text edit overrides the prop. Check `overriddenLayerIds`, the override comments in `get_jsx` and `[override]` in `get_tree_summary`. Before `reset_overrides`, check the layer and its descendants. If a label also has an unrelated colour override, leave both in place and report the blocked text reset (`components.md`).
 
-The silent margin. A board full of `margin` and `display: grid` pasted from production CSS. Cause: `write_html` stores forbidden CSS without an error. Detection: C6's `find_nodes` searches. Fix: translate before writing (`css-to-paper.md`).
+The flattened instance. Writing back `get_jsx` with `expandInstances: true` replaces components with plain layers. Even the default JSX omits overrides from what it recreates. Check the instance tags in `get_tree_summary`. Keep the instance and use `update_props` for a prop or `write_jsx` with `slot` for slot content. Write one visual group at a time.
+
+The silent margin. Production CSS brought `margin` or `display: grid` into a design. Use C6's `find_nodes` searches and translate the layout before writing JSX (`css-to-paper.md`).
 
 Names that describe style. `Blue box`, `16px text`. Cause: naming from the property panel. Detection: C8. Fix: name the role; the style is the token's job.
 
@@ -58,19 +60,19 @@ Names that copy their own text. `"Add photo"` as the layer name of the button la
 
 ## Token level
 
-The raw literal. `#B83700` written inline where `--color-primary` holds the same value. Cause: HTML pasted from somewhere. Detection: C9 — `find_nodes` on the token's value returns literal hits alongside `var()` hits. Fix: `update_styles` with the token.
+The raw literal. A primary button uses `#B83700` where `--color-primary` applies. A colour search in `find_nodes` returns literals and `var()` bindings together. Check `matched`, then verify the token's type, name, purpose and source (C9). For plain layers use `update_styles`. For a rendered layer, trace `renderedBy` to the prop or definition before making an override.
 
-The second accent. Two tokens, two hexes, one job. Cause: a new design without reading the existing set. Detection: C10 — two tokens with equal or near-equal values. Fix: alias one to the other with `var(--…)`, then migrate usages.
+The second accent. Two tokens serve one purpose because a design ignored the existing set. Equal values alone do not establish a duplicate. Compare sources and follow aliases, including references in component definitions (C10). Confirm the affected names with the user before merging or aliasing them.
 
-The unloaded font. A `--font-*` token naming a family absent from `fontFamilies`. Cause: a token written from a brief instead of from the file. Detection: C10, confirmed with `get_font_family_info`. Fix: load the family or change the token.
+The unavailable font. A brief named a family that Paper cannot find. Check `get_font_family_info({ fileId, familyNames })` before reporting C10. A family the file already uses can display in a local fallback. Keep the family and note the preview limitation.
 
 Palette-only tokens. `--color-red-600` used directly in designs, with no semantic layer. Cause: tokens generated from a palette. Detection: designs referencing value-named tokens. Fix: add semantic tokens aliasing the palette, and migrate usages to them.
 
-The prototype token edit. An existing token re-valued for a prototype. Cause: tokens look local and are file-wide. Detection: a code-owned token that differs from the code's theme (`code-to-design.md`, Verifying fidelity). Paper-specific: every code-owned page restyles at once, and the file shows a product that does not exist. Fix: `set_tokens` back to the code's value, and add a token named for the initiative instead (L6).
+The prototype token edit. Changing a shared token for a prototype restyles code-owned pages. Compare the token to the code's theme (`code-to-design.md`, Verifying fidelity). Restore its value through the re-mirror and add a token named for the initiative (L6).
 
-The silent font fallback. Text stored as `system-ui, sans-serif` although a family was named. Cause: Paper did not apply the family and raised no error. Detection: `get_computed_styles` on a text node; `fontFamilies` listing only `System Sans-Serif`. Fix: stop authoring, tell the user, and fix the font in the app before the next text write.
+The lost font. `get_computed_styles` shows only `system-ui, sans-serif` after a specific family was set. Check `get_font_family_info` for a local fallback first. If the intended family was dropped, stop authoring and report the problem before the next text write.
 
-The stale token read. A design written against a token name or value that no longer holds. Cause: the `contentHash` in the result header changed — someone edited tokens outside the session — and nobody re-read the tokens. Detection: compare the header `contentHash` of each file-scoped result with the one from the last token read. Paper-specific: the header is the only signal; nothing else says the tokens changed. Fix: re-read with `get_tokens` before relying on any token name or value, then `update_styles` on whatever the old read produced.
+The stale token read. A token changed outside the session. Compare `contentHash.tokens` in each result header with the last token read. If it changes, re-read `get_tokens` and check affected styles, props and definitions before any repair.
 
 ## Process level
 
@@ -80,4 +82,4 @@ The silent partial audit. A report that covered eight pages of eleven and says n
 
 The hand-merged prototype. A prototype board moved onto a code-owned page, or a code-owned board edited to match a proposal, before the code ships. Cause: wanting the file to look current. Detection: C4 — a code-owned board with no manifest row, or one that differs from the running UI. Fix: a moved prototype board goes back to its prototype page; a code-owned board edited in place is re-authored from the code, after forking the edit into a `Proto` page if it is worth keeping. A code-owned page changes only through a re-mirror (`prototypes.md`).
 
-Cleaning by deleting. Tidying a file by removing what looks unused. Paper-specific: there is no undo through the MCP, and a deleted node is gone. A move between pages is the reversible repair: with an explicit ask, `move_nodes` to the archive page. Fix: L9 — report human work, move it only when asked, delete only what this session made.
+Cleaning by deleting. `delete_nodes` deletes descendants too. On a layer a component renders, it hides that layer on the instance as an override. `write_jsx` in `replace` mode removes its target or the contents of the named slot. Only delete or replace nodes this session made, including all affected children. If the parent looks wrong, check `get_node_info({ fileId, nodeIds })` first. Report human work and move it to the archive with `move_nodes` only when asked (L9).

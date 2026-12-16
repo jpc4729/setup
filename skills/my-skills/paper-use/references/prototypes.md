@@ -1,16 +1,14 @@
-# Prototypes — changing a product that Paper already mirrors
+# Prototypes for a mirrored product
 
 A mirrored file shows what ships. A prototype shows what is proposed. Both live in one file, and they never mix, because every page has exactly one owner (L2).
 
 ## The model
 
 - Code-owned pages show the product as of one release. Only a re-mirror from the running product writes them (`mirroring.md`, `code-to-design.md`).
-- Design-owned pages hold proposals. Agents and designers edit them freely.
-- The code is the only bridge. A proposal reaches a code-owned page by shipping in the code and coming back through a re-mirror. Nothing is merged across by hand.
+- Design-owned pages hold proposals. Keep changes on the prototype's own layers and instances. Definitions and tokens are shared across pages. Never edit a shared definition or an existing token for a prototype.
+- A proposal reaches a code-owned page by shipping in the code and coming back through a requested re-mirror.
 
-So a prototype can never make the code-owned pages wrong: it never writes them. They go stale only when the code changes, and the manifest's commit column lists exactly which boards that affects.
-
-The Index artboard names each page's owner and the release the code-owned pages show. A file with no shipped product has no code-owned pages, and none of this applies: explore and consolidate in place (`iterate.md`).
+The Index names each page's owner and the release the code-owned pages show. In a file with no shipped product, explore and consolidate in place (`iterate.md`).
 
 ## When a prototype page is worth it
 
@@ -22,25 +20,30 @@ No tool deletes a page, so create a prototype page only after a yes (L10).
 
 ## Lifecycle
 
-1. Open. Post the brief and the structural plan: which boards it forks, which tokens it adds, and the page it needs. Wait for a yes (L10). Then `create_page({ fileId, name, icon: "blueprint" })`, keep the `pageId`, move the page to its place in the list with `arrange_pages`, with a divider when it is the first `Proto` page (`page-taxonomy.md`), and confirm it with `get_basic_info({ fileId, pageId })`.
-2. Fork, never draw from blank. `duplicate_nodes` each code-owned board the initiative changes, with `parentId` set to the prototype page's `rootNodeId`. The copy lands in an empty spot on that page, and `descendantIdMap` maps every source node to its copy. Record the fork in the manifest: initiative, slug, page, source board, copy, and the commit the source was mirrored from.
-3. Fork the components too. A changed component's sheet is forked like a board. Its cells on the prototype page are the canonical copies for that initiative; clone from them there, and push later changes with the propagate procedure (`components.md`). The components page is code-owned and is never edited.
-4. Design. A redesign of a flow follows the review layout: evidence, numbered issues and notes, with each redesign under the screen it replaces (`review.md`). Explore, Tweak and Revise all apply (`iterate.md`). Names, grid and review checkpoints apply as on any page.
-5. Hand off. Implementation reads the prototype page (`design-to-code.md`). The ledger lists each board and the code it should become.
-6. Close. The code lands, then the re-mirror runs. For each prototype board:
-   - It matches the running UI — the implementation check band shows no differences (`review.md`) → promote it. First swap its prototype tokens for the ones the re-mirror created: `find_nodes({ fileId, nodeId, filters: [{ styleValue: "*-proto-<slug>-*" }] })` (_tested_), then `update_styles` to the real token. Re-point its clones: each clone of a forked cell is regenerated from the matching components-page cell (`components.md`, Propagate, scoped to the board), and the manifest's Canonical names those cells. Then `move_nodes` onto its code-owned page, IDs kept, and re-grid (L8), because a move keeps the world position. The mirrored board it replaces moves to the archive, dated.
-   - It does not match → re-author from the code as usual, and move the prototype board to the archive, dated.
-   - The user's ask for the re-mirror covers these moves, and the ledger lists each one. The manifest takes the new node ids and the shipping commit.
-7. Retire. After a yes that names the boards, move what is left — losing directions, unshipped boards — to the archive, dated (L9). The page is then empty: tell the user to delete it in the app; no tool can. When it was the last `Proto` page, drop the divider of its band with `arrange_pages` once the page is gone.
+1. Open. Follow Session start for any new-design brief. Post the structural plan with the source boards, new tokens or definitions and target page. Wait for approval (L10). For a new page, use `create_page({ fileId, name, icon: "blueprint" })`, place it with `arrange_pages` and add a divider for the first `Proto` page (`page-taxonomy.md`). Confirm the target with `get_basic_info({ fileId, pageId })`.
+2. Fork. Use `duplicate_nodes` for each source board with `parentId` set to the prototype page's `rootNodeId`. Target the copies through `descendantIdMap`. Record the initiative, slug, page, source board, copy and source commit in the manifest.
+3. Check reuse. Duplicating a board or sheet keeps its instances tied to their definitions. Read `get_jsx` for passed props, slots and override comments. Use `update_props` or fill slots with `write_jsx` on the copied instances (`components.md`). Keep overrides unless asked to change them. Replace slot contents only if this session created every layer removed (L9).
+4. If a repeated change needs a different definition in a file with components, create a separate one for the initiative and use it only on the prototype. Keep the shared definition and its link intact. In a file without components, use plain layers and `duplicate_nodes`, recording the source cells. Offer conversion for repetition across screens and introduce components only on request.
+5. Design. Lay out evidence, numbered issues and notes with each redesign under the screen it changes (`review.md`). Explore, Tweak and Revise apply (`iterate.md`), as do names, grid and review checkpoints.
+6. Hand off the prototype page (`design-to-code.md`). The ledger lists each board and the code it should become.
 
-## Tokens: the one trap
+## Close
+
+After the code ships, check each prototype board during the requested re-mirror.
+
+1. Compare with the running UI (`review.md`). Inspect definitions, props, slots, overrides and any plain copies. Use `find_nodes({ fileId, nodeId, filters: [{ styleValue: "*-proto-<slug>-*" }] })` for prototype tokens on the board. Check the definitions for conditional uses too.
+2. Promote only a match that can use the shipped definitions and tokens without losing overrides or replacing existing work. Map tokens by role, type and source. Use `update_props` on instances or `update_styles` on plain layers, then verify the result again. If the board differs, depends on an initiative-only definition or would require destructive replacement, build a fresh board from shipped code (`mirroring.md`).
+3. Use `move_nodes` for approved moves onto the code-owned page and into the dated archive (L9). Recheck the grid (L8). Record each move in the ledger and the promoted board's id, dependencies and shipping commit in the manifest.
+4. Retire. Get approval naming the remaining boards before moving them to the archive. Once the page is empty, tell the user it can be deleted in the app. If it was the last `Proto` page, remove its divider with `arrange_pages` after the page is gone.
+
+## Prototype tokens
 
 Tokens are file-wide and live. A prototype that edits `--color-primary` restyles every code-owned page at once, and the file then shows a product that does not exist.
 
-- A prototype adds tokens and never edits one it did not create. The one family it adds without `proto-` is `--color-annotation-*`, for markers, captions and notes (`naming.md`).
-- New tokens carry `proto-` and the initiative's slug after the namespace (`naming.md`): `--color-proto-checkout-accent`, `--spacing-proto-checkout-gutter`. A `description` names the initiative. `get_tokens({ fileId, namePattern: "*-proto-checkout-*" })` lists them, and nothing else matches.
-- Where the prototype only renames a role, alias the existing token: `var(--color-primary)`.
-- On close, the code defines the real tokens, the re-mirror creates them, and the prototype's tokens are deleted with `set_tokens({ fileId, tokens: [{ name, delete: true }] })` once no node uses them (`find_nodes` on the token).
+- Add tokens for new roles. Only `--color-annotation-*`, for markers, captions and notes, goes without `proto-` (`naming.md`).
+- Put `proto-` and the initiative's slug after the namespace, as in `--color-proto-checkout-accent` or `--spacing-proto-checkout-gutter`. Name the initiative in the `description`. Use `get_tokens({ fileId, namePattern: "*-proto-checkout-*" })` to list them.
+- For a renamed role, alias the existing token with `var(--color-primary)` or the appropriate reference.
+- At close, check file-wide with `find_nodes` and inspect archived boards, token aliases, instance props and component definitions, including conditional branches. Keep and report uncertain cases. Delete only verified unused initiative tokens with `set_tokens({ fileId, tokens: [{ name, delete: true }] })` after explicit approval naming the tokens (L10, C10).
 
 ## The token redesign file
 
@@ -52,4 +55,4 @@ When the initiative changes the token set itself, prototype tokens would double 
 
 ## Stale prototypes
 
-The code keeps shipping while a prototype is open. On each re-mirror, compare the changed sources with the recorded forks. A prototype board whose source changed is behind: report it in the ledger. The designer either re-forks that board or accepts the drift until handoff. Nothing updates on its own.
+On each re-mirror, compare changed sources with recorded forks. Plain copies can fall behind. Shared definitions and tokens can change a prototype immediately, and overrides can mask those changes. Recheck affected boards, report differences in the ledger and let the designer decide whether to fork again or accept the drift until handoff.

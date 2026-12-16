@@ -4,8 +4,7 @@
 #   ./install.sh      install
 #   ./install.sh -n   list what would change, write nothing
 #
-# Files are copied, never symlinked: every agent writes state into its home,
-# and a symlink would carry those writes back into this repo.
+# Copy files out of the repo so agents cannot write state back into it.
 # A replaced file is kept beside it as <name>.bak.
 set -euo pipefail
 
@@ -47,7 +46,7 @@ copy() {
     --exclude /README.md --exclude /WORKFLOWS.md ${excludes[@]+"${excludes[@]}"} "$repo/$1/" "$2/"
 }
 
-# Codex reads the managed macOS preference, not the user requirements file.
+# Codex enforces a forced macOS preference, not the user requirements file.
 # Keep the expanded file for inspection.
 codex_requirements() {
   local live="$HOME/.codex/requirements.toml" tmp encoded
@@ -68,6 +67,54 @@ codex_requirements() {
     defaults write com.openai.codex requirements_toml_base64 "$encoded"
   fi
 }
+
+codex_reserve() (
+  local primary="$HOME/.codex" reserve="$HOME/.codex-reserve" name target dest link stamp backup n
+  local shared=(AGENTS.md agents rules requirements.toml hooks.json mcp-oauth-locks)
+  source "$repo/bin/codex-reserve"
+  _codex_reserve_safe
+  # Check before rsync can replace a primary link or mkdir can follow it.
+  for name in "${shared[@]}"; do
+    target="$primary/$name"
+    while [[ -L "$target" ]]; do
+      dest="$(readlink "$target")"
+      while [[ "$dest" == ?*/ ]]; do dest="${dest%/}"; done
+      [[ "$dest" == /* ]] || dest="${target%/*}/$dest"
+      if [[ ! -e "$target" || ("${dest%/*}" -ef "$reserve" && "${dest##*/}" == "$name") ]]; then
+        echo "install.sh: check the primary link at $primary/$name before sharing it with $reserve" >&2
+        return 1
+      fi
+      target="$dest"
+    done
+  done
+  if [[ -z "$dry" ]]; then
+    umask 077
+    mkdir -p "$reserve" "$primary/mcp-oauth-locks"
+    chmod 700 "$reserve"
+  fi
+  # Herdr can install hooks.json after this link is in place.
+  for name in "${shared[@]}"; do
+    target="$primary/$name"
+    link="$reserve/$name"
+    [[ -L "$link" && "$(readlink "$link")" == "$target" ]] && continue
+    if [[ -n "$dry" ]]; then
+      echo "link $link to $target"
+      continue
+    fi
+    if [[ -e "$link" || -L "$link" ]]; then
+      stamp="$(date -u +%Y%m%dT%H%M%SZ)"
+      backup="$link.bak-$stamp"
+      n=0
+      while [[ -e "$backup" || -L "$backup" ]]; do
+        n=$((n + 1))
+        backup="$link.bak-$stamp.$n"
+      done
+      mv "$link" "$backup"
+      echo "moved $link to $backup"
+    fi
+    ln -s "$target" "$link"
+  done
+)
 
 settings_readable() {
   case "$1" in
@@ -259,6 +306,7 @@ merge() (
   return 1
 )
 
+codex_reserve
 copy claude "$HOME/.claude"
 copy codex "$HOME/.codex"
 copy grok "$HOME/.grok"
@@ -268,7 +316,7 @@ copy src "$HOME/.local/src"
 # Every tool's rules run checks through quiet, so it must be on PATH.
 [[ -n "$dry" ]] || mkdir -p "$HOME/.local/bin"
 rsync -a ${dry:+"$dry"} --backup --suffix=.bak \
-  "$repo"/bin/{quiet,scratch,agent-stats,cs,cs-agy.py,cs-codex.py,cs-limits.py,agent-browser} "$HOME/.local/bin/"
+  "$repo"/bin/{quiet,scratch,agent-stats,cs,cs-agy.py,cs-codex.py,cs-limits.py,codex-reserve,agent-browser} "$HOME/.local/bin/"
 case ":$PATH:" in
   *":$HOME/.local/bin:"*) ;;
   *) echo "install.sh: add ~/.local/bin to PATH, so the agents can run quiet" >&2 ;;
@@ -276,6 +324,7 @@ esac
 for f in $merged; do
   merge "$f" "$HOME/.$f"
 done
+merge codex/config.toml "$HOME/.codex-reserve/config.toml"
 merge worktrunk/config.toml "$HOME/.config/worktrunk/config.toml"
 merge herdr/config.toml "$HOME/.config/herdr/config.toml"
 copy herdr/agent-detection "$HOME/.config/herdr/agent-detection"

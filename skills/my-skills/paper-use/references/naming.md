@@ -63,7 +63,7 @@ The role, in the words the product uses:
 Header · Total row · Empty state · Photo grid · Sync banner
 ```
 
-Set it with `layer-name` in `write_html`, at write time (L4). A component's sheet cell and its clones are the one exception: they carry the code identity, `Button · primary · lg` (`components.md`). The `·` and `—` separators are parsed in page and artboard names, and `·` also in sheet cell and clone names, where it separates the component from its props and its state. Group names describe what the group is for; a wrapper that exists only for layout gets the name of the thing it wraps, or it should not exist.
+Set `layer-name` on meaningful JSX elements at write time (L4). Give groups a purpose. A sheet cell carries the code identity, such as `Button · primary · lg` (`components.md`). Use `·` between the component, its prop values and the state. Read a placed instance's identity and props from Paper even when its layer name differs.
 
 Never: `Frame 12`, `Group 4`, `div`, `Rectangle 245`, a style description (`Blue box`, `16px text`), or the text the node already contains — that name goes stale the moment the copy changes.
 
@@ -88,11 +88,11 @@ Examples:
 ```
 
 - A semantic name says the role (`surface`, `on-surface`, `outline`, `error`); a palette name says the value (`red-600`). Designs reference semantic tokens; semantic tokens alias palette tokens with `var(--…)`.
-- One name per value. Two names for the same hex starts a second design system inside one file.
+- Give each role one name. Different roles can share a value, such as a gap and a radius that both measure 8px.
 - Create in the order `create_tokens` asks for: semantic colours first — neutral, primary, secondary, accent — then every other type smallest value first.
 - A token's `description` may carry its role or its source path, where the name alone does not say it.
 - Annotation is everything on the canvas that is not product: review markers and captions, component sheet labels, spec notes. It uses one family, created once per file and kept: `--color-annotation-marker`, `--color-annotation-ink`, `--color-annotation-muted`, `--color-annotation-rule`. It is neither product nor a prototype's. This line is the family's one definition.
 - In a mirrored file, a token's `description` starts with its code identity, `code: <path>#<name>` (`css-to-paper.md`).
 - A prototype's token puts `proto-` and a slug for its initiative right after the namespace: `--color-proto-checkout-accent`, `--spacing-proto-checkout-gutter`. The slug is one lowercase word taken from the initiative's name (`One-page checkout` → `checkout`), the same on every token of that prototype, unique across the file's live and past initiatives — check the Index before choosing it — and recorded next to the prototype page on the Index. `proto-` keeps prototype tokens apart from theme tokens and from any real token that contains the same word.
-- A `--font-*` value must appear in `get_basic_info.fontFamilies`, or the font is not loaded and the text lies.
+- Check `--font-*` families with `get_font_family_info`. A family listed in `get_basic_info.fontFamilies` may display locally in a fallback font.
 - A token holds one value; Paper has no modes. A second theme is a second set of semantic tokens with the theme right after the namespace (`--color-dark-surface`, `--color-dark-on-surface`), aliasing the same palette. Its boards carry the theme in the state and take their own ordinal band: `11 · Checkout — empty, dark`.

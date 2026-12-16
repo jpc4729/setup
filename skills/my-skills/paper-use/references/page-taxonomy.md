@@ -18,7 +18,7 @@ page                       icon       holds
 00 · Index                 info       what the file is, the page map with each page's owner, the release shown, links out
 00 · Agent instructions    padlock    the project facts and the file's rules, read by every agent first (agent-instructions.md)
 01 · Foundations           swatches   token specimens — colour ramps, type scale, spacing, radii, elevation
-02 · Components            design     one sheet per component; each cell is a canonical copy (L5)
+02 · Components            design     one sheet per component showing its variants and states (L5)
 ── divider
 10 · <Flow>                           one page per flow; its artboards are that flow's screens and states
 11 · <Flow>                           …

@@ -73,27 +73,30 @@ cd setup
 - First, edit the models, login and themes in `claude/settings.json`, `codex/config.toml`, `grok/config.toml` and `opencode/opencode.jsonc`. They are mine. If you change the Codex model or effort, update `codex/AGENTS.md` and `tests/install-settings.sh` to match.
 - Put `~/.local/bin` on your PATH, before the folder of the real `agent-browser`. Every tool runs its checks through `quiet`, and `agent-browser` runs through the wrapper that keeps its browsers from stalling the Mac.
 - If your `~/.zshrc` aliases `rm`, `cp` or `mv` to `-i`, set those aliases only in a terminal, such as inside `if [[ -t 0 && -z ${CLAUDECODE-}${AI_AGENT-} ]]; then ... fi`. Agents load your aliases, and an agent's `rm <file>` then waits at `remove <file>?` until it times out.
-- Export `CONTEXT7_API_KEY`. For Codex, also add it as `[mcp_servers.context7.http_headers]` in `~/.codex/config.toml`.
+- Export `CONTEXT7_API_KEY`. Both Codex accounts read it from the environment. A nonblank value takes precedence over an existing local header.
 - Install the Codex CLI with `brew install --cask codex` and sign in with `codex login`. For desktop, install [ChatGPT for macOS](https://chatgpt.com/download/) and select Codex.
-- For Paper Desktop, run `codex plugin marketplace add paper-design/agent-plugins`, then `codex plugin add paper-desktop@paper`. The Codex settings preapprove all tools in this plugin, including deletion. Open a file in Paper Desktop and start a new Codex session. [Paper plugin marketplace](https://github.com/paper-design/agent-plugins/blob/main/.agents/plugins/marketplace.json)
+- For a second CLI account, run `codex-reserve login` once after installation. Use `codex-reserve` to set `CODEX_HOME` to `~/.codex-reserve` for one command. Each account keeps its own login, sessions, plugins, hook approvals and local settings.
+- Sign in with `codex mcp login sentry` and `codex mcp login tradingview`. With direct macOS Keychain storage, both accounts share these [MCP sign-ins](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/rmcp-client/src/oauth.rs#L1160-L1187) and coordinate token refreshes. Signing out of a shared server affects both accounts. [File storage](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/config/src/types.rs#L153-L170) needs a separate sign-in per home. Compare `codex mcp list` and `codex-reserve mcp list`.
+- For Paper Desktop, run `codex plugin marketplace add paper-design/agent-plugins`, then `codex plugin add paper-desktop@paper`. Repeat with `codex-reserve` if you use Paper there. The Codex settings preapprove all tools in this plugin, including deletion. Open a file in Paper Desktop and start a new Codex session. [Paper plugin marketplace](https://github.com/paper-design/agent-plugins/blob/main/.agents/plugins/marketplace.json)
 - For [Herdr session restore](https://herdr.dev/tui/docs/integrations/), run `herdr integration install antigravity-cli` for agy and `herdr integration install codex` for Codex. Check `herdr integration status`.
-- In Codex, review the Herdr `SessionStart` hook with `/hooks` after installation or an update. Trust it only if you recognize it. A policy that permits only managed hooks blocks this user hook even after you trust it.
+- In each Codex account, review the Herdr `SessionStart` hook with `/hooks` after installation or an update. Trust it only if you recognize it. A policy that permits only managed hooks blocks this user hook even after you trust it.
 - Run `./install.sh` again after you pull.
 
 ## What install.sh does
 
-- Copies each tool folder into its home. A replaced file stays beside it as `<name>.bak`.
+- Copies each tool folder into its home. A replaced file stays beside it as `<name>.bak`. Links between homes stay outside the repo.
+- Merges `codex/config.toml` into both Codex homes separately. The installer backs up conflicting reserve paths as `<name>.bak-<UTC time>` before linking `AGENTS.md`, `agents`, `rules`, `requirements.toml`, `hooks.json` and `mcp-oauth-locks` to their counterparts in `~/.codex`. Herdr can install the primary hook file later.
+- Requires a separate reserve directory, login file and config file. If a link prevents installation, inspect it before moving it to a backup. Keep the original shared files in `~/.codex`. Do not copy `auth.json` between accounts.
 - Merges settings for Claude Code, Codex and Grok. Repo values win for managed keys. Codex retains personal skill rules in order and puts managed rules last. Machine-specific values such as Codex's `notify` command stay in the live file. The installer removes retired keys such as `personality` and the name-keyed `apps.figma` and `apps.google_drive` in Codex, and `permission.deny` in Grok.
 - Keeps Codex's context small: the bundled system skills are off, and each ChatGPT app connector is off except GitHub, Search Service, Hotline and the desktop app's Automations.
 - Copies the skills into `~/.agents/skills`, and links them into `~/.claude/skills`.
-- Copies `bin/quiet`, `bin/scratch`, `bin/agent-stats`, `bin/cs`, its `bin/cs-*.py` helpers and `bin/agent-browser` into `~/.local/bin`.
+- Copies `bin/quiet`, `bin/scratch`, `bin/agent-stats`, `bin/codex-reserve`, `bin/cs`, its `bin/cs-*.py` helpers and `bin/agent-browser` into `~/.local/bin`.
 - Copies `src/AGENTS.md` into `~/.local/src`, and merges `worktrunk/config.toml` into `~/.config/worktrunk/config.toml`.
 - Merges `herdr/config.toml` into `~/.config/herdr/config.toml`, and copies `herdr/status.sh` beside it. Run `herdr server reload-config` to load it in a running herdr. Copies the `repo-label` plugin into `~/.config/herdr/plugins` and links it: each workspace in `~/.local/src/<owner>/<repo>/<folder>` gets the label `<repo>`, not herdr's `main` or branch folder. When the workspace leaves `~/.local/src`, it gets herdr's label for its folder again. A name you give a workspace stays. The plugin also lists the agent sessions of each workspace under its branch in the spaces list, one row each with its state symbol and the title that the agent sets, such as the Claude Code session title, and up to 4 rows, the last `+N more`. It puts each title in the top border of its pane, and the config frames a lone pane too so that it has one; a name you give a pane with `herdr pane rename` stays. It keeps the workspaces of one repo together in the list, and one you drag out of its block goes back. A title changes when its session changes state, such as at the end of a turn, because herdr runs no plugin hook when only a title changes. herdr groups only the workspaces that `herdr worktree` opens, so the plugin does this in place of collapsible groups. `herdr plugin disable local.repo-label` turns it off.
 - Installs [agy detection rules](herdr/agent-detection/agy.toml) for compact approval prompts. The local manifest replaces the upstream one. After an update, run `herdr server reload-agent-manifests`. See [Herdr issue 6141](https://github.com/herdrdev/herdr/issues/6141).
 - Copies `herdr-app/` into `~/.config/herdr-app` for the Herdr desktop app, a separate program from herdr, and makes its `repos` layout from the app's own `main` layout, with the `repo-spaces` sidebar mod in place of the spaces list. The app must have started once, so that `main` is there; then each install makes the layout again, and the app's updates to `main` reach it. In that sidebar, each repo in `~/.local/src` is a row that folds, with its spaces under it and each agent session under its space, with its state and its live title. A folded repo shows its most urgent state and its session count, and a space that you move out of its repo goes back. It has no machine headers, no git ahead and behind counts, and no drag. Show the layout once with `herdr-app do layout.switch '{"name":"repos"}'`. Agents that you start in herdr do not show in the app, and the other way around.
 - On macOS, writes the managed-hooks-only policy from `codex/requirements.toml` as an ordinary preference. [Codex requires a forced preference](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/config/src/loader/macos.rs#L161-L187) to enforce it.
 - Fetches Emil Kowalski's skills into `~/.local/share/emil-kowalski-ui-skills` and the UI UX Pro Max skill into `~/.local/share/ui-ux-pro-max`, each pinned to one commit: the copies that the `ui-refs` skill reads. It fetches a copy again only when its pin in `install.sh` changes.
-- Never links and never deletes. A link would carry agent state back into the repo.
 
 For merged settings, a changed file gets a private `.bak` containing its previous contents. A repeat install with the same settings leaves both files in place. On macOS, the installer refuses a replacement that would discard an access-control list or change the live file's owner or group. If an app changes the settings during the merge, close the app and rerun `./install.sh`. If an interruption or a backup conflict prevents restoration, the previous backup remains in `.setup-settings.*/previous/` beside the settings file. Run `bash tests/install-settings.sh` to check the installer in a temporary home.
 
@@ -102,6 +105,7 @@ For merged settings, a changed file gets a private `.bak` containing its previou
 ```text
 claude/            → ~/.claude             the reference: rules, settings, nine agents, hooks, status line, worklog mod (off)
 codex/             → ~/.codex              rules, config, eight agents, policy, command rules
+                   → ~/.codex-reserve      same managed config and shared files, separate Codex login
 grok/              → ~/.grok               rules, config, eight agents
 opencode/          → ~/.config/opencode    rules, config, eight agents
 skills/my-skills/  → ~/.agents/skills      skills I wrote or adapted
@@ -109,6 +113,7 @@ skills/vendored/   → ~/.agents/skills      vendored skills, pinned in skills-l
 bin/quiet          → ~/.local/bin/quiet    one line on a pass, full output on a failure
 bin/scratch        → ~/.local/bin/         a new task folder in /tmp/agents/<owner>/<repo>/ for an agent's temp files
 bin/agent-stats    → ~/.local/bin/         Claude Code agent runs, minutes, efforts, list-price costs and quality guards
+bin/codex-reserve  → ~/.local/bin/         run Codex with the second account
 bin/cs             → ~/.local/bin/         choose a checkout or a Claude Code, Codex or agy session
 bin/cs-*.py        → ~/.local/bin/         read recent sessions and cache account usage for cs and Herdr
 bin/agent-browser  → ~/.local/bin/         runs the real agent-browser: at most 3 sessions, none when memory is low, nice 10, 10-minute idle stop
@@ -154,16 +159,16 @@ Git:
 
 Run `cs` from any folder to search by repo, branch, tool or title. You can type, change profiles, resize or press Esc while the list loads. Wait for the column headers to select a row. A single match for `cs <query>` opens directly.
 
-- Enter starts the selected tool in a repo or checkout, resumes a saved session in its own tool or focuses a live pane inside Herdr. Ctrl-G starts Codex in a folder. Ctrl-T opens a shell there. Run `exit` to return to your original shell.
+- Enter starts the selected tool in a repo or checkout, resumes a saved session in its own account or focuses a live pane inside Herdr. Ctrl-G starts primary Codex in a folder. Ctrl-T opens a shell there. Run `exit` to return to your original shell.
 - Every Codex start or resume through `cs` uses `--dangerously-bypass-approvals-and-sandbox`. It skips approval prompts and disables the sandbox. In Herdr, `cs` also passes `--no-daemon` for local Codex sessions.
 - Right expands a repo or checkout. Left closes it. Ctrl-S pins or unpins a repo. The order in `~/.local/state/cs/pins` comes first, then repos with blocked or completed sessions, then the most recently used repos.
 - Ctrl-/ toggles the preview. It shows usage and the selected repo's worktrees, checkout changes and commits, or session details. It sits beside the list at 150 columns, underneath in narrower windows and hides below 18 lines.
-- Tab and Shift-Tab cycle through Claude profiles, Codex and agy when there are at least two choices. Choose directly with `cs --work` for `~/.claude-work`, `cs --config <existing folder>`, `cs --codex` or `cs --agy`. A Claude profile with the same name takes precedence. Other arguments go to Claude.
+- Tab and Shift-Tab cycle through Claude profiles, Codex accounts and agy when there are at least two choices. Choose directly with `cs --work` for `~/.claude-work`, `cs --config <existing folder>`, `cs --codex`, `cs --codex-reserve` or `cs --agy`. A Claude profile with the same name takes precedence. An unavailable `--codex-reserve` stops the picker. Other arguments go to Claude.
 - The initial choice is the Claude profile with the lowest peak usage across the five-hour and weekly windows. `default` means `~/.claude`. Tab or a flag fixes the choice. A saved Claude session keeps its profile unless you select a different Claude home. In that case `cs` copies its transcript, subagents and tool results to that home. The original stays. A newer copy stays in place and a conflicting copy stops the resume.
 
 ![The picker shows example usage, expands a repo and checkout, finds a login session and opens its folder in a shell.](docs/cs.gif)
 
-`cs` checks Git and session history in parallel. It lists up to 30 recent sessions per tool. Codex reads the current account's index first. For agy, the picker checks idle IDs from `agy conversations list` against one local checkout in the read-only summaries database. Both readers have a two-second budget, so results can be partial.
+`cs` checks Git and session history in parallel. It lists up to 30 recent sessions each for Claude, primary Codex, reserve Codex and agy. Each Codex account has its own thread index and usage row. For agy, the picker checks idle IDs from `agy conversations list` against one local checkout in the read-only summaries database. Each Codex and agy reader has a two-second budget, so results can be partial.
 
 The usage rows show percent used. A dash means unavailable. The picker refreshes in the background at most once every five minutes per home using Claude's undocumented `/usage`, Codex's `account/rateLimits/read` and [agy usage](https://antigravity.google/docs/cli/commands/usage/) on agy 1.5.22 or later. Gemini and Claude/GPT share one agy selection.
 

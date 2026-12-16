@@ -16,9 +16,9 @@
 # unpins it: pinned repos come first, in the order you pinned them, with ★, and
 # stay pinned in ~/.local/state/cs/pins.
 # The other args go to claude, except, in any place, --<name> for the account
-# ~/.claude-<name>, such as --work, --codex or --agy for that row when it
-# shows, or --config <path> for any config home: it is then the profile in the
-# prompt.
+# ~/.claude-<name>, such as --work, --codex, --codex-reserve or --agy for an
+# agent row when it shows, or --config <path> for any config home. The selected
+# profile appears in the prompt.
 # The last of these flags wins, but --config wins over them all. Sessions in a
 # home that is not ~/.claude or ~/.claude-<name> also show, and resume with it.
 # One match for the query skips fzf. A first arg that starts with - is a
@@ -35,6 +35,11 @@
 # gone, pr for its pull request in the preview.
 cs() {
   emulate -L zsh
+  # Keep Ctrl-G and the first row on primary even if the inherited reserve
+  # directory disappeared. The file comparison also catches aliases.
+  if [[ -n ${CODEX_HOME-} && ( ${CODEX_HOME:a} == "$HOME/.codex-reserve" || $CODEX_HOME -ef $HOME/.codex-reserve ) ]]; then
+    local -x CODEX_HOME=$HOME/.codex
+  fi
   local src="$HOME/.local/src" layout=${CS_LAYOUT:-tree} query out key acct home REPLY
   local -a args
   while (( $# )); do
@@ -45,6 +50,9 @@ cs() {
       --config=) print -u2 'cs: --config needs a path'; return 1 ;;
       --?*) if [[ -d $HOME/.claude-${1#--} ]]; then _cs_acct $HOME/.claude-${1#--}; acct=$REPLY
         elif _cs_agent "${1#--}"; then acct=${1#--}
+        elif [[ $1 == --codex-reserve ]]; then
+          print -u2 'cs: codex-reserve is unavailable. Check both commands, the reserve directory, auth.json and config.toml.'
+          return 1
         else args+=("$1"); fi ;;
       *) args+=("$1") ;;
     esac
@@ -86,7 +94,7 @@ cs() {
     # layout of the files that this cs writes while it stays open.
     # Invoking the installed zsh avoids a slow first exec of a new script.
     local ctl="zsh -f ${(q)tmp}/ctl"
-    typeset -fm '_cs_*' > $tmp/ctl
+    typeset -fm '_cs_*' _codex_reserve_safe > $tmp/ctl
     print -r -- '_cs_key "${0:h}" "$@"' >> $tmp/ctl
     local reader=${functions_source[_cs_limits]:A:h}
     local -a helpers=($reader/cs-*.py(N.))
@@ -124,7 +132,7 @@ cs() {
       --bind="ctrl-/:transform:$ctl preview {1} {5}"
       --bind="ctrl-g:transform:$ctl codex {1}"
       --bind="ctrl-t:print(ctrl-t)+accept"
-      --id-nth=2 --bind="ctrl-s:transform:$ctl pin {9}"
+      --id-nth=2,5 --bind="ctrl-s:transform:$ctl pin {9}"
       --bind="focus:transform:$ctl focus {1} {5}"
       --bind="tab:transform:$ctl profile 1 {1} {5}"
       --bind="shift-tab:transform:$ctl profile -1 {1} {5}")
@@ -172,10 +180,15 @@ cs() {
   f=("${(@ps:\t:)out}")
   [[ $key == ctrl-t ]] && { cd "$f[3]" && exec "${SHELL:-zsh}"; return; }
   [[ $key == ctrl-g ]] && { _cs_launch_agent "$f[3]" codex; return; }
+  # A reserve selection must never become a new Claude home while cs is open.
+  if [[ $pick == codex-reserve && ! -d $HOME/.claude-$pick ]] && ! _cs_codex_reserve_ready; then
+    print -u2 'cs: codex-reserve is no longer available.'
+    return 1
+  fi
   case $f[1] in
     s) [[ -n ${HERDR_ENV-} ]] || { print -u2 'cs: go to an open session from inside herdr'; return 1; }
       herdr agent focus "$f[2]" > /dev/null; return ;;
-    x) _cs_launch_agent "$f[3]" codex resume "$f[2]"; return ;;
+    x) _cs_launch_agent "$f[3]" "$f[4]" resume "$f[2]"; return ;;
     a) _cs_launch_agent "$f[3]" agy --conversation "$f[2]"; return ;;
     # The preselection alone does not move a session: only tab or a flag does.
     # Codex and agy cannot resume a Claude session, so the session keeps its profile.
@@ -208,10 +221,17 @@ _cs_acct() {
   fi
 }
 
+_cs_codex_reserve_ready() {
+  (( ${+commands[codex]} && ${+commands[codex-reserve]} && ${+functions[_codex_reserve_safe]} )) &&
+    [[ -d $HOME/.codex-reserve ]] && _codex_reserve_safe 2>/dev/null
+}
+
 # True when the profile name $1 is an agent row, which starts that tool in place of
-# Claude: codex or agy, when it is installed and no Claude home has that name.
+# Claude, when it is installed and no Claude home has that name.
 _cs_agent() {
-  [[ $1 == (codex|agy) && ! -e $HOME/.claude-$1 ]] && (( ${+commands[$1]} ))
+  [[ $1 == (codex|codex-reserve|agy) && ! -e $HOME/.claude-$1 ]] || return 1
+  if [[ $1 == codex-reserve ]]; then _cs_codex_reserve_ready
+  else (( ${+commands[$1]} )); fi
 }
 
 # A Claude resume uses its owner unless the user explicitly chose a Claude home.
@@ -223,7 +243,7 @@ _cs_resume_profile() {
 _cs_launch_agent() {
   local folder=$1 agent=$2
   shift 2
-  if [[ $agent == codex ]]; then
+  if [[ $agent == (codex|codex-reserve) ]]; then
     set -- --dangerously-bypass-approvals-and-sandbox "$@"
     [[ -n ${HERDR_ENV-} ]] && set -- --no-daemon "$@"
   fi
@@ -291,15 +311,19 @@ _cs_python() {
 # and prompts, so a format change hides a row or a title but breaks no resume.
 _cs_rows() {
   emulate -L zsh
-  local -i codexfd=0 agyfd=0 gitfd=0
+  local -i codexfd=0 reservefd=0 agyfd=0 gitfd=0
   local text dim faint bold cyan th amber green rose violet band reset
   _cs_palette
   {
-    # Both bounded queries overlap the independent Claude and Git scans.
+    # The bounded queries overlap the independent Claude and Git scans.
     local REPLY
     _cs_python
     if (( ${+commands[python3]} && ${+commands[codex]} )); then
-      exec {codexfd}< <(command "$REPLY" -IS "${functions_source[_cs_rows]:A:h}/cs-codex.py" "${@[5,-1]}")
+      local reader=${functions_source[_cs_rows]:A:h}/cs-codex.py
+      exec {codexfd}< <(command "$REPLY" -IS "$reader" "${@[5,-1]}")
+      if _cs_codex_reserve_ready; then
+        exec {reservefd}< <(CODEX_HOME=$HOME/.codex-reserve command "$REPLY" -IS "$reader" "${@[5,-1]}")
+      fi
     fi
     if (( ${+commands[python3]} && ${+commands[agy]} )); then
       exec {agyfd}< <(command "$REPLY" -IS "${functions_source[_cs_rows]:A:h}/cs-agy.py" "${@[5,-1]}")
@@ -309,6 +333,7 @@ _cs_rows() {
   } always {
     (( gitfd )) && exec {gitfd}<&-
     (( codexfd )) && exec {codexfd}<&-
+    (( reservefd )) && exec {reservefd}<&-
     (( agyfd )) && exec {agyfd}<&-
   }
 }
@@ -509,7 +534,7 @@ _cs_snapshot() {
     notes[$d]=$note
   done
 
-  for kind fd in x $codexfd a $agyfd; do
+  for kind fd acct in x $codexfd codex x $reservefd codex-reserve a $agyfd ""; do
     (( fd )) || continue
     # Read the whole pipe without asking zsh's read -d to change the
     # terminal mode from fzf's background discovery process.
@@ -523,7 +548,7 @@ _cs_snapshot() {
       # A stale worktree still has a .git file, but Git reports no branch.
       [[ $kind == a && -z $heads[$d] ]] && continue
       (( ++i <= 30 )) || break
-      recent+=("$f[3] $kind"$'\t'"$f[1]"$'\t'"$f[2]"$'\t\t'"$f[4]")
+      recent+=("$f[3] $kind"$'\t'"$f[1]"$'\t'"$f[2]"$'\t'"$acct"$'\t'"$f[4]")
       if [[ -n $checkouts[$d] ]] && (( ! ${+used[$d]} || f[3] > used[$d] )); then
         used[$d]=$f[3]
       fi
@@ -549,7 +574,7 @@ _cs_snapshot() {
   for r in ${(On)recent}; do
     f=("${(@ps:\t:)${r#* }}")
     tool=Claude
-    [[ $f[1] == x ]] && tool=Codex
+    [[ $f[1] == x ]] && tool=${f[4]/#codex/Codex}
     [[ $f[1] == a ]] && tool=Agy
     (( age = EPOCHSECONDS - ${r%% *} ))
     if (( age < 3600 )); then age="$(( age / 60 ))m"
@@ -639,8 +664,11 @@ _cs_trow() {
 # fields of a session row of _cs_rows.
 _cs_srow() {
   emulate -L zsh
+  # The Codex account is already in the title.
+  local account=${(D)10}
+  [[ $3 == x ]] && account=
   printf '%s\t%s\t\t%s\t%s\t\t%s\t\t%s\ts\t%s\t\t%s\t%s\t\t%s\t%s\t%s\0' "$3" "$4" "$9" "${10}" \
-    "$1" "$2" "$8" "$5" "$6" "${11}" "${(D)10}" "$7"
+    "$1" "$2" "$8" "$5" "$6" "${11}" "$account" "$7"
 }
 
 # The 256 colors of cs, into the locals of its caller, as the 16 of the terminal
@@ -676,7 +704,7 @@ _cs_limits() {
   local h j r REPLY flag empty=$'\t\t\t\t'
   local -a files rows agents names bodies
   local -A cached seen
-  local -i fd=0
+  local -i fd=0 reservefd=0 stream
   local prog='
     def win: if type == "object" and (.utilization | type) == "number"
       then [(.utilization | [., 0] | max | [., 100] | min | floor),
@@ -692,12 +720,15 @@ _cs_limits() {
        ($c | try (.fetchedAtMs | if type == "number" then . / 1000 | floor else "" end) catch "")]
     | flatten | @tsv'
   [[ -e $1/flag ]] && flag=$(<$1/flag)
-  # --codex or --agy selects its row, which comes last as without the flag.
+  # An agent flag selects its row without moving it ahead of Claude profiles.
   _cs_agent "$flag" && flag=
-  for h in codex agy; do _cs_agent $h && agents+=($h); done
+  for h in codex codex-reserve agy; do _cs_agent $h && agents+=($h); done
   if (( $#agents && ${+commands[python3]} )) && [[ -f $1/cs-limits.py ]]; then
     _cs_python
     exec {fd}< <(command "$REPLY" -IS $1/cs-limits.py read 2>/dev/null)
+    if (( ${agents[(Ie)codex-reserve]} )); then
+      exec {reservefd}< <(CODEX_HOME=$HOME/.codex-reserve command "$REPLY" -IS $1/cs-limits.py read 2>/dev/null)
+    fi
   fi
   if (( ${+commands[jq]} )); then
     for h in $HOME/.claude(|-?*)(N-/) ${(M)flag:#/*}; do
@@ -727,13 +758,19 @@ _cs_limits() {
   fi
   # A home from a flag shows even when it is not logged in.
   [[ -n $flag ]] && rows+=("$flag"$'\t\t\t\t\t')
-  if (( fd )); then
-    for r in ${(f)"$(</dev/fd/$fd)"}; do
+  for stream in $fd $reservefd; do
+    (( stream )) || continue
+    for r in ${(f)"$(</dev/fd/$stream)"}; do
+      h=${r%%$'\t'*}
+      if (( stream == reservefd )); then
+        [[ $h == codex ]] || continue
+        h=codex-reserve
+      fi
       r=${r//$'\t'-/$'\t'}
-      cached[${r%%$'\t'*}]=${r#*$'\t'}
+      cached[$h]=${r#*$'\t'}
     done
-    exec {fd}<&-
-  fi
+    exec {stream}<&-
+  done
   rows=(${(ou)rows})
   for h in $agents; do
     r=$h$'\t'${cached[$h]:-$empty}
@@ -858,7 +895,9 @@ _cs_refresh() {
       [[ -n $fetched ]] && (( EPOCHSECONDS - fetched < 300 )) && continue
       if (( ${+commands[python3]} )) && [[ -f $dir/cs-limits.py ]]; then
         _cs_python
-        command "$REPLY" -IS $dir/cs-limits.py refresh $name &
+        run=()
+        [[ $name == codex-reserve ]] && run=(env "CODEX_HOME=$HOME/.codex-reserve")
+        command $run "$REPLY" -IS $dir/cs-limits.py refresh ${name%-reserve} &
         pids+=($!)
       fi
       continue
@@ -955,7 +994,7 @@ _cs_limit_rows() {
     case $3 in
       s) limits=(); return ;;
       x|a)
-        if [[ $3 == x ]]; then REPLY=codex; else REPLY=agy; fi
+        if [[ $3 == x ]]; then REPLY=$4; else REPLY=agy; fi
         # A Claude profile with the same name has separate usage.
         _cs_agent "$REPLY" || { limits=("${(C)REPLY}"); return; } ;;
       r)
@@ -1058,6 +1097,7 @@ _cs_details() {
     for r in ${(0)"$(<$dir/rows)"}; do
       [[ $r == "$kind"$'\t'"$target"$'\t'* ]] || continue
       fields=("${(@ps:\t:)r}")
+      [[ $kind != x || $fields[5] == "$5" ]] || continue
       title=$fields[11]
       [[ $kind != s ]] && title=${title#* · }
       break
@@ -1070,7 +1110,7 @@ _cs_details() {
     s) if [[ -n ${HERDR_ENV-} ]]; then action="Focus $target in herdr"
        else key=Ctrl-T action="Open a shell in" title="$target in herdr · $title"; fi ;;
     r) action='Resume Claude' ;;
-    x) action='Resume Codex' ;;
+    x) action="Resume ${5/#codex/Codex}" ;;
     a) action='Resume agy' ;;
   esac
   if (( $#limits && room > 5 )); then print; (( room-- )); fi
@@ -1387,7 +1427,7 @@ _cs_pins() {
 # or a preview that grows ends with a full redraw, as fzf leaves old cells in the
 # scrollbar column beside fixed preview lines; a redraw shows a blank frame, so
 # no other change gets one. pin adds the repo $3 to the pins file, or removes it,
-# and the cursor follows its row through the reload, by the target that
+# and the cursor follows its row through the reload, by the target and owner that
 # --id-nth names.
 # change-prompt comes last, in its colon form, so that a name can hold ) or +.
 _cs_key() {
@@ -1511,6 +1551,10 @@ _cs_key() {
       print -r -- "track-current+$reload" ;;
   esac
 }
+
+if [[ -f ${functions_source[_cs_agent]:A:h}/codex-reserve ]]; then
+  source "${functions_source[_cs_agent]:A:h}/codex-reserve"
+fi
 
 # With --cs-key, the script only loads the functions, as the tests do.
 [[ ${1-} == --cs-key ]] || cs "$@"

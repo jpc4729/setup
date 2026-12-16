@@ -8,12 +8,14 @@ fixture="$tmp/scripts/setup"
 fixture_home="$tmp/downloads/home & team"
 fake_bin="$tmp/scripts/bin"
 live="$fixture_home/.codex/config.toml"
+primary="$fixture_home/.codex"
+reserve="$fixture_home/.codex-reserve"
 herdr="$fixture_home/.config/herdr"
 log="$tmp/logs/install"
 mkdir -p "$tmp/logs" "$fake_bin" "$fixture_home"
 mkdir -p "$fixture"/{bin,claude,codex,grok,opencode,src,worktrunk,herdr/plugins/repo-label,herdr-app,skills/{vendored,my-skills}/fixture}
 cp "$repo/install.sh" "$fixture/"
-cp "$repo"/bin/{quiet,scratch,agent-stats,cs,cs-*.py,agent-browser} "$fixture/bin/"
+cp "$repo"/bin/{quiet,scratch,agent-stats,cs,cs-*.py,codex-reserve,agent-browser} "$fixture/bin/"
 cp -R "$repo/herdr/agent-detection" "$fixture/herdr/"
 touch "$fixture/herdr/status.sh"
 printf '%s\n' '{"managed":true}' > "$fixture/claude/settings.json"
@@ -39,6 +41,7 @@ set -euo pipefail
 tool="${0##*/}"
 case "$tool:$WRITE_TEST" in
   defaults:* | herdr:*) exit 0 ;;
+  date:*) echo 20261216T120000Z; exit 0 ;;
   curl:*) exit 99 ;;
   link:create | ln:create | install:create)
     if [[ "$*" == *config.toml* && "$*" == *"$LIVE"* ]]; then
@@ -102,7 +105,7 @@ PATH="$REAL_PATH"
 exec "$tool" "$@"
 BASH
 chmod +x "$fake_bin/stub"
-for tool in defaults herdr curl install link ln mv cat yq; do
+for tool in defaults herdr curl install link ln mv cat yq date; do
   ln -s stub "$fake_bin/$tool"
 done
 
@@ -126,16 +129,114 @@ state() {
 }
 
 apply normal -n || fail 'dry run failed'
-[[ ! -e "$fixture_home/.codex" && ! -e "$herdr" && ! -e "$fixture_home/.local/bin" ]] || fail 'dry run wrote files'
+[[ ! -e "$primary" && ! -e "$reserve" && ! -e "$herdr" && ! -e "$fixture_home/.local/bin" ]] || fail 'dry run wrote files'
+grep -Fq "merge codex/config.toml into $reserve/config.toml" "$log" || fail 'dry run omitted reserve settings'
+grep -Fq "$reserve/hooks.json" "$log" || fail 'dry run omitted reserve links'
 apply normal || fail 'initial install failed'
 cmp "$repo/herdr/agent-detection/agy.toml" "$herdr/agent-detection/agy.toml" || fail 'agy detection was not installed'
-for helper in cs-agy.py cs-codex.py cs-limits.py; do
+for helper in cs-agy.py cs-codex.py cs-limits.py codex-reserve; do
   cmp "$repo/bin/$helper" "$fixture_home/.local/bin/$helper" || fail "$helper was not installed"
 done
 [[ "$(state "$live")" == *:600 && ! -e "$live.bak" ]] || fail 'first file was not private or got a backup'
+[[ "$(state "$reserve")" == *:700 && "$(state "$reserve/config.toml")" == *:600 &&
+  ! "$reserve/config.toml" -ef "$live" ]] || fail 'reserve settings were not private and separate'
+for name in AGENTS.md agents rules requirements.toml hooks.json mcp-oauth-locks; do
+  [[ "$(readlink "$reserve/$name")" == "$primary/$name" ]] || fail "reserve did not link $name"
+done
+[[ -d "$primary/mcp-oauth-locks" && ! -e "$primary/hooks.json" ]] || fail 'expected shared MCP locks and no hooks yet'
+printf 'late hooks\n' > "$primary/hooks.json"
+[[ "$(< "$reserve/hooks.json")" == 'late hooks' ]] || fail 'late primary hooks did not reach reserve'
 initial="$(state "$live")"
+initial_reserve="$(state "$reserve/config.toml")"
 apply normal || fail 'first rerun failed'
 [[ "$(state "$live")" == "$initial" && ! -e "$live.bak" ]] || fail 'first rerun replaced settings or made a backup'
+[[ "$(state "$reserve/config.toml")" == "$initial_reserve" && -z "$(find "$reserve" -name '*.bak*')" ]] ||
+  fail 'first rerun changed reserve settings or backed up a correct link'
+
+cat > "$fake_bin/codex" << 'BASH'
+#!/usr/bin/env bash
+printf '%s\n' "$CODEX_HOME" "$@" > "$HOME/launch"
+BASH
+chmod +x "$fake_bin/codex"
+installed_bin="$fixture_home/.local/bin"
+launch() {
+  PATH="$installed_bin:$fake_bin:$PATH" HOME="$1" CODEX_HOME="$1/.codex" codex-reserve resume "two words"
+}
+launch "$fixture_home" || fail 'installed reserve launcher failed'
+[[ "$(< "$fixture_home/launch")" == "$reserve"$'\nresume\ntwo words' ]] || fail 'reserve launcher changed the arguments or home'
+rm "$reserve/config.toml"
+ln "$live" "$reserve/config.toml"
+if apply normal; then fail 'accepted a hard link to the current primary config'; fi
+if launch "$fixture_home" 2> "$log"; then fail 'launched with a shared config'; fi
+[[ "$live" -ef "$reserve/config.toml" ]] || fail 'installer changed the shared config'
+rm "$reserve/config.toml"
+cp "$live" "$reserve/config.toml"
+
+check_unsafe_home() {
+  local fixture_home="$tmp/downloads/unsafe-$1"
+  local primary="$fixture_home/.codex" reserve="$fixture_home/.codex-reserve"
+  local live="$primary/config.toml"
+  mkdir -p "$primary" "$reserve"
+  case "$1" in
+    missing) rmdir "$reserve" ;;
+    linked) rmdir "$reserve" && ln -s "$primary" "$reserve" ;;
+    same) rmdir "$primary" && ln -s "$reserve" "$primary" ;;
+    symlink) ln -s "$fixture_home/elsewhere" "$reserve/auth.json" ;;
+    hardlink) touch "$primary/auth.json" && ln "$primary/auth.json" "$reserve/auth.json" ;;
+    reverse) touch "$reserve/auth.json" && ln -s "$reserve/auth.json" "$primary/auth.json" ;;
+    dangling) ln -s ../.codex-reserve/auth.json "$primary/auth.json" ;;
+    hooks) echo local > "$reserve/hooks.json" && ln -s ../.codex-reserve/hooks.json "$primary/hooks.json" ;;
+    agents) mkdir "$reserve/agents" && ln -s "$reserve/agents/" "$primary/agents" ;;
+    locks) ln -s "$reserve/mcp-oauth-locks" "$primary/mcp-oauth-locks" ;;
+    chain)
+      touch "$fixture_home/external"
+      ln -s "$fixture_home/external" "$reserve/requirements.toml"
+      ln -s "$reserve/requirements.toml" "$primary/requirements.toml"
+      ;;
+  esac
+  case "$1" in
+    hooks | agents | locks | chain) ;;
+    *)
+      if launch "$fixture_home" 2> "$log" || [[ -e "$fixture_home/launch" ]]; then fail "launcher accepted $1 home"; fi
+      ;;
+  esac
+  [[ "$1" != missing ]] || return 0
+  if apply normal; then fail "installer accepted $1 home"; fi
+  [[ ! -e "$reserve/config.toml" && ! -L "$reserve/hooks.json" && ! -L "$reserve/agents" ]] ||
+    fail "installer changed unsafe reserve home ($1)"
+}
+for unsafe in missing linked same symlink hardlink reverse dangling hooks agents locks chain; do
+  check_unsafe_home "$unsafe"
+done
+
+rm "$reserve/hooks.json"
+mv "$primary/hooks.json" "$fixture_home/external"
+ln -s "$fixture_home/external" "$primary/hooks.json"
+ln -s ../external "$reserve/hooks.json"
+apply normal || fail 'rejected independent links to shared hooks'
+apply normal || fail 'rejected a reserve link through the primary hooks link'
+[[ "$(readlink "$reserve/hooks.json")" == "$primary/hooks.json" && "$(< "$reserve/hooks.json")" == 'late hooks' &&
+  "$(readlink "$reserve/hooks.json.bak-20261216T120000Z")" == ../external ]] || fail 'failed to preserve the independent hooks link'
+
+rm "$reserve"/{hooks.json,agents,rules}
+mkdir "$reserve"/{agents,sessions,plugins}
+printf 'reserve hooks\n' > "$reserve/hooks.json"
+printf 'agent\n' > "$reserve/agents/local"
+ln -s "$fixture_home/absent" "$reserve/rules"
+ln -s "$fixture_home/missing" "$reserve/hooks.json.bak-20261216T120000Z.1"
+printf 'login\n' > "$reserve/auth.json"
+printf 'session\n' > "$reserve/sessions/local"
+printf 'plugin\n' > "$reserve/plugins/local"
+chmod 755 "$reserve"
+apply normal -n || fail 'reserve upgrade dry run failed'
+[[ ! -L "$reserve/hooks.json" && "$(state "$reserve")" == *:755 ]] || fail 'dry run changed reserve home'
+apply normal || fail 'reserve upgrade failed'
+[[ "$(state "$reserve")" == *:700 && "$(< "$reserve/hooks.json")" == 'late hooks' &&
+  -L "$reserve/hooks.json.bak-20261216T120000Z.1" && "$(< "$reserve/hooks.json.bak-20261216T120000Z.2")" == 'reserve hooks' &&
+  "$(< "$reserve/agents.bak-20261216T120000Z/local")" == agent &&
+  "$(readlink "$reserve/rules.bak-20261216T120000Z")" == "$fixture_home/absent" ]] || fail 'reserve backup or relink failed'
+[[ "$(< "$reserve/auth.json")" == login && "$(< "$reserve/sessions/local")" == session &&
+  "$(< "$reserve/plugins/local")" == plugin ]] || fail 'installer changed reserve account data'
 
 cat > "$tmp/scripts/original" << TOML
 personality = "friendly"
@@ -328,6 +429,7 @@ touch "$skill/references/tool-matrix.md"
 printf '%s\n' 'model = "old"' 'review_model = "old"' 'model_reasoning_effort = "medium"' \
   '[agents]' 'default_subagent_model = "old"' 'default_subagent_reasoning_effort = "low"' \
   '[plugins."paper-desktop@paper"]' 'enabled = false' '[projects.personal]' 'trust_level = "trusted"' > "$live"
+printf '%s\n' '[projects.reserve]' 'trust_level = "untrusted"' '[[skills.config]]' 'name = "local"' 'enabled = true' > "$reserve/config.toml"
 apply normal || fail 'agent upgrade failed'
 yq -p toml -o json '.' "$herdr/config.toml" | jq -e '
   .ui.local and (.ui.tab_bar_right | length == 3 and
@@ -339,10 +441,23 @@ yq -p toml -o json '.' "$live" | jq -e '
   .projects == {personal:{trust_level:"trusted"}} and .marketplaces == null and .mcp_servers.paper == null and
   .plugins."paper-desktop@paper" == {enabled:false,mcp_servers:{paper:{default_tools_approval_mode:"approve"}}}
 ' > /dev/null || fail 'Codex changed project trust or Paper registration, activation or tool approval'
+yq -p toml -o json '.' "$reserve/config.toml" | jq -e '
+  .projects == {reserve:{trust_level:"untrusted"}} and
+  .skills.config == [{name:"local",enabled:true},{name:"thermo-nuclear-code-quality-review",enabled:false}] and
+  .model_reasoning_summary == "concise" and .features.hooks and .notice.hide_rate_limit_model_nudge and
+  .tui.sidebar_width_percent == 41 and .mcp_servers.context7.env_http_headers.CONTEXT7_API_KEY == "CONTEXT7_API_KEY" and
+  .mcp_servers.tradingview.url == "https://mcp.tradingview.com/mcp" and
+  .desktop."dock-icon-preference" == "codex-system" and
+  .desktop."enabled-reasoning-efforts" == ["low","medium","high","xhigh","persistent","max"] and
+  .desktop.appearanceDarkChromeTheme.fonts.code == "\"Geist Mono\", ui-monospace, \"SFMono-Regular\"" and
+  .desktop.appearanceLightChromeTheme.accentSource == "custom" and .desktop.appearanceLightChromeTheme.fonts.ui == "Inter"
+' > /dev/null || fail 'reserve lost local trust, skill rules or shared settings'
 before_codex="$(state "$live")"
+before_reserve="$(state "$reserve/config.toml")"
 before_herdr="$(state "$herdr/config.toml")"
 apply normal || fail 'rerun with shipped settings failed'
-[[ "$(state "$live")" == "$before_codex" && "$(state "$herdr/config.toml")" == "$before_herdr" ]] ||
+[[ "$(state "$live")" == "$before_codex" && "$(state "$reserve/config.toml")" == "$before_reserve" &&
+  "$(state "$herdr/config.toml")" == "$before_herdr" ]] ||
   fail 'rerun replaced shipped Codex or Herdr settings'
 designer="$fixture_home/.claude/agents/designer.md"
 yq --front-matter=extract -o=json "$designer" | jq -e '

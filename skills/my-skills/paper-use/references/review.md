@@ -36,9 +36,9 @@ C1 v2     C3 v2                    version 2, under the same columns
 
 In order of preference:
 
-1. The production boards in Paper. `export({ fileId, nodes: { <boardId>: [] }, pageId })` with default settings writes `<board name>@2x.png` to `~/Downloads` and returns its `filePath` with Paper Desktop; the remote server returns a download link instead (`mcp-facts.md`). Embed it right away, before another export can overwrite it: `<img src="paper-asset://<filePath>">` with `width` and `height` set to the screen's size. Paper uploads it into the file, so the board keeps it after the local file is gone. Components come from the components page the same way.
+1. For production boards or component sheets in Paper, use `export({ fileId, nodes: { [boardId]: [] }, pageId })`. Paper Desktop returns the 2x PNG's `filePath`. Embed it immediately with `write_jsx` as a design layer, e.g. `<img layer-name="Evidence" src="paper-asset:///absolute/path.png" />` at the screen's dimensions. Remote exports return temporary download links. Use Desktop for a local embed (`mcp-facts.md`).
 2. The running product, when Paper has no production board yet. Capture the route in a browser at the boards' width, and embed the PNG the same way.
-3. Never a live clone as evidence. `<x-paper-clone>` of a production board works, but the clone is editable, heavy, and moves under the markers after the next re-mirror. An audit records what was judged, so its evidence is a frozen image.
+3. Use a frozen image for evidence. An editable copy can change under the markers when someone edits a token or component.
 
 The redesigns start from the production boards too: `duplicate_nodes` into the prototype page (`prototypes.md`, Fork), then change them. Same tokens, same fonts, same viewport; what changes is the design.
 

@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+
+# The installer also checks this before either home has a login.
+_codex_reserve_safe() {
+  local primary="$HOME/.codex" reserve="$HOME/.codex-reserve" name
+  if [[ -L "$reserve" || "$reserve" -ef "$primary" || (-L "$primary" && ! -d "$primary") ]]; then
+    echo "codex-reserve: expected a separate directory at $reserve" >&2
+    return 1
+  fi
+  for name in auth.json config.toml; do
+    if [[ -L "$reserve/$name" || "$primary/$name" -ef "$reserve/$name" ||
+      (-L "$primary/$name" && ! -e "$primary/$name") ]]; then
+      echo "codex-reserve: each account needs its own $name. Check both paths." >&2
+      return 1
+    fi
+  done
+}
+
+if [[ ${BASH_SOURCE[0]-} == "$0" ]]; then
+  set -eu
+  _codex_reserve_safe
+  export CODEX_HOME="$HOME/.codex-reserve"
+  if [[ ! -d "$CODEX_HOME" ]]; then
+    echo "codex-reserve: run install.sh to create $CODEX_HOME" >&2
+    exit 1
+  fi
+  exec codex "$@"
+fi

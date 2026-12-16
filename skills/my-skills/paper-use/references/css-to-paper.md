@@ -1,6 +1,6 @@
 # Translate a rendered UI into Paper
 
-For authoring a board from a product that runs. Read the rendered UI, translate it into the HTML `write_html` accepts, and bind the values to tokens. The goal is a board that matches the product, and that reads back into code the way the product is built. Lines marked _tested_ were run live on 2026-09-24.
+Read the rendered UI, translate its CSS to inline JSX styles and bind values to the file's tokens. The browser snippet was tested on 2026-09-24. Verify each section after writing it to Paper.
 
 ## 1 · Read the rendered UI, never the source
 
@@ -108,25 +108,25 @@ Native. There is no DOM, so the two halves come from two places.
 
 ## 2 · Translate to what Paper accepts
 
-`write_html` forbids `margin`, `display: grid`, `display: inline` and tables, yet stores them without an error. _Tested._ Nothing warns you, so translate before writing; audit C6 finds what slipped through.
+`write_jsx` takes inline style objects with camelCase keys, e.g. `<div layer-name="Actions" style={{ display: "flex", gap: "var(--spacing-sm)" }} />`. Translate source CSS before writing. Avoid `margin`, `display: grid`, `display: inline` and tables. Use `display: block` only for simple elements. Check the result with audit C6.
 
 - `margin` → the parent's `gap` between siblings, or the parent's padding at its edges. `margin: 0 auto` → the parent's `justify-content: center`, or `align-self: center`. A negative margin → `position: absolute` for decoration, or a restructure.
 - `display: grid` → flex. The rows become a column of flex rows. Equal tracks (`1fr 1fr`) → children with `flex: 1`. Fixed tracks → `width` plus `flex-shrink: 0`. A wrapping card grid → `flex-wrap: wrap` with the resolved track width on each child. A spanning cell → a nested group.
 - `display: inline`, `inline-block` or `inline-flex` on a container → `display: flex` in a row with `align-items: center`. Paper gives text nodes `inline-block` on its own; that is not a defect.
-- Mixed-style runs (`Pay <strong>now</strong>`) → one text node with a `<span style="…">` per run: `Pay <span style="font-weight: 700">now</span>`. A semantic tag does not carry its style: a `<p>` holding a `<strong>` flattened into one text node and lost the bold. _Tested._ A span takes only the inline text styles the guide lists (fill, font, size, letter spacing, line height, transform, decoration, stroke), never a background or a highlight. `update_styles` on the node restyles every span; change one run with `set_text_content`.
+- Mixed-style runs belong in one text node, e.g. `Pay <span style={{ fontWeight: 700 }}>now</span>`. Use only the guide's inline text styles. For an existing Text node, inspect `get_jsx` first. `update_styles` restyles all spans. To change one run, send the complete inner HTML to `set_text_content`, e.g. `Pay <span style="font-weight: 700">now</span>`. For text controlled by a prop, use `update_props`.
 - `<table>` → a column of flex rows. Every cell is a fixed-width slot (`width` plus `flex-shrink: 0`), the last one `flex: 1` (L7).
-- `<input>`, `<button>`, `<select>` → divs. Paper keeps an input's placeholder as text at 50% opacity and drops the chrome of both. _Tested._ Write the border, background, padding and text explicitly.
+- For controls such as buttons, set the border, background, padding and text explicitly. Check the placeholder and its opacity against the product.
 - `::before` and `::after` → a real element in that position: a bullet, an icon, a divider.
-- `currentColor` in an SVG → set `fill` or `stroke` to `var(--token)`. `currentColor` renders black. _Tested._
+- Verify SVG `currentColor`, especially in supplied slots. If inheritance fails, set `fill` or `stroke` explicitly with the appropriate `var(--token)`.
 - An SVG sprite (`<use href="#id">`) → inline the symbol's paths.
 - `position: fixed` or `sticky` → the last child of a flex-column artboard, with the scrolling area before it at `flex: 1`; or `position: absolute` at the edge.
 - A scroll area → `overflow: clip` at the fold. The scrolled state is another board.
-- `line-height: normal` → px: the box height of one line in the snippet's output. A unitless line height → px; Paper stores it as a percentage.
-- Works as written: `text-overflow: ellipsis` (stored as a one-line clamp), `rotate`, `aspect-ratio`, `outline` with `outline-offset`, `flex-wrap`, `min-width`, `max-width` and percentage widths. _Tested._
+- Convert `line-height: normal` to the measured height of one line in px. For a unitless source value, calculate the line height and use an explicit px string.
+- Check `textOverflow: "ellipsis"`, `rotate`, `aspectRatio`, `outline` with `outlineOffset`, `flexWrap`, `minWidth`, `maxWidth` and percentage widths against the product.
 
 ## 3 · Sizing intent: fill, hug or fixed
 
-A board read back into code gives exactly the sizes it was written with. Write the intent, not the pixels.
+Express the layout intent in JSX. Convert CSS names such as `flex-shrink` to `flexShrink` in each `style` object.
 
 - Fill — `flex: 1` along the parent's axis, `align-self: stretch` across it, or `width: 100%`. A page's content column, a list row, a field.
 - Hug — no width; the content sizes it. A button, a chip, a label.
@@ -136,6 +136,6 @@ A board read back into code gives exactly the sizes it was written with. Write t
 
 ## 4 · Values to tokens
 
-- A value that matches a token binds to it, as `var(--token)`.
+- Match type, name, role and source before binding `var(--token)`. Equal measurements can have different purposes.
 - In a mirrored file, the token descriptions are the map between the two naming schemes. Each starts with `code: <path>#<name>`: `code: src/styles/theme.css#--brand-500`, `code: tailwind.config.ts#colors.primary.DEFAULT`. Match a computed value to the snippet's `vars`, then the variable to the token whose description names it.
-- A value with no token: in a mirrored file, Paper's tokens mirror the code's, so a value the code hardcodes stays a literal and is a finding for the code, and a wave 2 agent reports a missing token to wave 1 instead of creating it (`code-to-design.md`). In a design-led file, a value that appears twice becomes a token (L6).
+- A value with no token: in a mirrored file, Paper's tokens mirror the code's, so a value the code hardcodes stays a literal and is a finding for the code, and a wave 2 agent reports a missing token to wave 1 instead of creating it (`code-to-design.md`). In a design-led file, a value repeated for the same purpose becomes a token (L6).

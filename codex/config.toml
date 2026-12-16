@@ -1,11 +1,12 @@
-# install.sh merges these settings into ~/.codex/config.toml. Machine-specific
-# settings such as the Context7 header and optional notify command belong there.
+# install.sh merges these settings into each account's config.toml.
+# Keep machine-specific settings such as the optional notify command there.
 
 # Full Access for ordinary work; explicit prompt rules still require approval.
 approval_policy = "on-request"
 model = "gpt-6.3-astra"
 review_model = "gpt-6.3-astra"
 model_reasoning_effort = "xhigh"
+model_reasoning_summary = "concise"
 model_verbosity = "low"
 sandbox_mode = "danger-full-access"
 service_tier = "default"
@@ -32,7 +33,11 @@ enabled = false
 enabled = false
 
 [features]
+hooks = true
 memories = false
+
+[notice]
+hide_rate_limit_model_nudge = true
 
 [shell_environment_policy.set]
 GIT_EDITOR = "true"
@@ -41,6 +46,7 @@ GIT_SEQUENCE_EDITOR = "true"
 
 [tui]
 show_tooltips = false
+sidebar_width_percent = 41
 status_line = [
   "current-dir",
   "git-branch",
@@ -53,17 +59,20 @@ status_line = [
 # Remote streamable-HTTP endpoint: no local npx/node process per session, and
 # sidesteps codex's stdio MCP process leak (openai/codex#26984).
 #
-# The API key header goes straight into ~/.codex/config.toml as
-# [mcp_servers.context7.http_headers], untracked, and the merge leaves it alone.
-#
 # Do not also install a context7 plugin or stdio MCP — this is the only Codex
 # registration. Claude uses its plugins and Grok its config.toml (not this file).
 [mcp_servers.context7]
 url = "https://mcp.context7.com/mcp"
 
-# Remote, OAuth-authenticated (tokens stored by codex outside config.toml).
+[mcp_servers.context7.env_http_headers]
+CONTEXT7_API_KEY = "CONTEXT7_API_KEY"
+
+# Matching server names and URLs let both accounts use the same macOS Keychain entries.
 [mcp_servers.sentry]
 url = "https://mcp.sentry.dev/mcp"
+
+[mcp_servers.tradingview]
+url = "https://mcp.tradingview.com/mcp"
 
 # Only the Paper Desktop plugin registers http://127.0.0.1:29979/mcp.
 # Leave installation and activation to Codex. See README.md for setup.
@@ -95,6 +104,8 @@ enabled = true
 
 [desktop]
 reviewDelivery = "detached"
+dock-icon-preference = "codex-system"
+enabled-reasoning-efforts = ["low", "medium", "high", "xhigh", "persistent", "max"]
 git-commit-instructions = "Write a Conventional Commit in the form type(scope): summary. Omit Generated with and Co-Authored-By trailers."
 git-pr-instructions = "Omit generated-by and co-author attribution."
 appearanceDarkCodeThemeId = "dracula"
@@ -111,6 +122,7 @@ opaqueWindows = true
 surface = "#282a36"
 
 [desktop.appearanceDarkChromeTheme.fonts]
+code = '"Geist Mono", ui-monospace, "SFMono-Regular"'
 ui = "Inter"
 
 [desktop.appearanceDarkChromeTheme.semanticColors]
@@ -120,12 +132,14 @@ skill = "#ff79c6"
 
 [desktop.appearanceLightChromeTheme]
 accent = "#007acc"
+accentSource = "custom"
 contrast = 45
 ink = "#000000"
 opaqueWindows = false
 surface = "#ffffff"
 
 [desktop.appearanceLightChromeTheme.fonts]
+ui = "Inter"
 
 [desktop.appearanceLightChromeTheme.semanticColors]
 diffAdded = "#008000"

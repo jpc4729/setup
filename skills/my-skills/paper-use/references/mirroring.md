@@ -6,6 +6,16 @@ The mirror records one sheet per exported component and one board per reachable 
 
 Only a requested mirror or re-mirror writes code-owned pages and the definitions they use. Base them on the running release. Keep proposals on a prototype page until they ship (`prototypes.md`). During review, record findings in the ledger or on design-owned pages. Preserve design-only work and flag conflicts before writing.
 
+## Sync a linked component
+
+Sync only on request, in the requested direction. A link records a source. It cannot establish that both sides still match. A component alone needs no board manifest.
+
+1. Read the definition and full link with `get_jsx_component`. Verify the repo or installed package, implementation, export and usage in the target checkout (`design-to-code.md`). A moved file or changed version can still be the same component. Skip and report uncertain matches.
+2. If the linked `commit` is a hexadecimal id for an available commit and `filePath` is a verified repo path, run `git diff "$commit" -- ":(top,literal)$filePath"` to include local edits. For packages, check the linked and installed versions. Compare the old implementation with both current versions, including defaults, states and styles. Without a baseline, compare code with Paper directly and flag differences of unknown origin.
+3. Merge independent edits in the requested target. If changes conflict or the intended result is unclear, show the differing values and ask before overwriting either. Leave code that uses the component unchanged unless requested.
+4. Into Paper, follow `components.md`, Check every use, then update the definition in place (L5, L9, L10). Into code, edit only the verified implementation and ask before changing shared code. Never edit an installed package. Ask how to use props, a theme or a wrapper instead.
+5. Run the project's checks for code changes. Verify usage and affected instances against the running result. Only once both sides agree, refresh the complete link (`design-to-code.md`, The link back). Report merged changes, unresolved differences and any links left out of date.
+
 ## The manifest
 
 Keep `design/paper-manifest.md` next to the code unless the project keeps design docs elsewhere. Link it from the Index. Give each mirrored board and each prototype fork a row.
@@ -40,14 +50,14 @@ Check once per release by default, or per merged change if the team requests it 
 
 1. Compare sources per row with `git diff --name-only <row Commit>..HEAD -- <row Source>`. Include shared sources since the oldest mirrored commit.
 2. For changed theme files, use token descriptions to map `code: <path>#<name>` and compare `get_tokens({ fileId, format: "css" })` with the theme. List affected boards, including prototypes.
-3. Check a changed component's current export and usage. If it has a Paper definition, read it and its link with `get_jsx_component`. Find definitions and instances file-wide with `find_nodes({ fileId, componentId })`. Follow `renderedBy`, inspect parent definitions and check conditional branches that have no visible instance. Inspect overrides. For plain copies, use the manifest's source cells.
+3. For a changed component, compare the export, usage and Paper definition as above. Follow `components.md`, Check every use, including parents and overrides. For plain copies, use the manifest's source cells.
 4. Check affected screens and sheets. Data, flags, strings and global CSS can change a screen without a source edit. Use `find_nodes({ fileId, textValue: "<old copy>" })` for stale text. Compare each route with its board at the same viewport and scale, side by side (`review.md`) or with `export` on the board's page and `compare -metric AE -fuzz 5% board.png route.png diff.png` (ImageMagick). Start with a differing pixel fraction above 0.005 as a candidate. Tune the tolerance and threshold per project in the manifest header.
 5. List prototype forks affected since their source commit, including those that share tokens or definitions (`prototypes.md`). Report skipped pages.
 
 ## Re-mirror on request
 
-1. Confirm the structural plan, including shared changes, moves and any new pages (L10). Resolve conflicts before writing. A source link does not sync changes. Sync a linked component only when requested. If both sides changed, merge the changes with the checks in `components.md`.
-2. Update changed tokens with `set_tokens` and create missing tokens with their `code:` descriptions. Check each result. Check all uses as in `components.md` before editing any definition. Update authorized definitions in place, preserving each element's `$id`, list keys and existing overrides. Recheck affected instances and prototypes after shared changes. Plain copies do not follow their source. Check each one and fix only code-owned copies in scope.
+1. Confirm the structural plan, including shared changes, moves and any new pages (L10). Resolve conflicts before writing.
+2. Update changed tokens with `set_tokens` and create missing tokens with their `code:` descriptions. Check each result. Follow Sync a linked component above for linked changes and `components.md`, Check every use, for all definition edits. Preserve element `$id` values, list keys and overrides. Recheck affected instances and prototypes. Plain copies do not follow their source. Check each one and fix only code-owned copies in scope.
 3. For remaining differences, build a dated candidate on the explorations page from the running UI. Compare screenshots and inspect structure, props, slots and overrides. Never regenerate over existing work or replace layers or slot contents from another session (L9).
 4. If the original still matches, advance its commit and remove the temporary board only if this session made all its layers. Record unintended differences as findings. For an intended change, use `move_nodes` for approved moves to the code-owned page and the dated archive. Keep the original until the candidate passes. Moves keep ids, so use the promoted board's id and check its placement (L8).
 5. Update only verified manifest rows, including dependencies and commits. Copy `Release shown` to the Index when the release is verified. List outstanding differences, affected prototypes and skipped pages.

@@ -1,14 +1,14 @@
 ---
 name: paper-use
-description: "Structure, build, mirror and audit Paper design files"
-argument-hint: "[request, page or flow]"
+description: "Build, mirror and audit Paper design files. Create JSX components from frames or code, edit props and slots, preserve overrides and sync verified exports."
+argument-hint: "[component, selection, page, flow or request]"
 metadata:
-  short-description: "Structure, mirror and audit Paper files"
+  short-description: "Build, sync and audit Paper components and screens"
 ---
 
 # Paper Use
 
-This skill structures, builds, mirrors and audits Paper design files through the Paper MCP. Its scope is structure: file identity, page purpose, canvas order, naming at five levels, token discipline, and the audit that proves the file is clean. Nothing here decides how a design looks. A run is done when the ledger of L11 is out, or, for an audit or a review, its report.
+Use the Paper MCP for design files, reusable JSX components and handoff to code. Keep file structure, naming, tokens and component ownership clear. The design guide sets visual direction. Finish with the L11 ledger or the requested read-only report.
 
 ## Scope, and what overrules this
 
@@ -26,7 +26,7 @@ Projects differ: one flow or fifty, one platform or three, a product that ships 
 4. Name, place and reuse at write time (L4, L5, L8). Nothing gets tidied later.
 5. Verify every board by screenshot, against the running product when it mirrors one, and end clean (L11).
 
-Read `references/mcp-facts.md` before the first Paper call.
+Read the opening notes in `references/mcp-facts.md` before the first Paper call. Consult the relevant sections as needed. For component work, begin with [Choose the target](references/components.md#choose-the-target).
 
 ## Using the Paper MCP
 
@@ -39,7 +39,7 @@ The guide owns the design brief, JSX rules, review checkpoints, typography units
 For a new design, send the brief in chat before any tool calls unless the user supplied a detailed design system. Give 3–5 mood candidates unless the brand direction is set, the chosen mood and why it goes beyond the first idea, 5–6 hex colours with roles, the type family, weights and size scale, and one sentence on direction. For several directions, give one brief per direction.
 
 1. Before any other Paper call, load `get_guide({ topic: "paper-mcp-instructions" })`. Load it again if a long thread may have dropped it. Read `mobile-status-bar` and `image-generation` on demand. For a Figma import with Figma MCP connected, read `figma-import`.
-2. Call `get_basic_info` first for the target file. Check pages, artboards, fonts, tokens, `components` and `guides`. Follow the listed guides. Before editing a design with components or placing an instance, load `components/using`. Before creating, extracting or changing definitions, load the guides listed in `references/components.md`. For shaders, load `components/shaders` and the chosen shader's topic.
+2. Start the target file with `get_basic_info`. Check pages, artboards, fonts, tokens, `components` and `guides`. Follow the listed guides. Load `components/using` before editing a file with components or placing instances. See `references/components.md` for the creation, extraction and migration guides. For shaders, load `components/shaders` and the chosen shader's topic.
 3. If a page holds agent instructions, read its board in full with `get_jsx` before any write. Use `expandInstances: true` for rendered text. Follow its conventions within the laws below (`references/agent-instructions.md`).
 4. Check `get_selection({ fileId })` for the user's focus. With no argument or a vague request, work on the selection. If there is none, ask what to work on.
 5. Call `get_font_family_info` before any family not already in `fontFamilies`, as well as before the first typographic style.
@@ -66,11 +66,11 @@ L1: File boundary. One project, one file, named for the project. Paper tokens ar
 
 L2: A page is one purpose and one owner. Paper gives one level of container above the artboard, so the page carries every separation the project needs. New content goes on the page whose purpose covers it, or on a new page created for a new purpose, never on whatever page happens to be open. Once a product is mirrored, each page is code-owned or design-owned, the Index says which, and an agent never hand-edits a code-owned page. Taxonomy: `references/page-taxonomy.md`.
 
-L3: The target page is a decision. Resolve the target `pageId` with `get_basic_info` before the first write, every session. Pass it explicitly to `create_artboard` and every other page-scoped call. Omitting it writes wherever the user happens to be looking, and that can change between calls. `move_nodes` can move a misplaced node to another page with its ids preserved, but that is a repair, not a workflow.
+L3: Choose the target page with `get_basic_info` before a canvas write. Pass its `pageId` to `create_artboard` and every other page-scoped call. Omitting it can send work to the page the user happens to be viewing. For file-wide definition and link edits, verify `fileId`, the component and its affected pages. There is no need to create a page to store a definition.
 
 L4: Nothing is nameless at write time. Pass `name` to `create_artboard` and put `layer-name` on each meaningful JSX element. Use `rename_nodes` for repairs. It truncates at 50 characters, so use short labels.
 
-L5: Reuse the file's components. Place instances with `write_jsx`. Change one through `update_props` or slots and keep its overrides. A definition edit reaches every use, including other pages. Check those uses before changing it. Only a re-mirror may change a definition used by code-owned pages. In a file without components, use plain layers and `duplicate_nodes`. Offer to convert blocks repeated across screens, and introduce components only on request (`references/components.md`).
+L5: Reuse matching components. For one instance, trace the selected layer to the prop or supplied slot that owns it. Keep deliberate overrides. For a shared change, [check every use](references/components.md#check-every-use), including nested and conditional uses. Only a re-mirror may change a definition used by code-owned pages. In a file without components, use plain layers and `duplicate_nodes`. Offer to convert repeated blocks and introduce components only on request.
 
 L6: Reuse tokens by purpose. Match type, name and source before value. Two 8px values may be a gap and a radius. Bind literals to the token for that role and create a token for a repeated role in a design-led file. Mirror the code's tokens in a mirrored file. Use Paper's eleven namespaces, semantic before palette. A prototype never edits an existing token. New ones carry `proto-` and the initiative's slug (`--color-proto-checkout-accent`). Only annotation uses `--color-annotation-*` without a slug (`references/naming.md`).
 
@@ -80,20 +80,22 @@ L8: Canvas placement carries meaning, so check it. `create_artboard` and `duplic
 
 L9: Delete only what you made. Use `delete_nodes` or `write_jsx` in `replace` mode only when this session made every layer removed, including descendants or the contents of a slot. Report the rest. On explicit request, move work to the archive page with `move_nodes`. Check a suspected wrong parent with `get_node_info` first. Fix mistakes in place. Deleting a layer rendered by a component hides it on that instance. Preserve overrides unless the request concerns them (`references/components.md`).
 
-L10: Confirm the structure and the budget, then build. Before writing, name the file, page, numbered artboards, new tokens, shared components affected and estimated cost. Paper meters MCP tool calls per week by plan, 100 on Free and 1M on Pro (`references/mcp-facts.md`), so the budget gives the rough number of tool calls, and says so when a run needs more than 100. Image generation is metered on its own and runs only when the user asks for it. Then the budget names the model and the total usage, from the `image-generation` guide. Paper declines as a whole a call that authors more than 10 images, so plan at most 10 per call. No tool reads the calls or the usage left, so report a call that Paper declines for a limit, and do not retry it. Beyond that, work one page at a time and name what you did not reach. Six lines at most. Wait for a yes when a file or page will be created or when an existing name, or the place or icon of an existing page, will change.
+L10: Confirm the structure and the budget, then build. Before writing, name the file, affected pages and boards, new tokens, shared components and estimated cost. For a definition alone, name the component and affected uses. Skip board planning when no canvas work is needed. Paper meters MCP tool calls per week by plan, 100 on Free and 1M on Pro (`references/mcp-facts.md`), so the budget gives the rough number of tool calls, and says so when a run needs more than 100. Image generation is metered on its own and runs only when the user asks for it. Then the budget names the model and the total usage, from the `image-generation` guide. Paper declines as a whole a call that authors more than 10 images, so plan at most 10 per call. No tool reads the calls or the usage left, so report a call that Paper declines for a limit, and do not retry it. Beyond that, work one page at a time and name what you did not reach. Six lines at most. Wait for a yes when a file or page will be created or when an existing name, or the place or icon of an existing page, will change.
 
-L11: End clean. Check for generic names, duplicate ordinals and literals with a matching token role. After edits call `finish_working_on_nodes` with `fileId` and the touched artboards' `nodeIds`. Give one ledger line per page with what changed and what remains. Name shared definitions changed or retired, deliberate overrides and any work blocked by existing overrides.
+L11: End clean. Check for generic names, duplicate ordinals and literals with a matching token role. After edits call `finish_working_on_nodes` with `fileId` and the touched artboards' `nodeIds`. Give one ledger line per affected page or file-wide definition. Name what changed, the check you ran and any missing coverage. Distinguish local overrides, shared changes, retired definitions and differences from linked code.
 
 ## Route the work
 
-- Writing anything new into Paper, or continuing a flow → Build, below.
+- For a component request, start with the selection or named definition. Work only at the requested level. Follow [Components and instances](references/components.md) for local edits, resets, pushing overrides to the main component, extracting frames, combining variants or migrating props.
+- Importing components from code → [Import components](references/code-to-design.md#import-components). Sending a Paper component to code → [Design to code](references/design-to-code.md#the-call-order). For an existing link, [check both versions](references/mirroring.md#sync-a-linked-component) first.
+- Building screens or continuing a flow → Build, below.
 - "Review / audit this flow or screen", "what is wrong with this screen", or a redesign pass over screens that exist → Review, `references/review.md`. Evidence first, numbered issues, notes, and each redesign under the screen it replaces.
-- "Organize / clean / inventory / audit this file", or the file is unfamiliar → Audit, `references/audit.md`. A verdict of "not navigable", or "restructure this file" → Restructure, same file, after a yes.
+- "Organize / clean / inventory / audit this file", or assessing the structure of an unfamiliar file → Audit, `references/audit.md`. A verdict of "not navigable", or "restructure this file" → Restructure, same file, after a yes.
 - Mirroring a codebase or bringing screens into Paper → `references/code-to-design.md`, Kickoff. Reading a rendered screen and translating its CSS → `references/css-to-paper.md`.
 - Setting up a project file, or writing or fixing its rules for agents → `references/agent-instructions.md`, with the page set of `references/page-taxonomy.md`.
-- Creating a component from the selection, combining states, editing definitions or instances, pushing overrides to the main component or importing components from code → `references/components.md`. Use it for sheets, source links and sync too. Shaders → `references/mcp-facts.md`, Components.
+- Placing a shader or editing its props → `references/mcp-facts.md`, Components.
 - A change on top of a product Paper already mirrors (a new feature, a redesign, an initiative) → `references/prototypes.md`. Its design work follows Review when there are screens to judge, Explore when there are none.
-- Implementing a Paper design or pushing a component to code → `references/design-to-code.md`.
+- Implementing a Paper screen → `references/design-to-code.md`.
 - Several directions, or "explore", for something with no screens to judge yet → Explore, `references/iterate.md`.
 - "Address the comments", or feedback left on a page → Revise, `references/iterate.md`.
 - Tweaking the selection or exploring variations without changing a component definition → Tweak, `references/iterate.md`.
@@ -146,7 +148,7 @@ Read `references/naming.md` before you name a file, a page or an artboard: it ho
 - `references/anti-patterns.md`: the chaos catalogue (symptom, cause, detection, fix).
 - `references/code-to-design.md`: the export direction, how a design is produced from the code.
 - `references/css-to-paper.md`: reading a rendered UI (web snippet, native inspectors), translating CSS to what Paper accepts, fill/hug/fixed, the token map.
-- `references/components.md` covers definitions, instances, overrides, sheets, source links and changes across screens.
+- `references/components.md` covers definitions, instances, overrides, sheets and safe migrations. [Delivery notice](references/component-example.md) shows a definition, two placements and checks after edits.
 - `references/design-to-code.md`: the implement direction, reading a design back into a codebase.
 - `references/mirroring.md`: the mirror invariant, the manifest, drift detection, and the three-phase loop.
 - `references/review.md`: the flow review (audit board with screenshots and numbered issues, notes, redesigns stacked under each screen, the decisions board, rounds).

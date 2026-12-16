@@ -1,6 +1,15 @@
 # Code to design
 
-The Paper MCP has no browser capture tool. [Paper Snapshot](https://paper.design/snapshot-extension) can paste a web element into Paper as editable layers. Check the pasted layers for actual token bindings and component instances. Build the mirror from the code's tokens, components and rendered states. Verify every artboard against the running product. Estimate the calls for each wave in the structural plan (L10).
+The Paper MCP has no browser capture tool. [Paper Snapshot](https://paper.design/snapshot-extension) can paste a web element as editable layers. Check the result for actual token bindings and instances. Verify each artboard against the running product.
+
+## Import components
+
+For components alone, skip Kickoff and page setup. Create no manifest, sheets or screens unless requested. An explicit import can add the first definition in a plain file (L5).
+
+1. Start with the named components. For all components, inventory the project's exports and stories. Follow re-exports and group aliases and states of the same component. Trace a typical use through helpers, props, context, styles and tokens. Include only needed dependencies. Budget for verification (L10).
+2. Read candidates from `get_basic_info.components` with `get_jsx_component`. Match by source and API. Reuse matches by id. Skip and report ambiguous matches to avoid duplicates. For a linked definition that differs, follow `mirroring.md`, Sync a linked component.
+3. Resolve the required tokens and fonts below. Write dependencies before parents with `write_jsx_component`. [Check every use](components.md#check-every-use) before extending a definition. Compare each pattern with its rendered source on a temporary instance. Test a prop or resize and check slots and nested instances. Remove only examples you made this session (L9).
+4. After verification, follow `components.md`, Link to code, for each export. Place requested examples with `write_jsx`. Report unsupported behavior and any sources left unlinked.
 
 ## Order decides fidelity
 
@@ -11,15 +20,13 @@ The Paper MCP has no browser capture tool. [Paper Snapshot](https://paper.design
 ## Choosing the source of truth for each node
 
 - Native apps → the theme code for values and the platform inspector for frames (`css-to-paper.md`, Native).
-- Components → the export and a call site or example for the API, rendered stories for the geometry and states. Prefer deterministic stories with no auth or network. If none exist, use a dev route that renders the component alone or the screen that shows it. Record the source in the manifest.
+- Components → the export and a call site or example for the API, rendered stories for geometry and states. Prefer deterministic stories without auth or network. Otherwise use an isolated dev route or the screen that shows the component. For a full mirror, record the source in the manifest.
 - Screens → the running app on real or seeded data. Cover reachable states such as loading, empty, error, populated and offline. Never use lorem or a name from another product.
 - Never author a state you cannot reach twice. A state you cannot reproduce cannot be re-authored when the code changes, and at that moment the mirror is permanently broken for that node.
 
 ## What authoring must add
 
-- For a full mirror, keep one sheet per component. For a component import alone, use the requested examples (`components.md`). Check `get_basic_info.components` first (L5).
-- If the file has components or the user asks for them, reuse matching definitions. Add missing components in scope with `write_jsx_component`, one definition per call. For an authorized extension, edit the result of `get_jsx_component` in place, keeping the `componentId`, each element's `$id`, list keys and existing defaults. Test the imported patterns as in `components.md`. Place instances on the requested sheets or screens with `write_jsx`. A definition alone adds nothing to the canvas.
-- Use `set_component_link` only for a verified compatible export and usage. Leave visual references unlinked and report their sources. A link does not sync code and design.
+- For a full mirror, keep one sheet per component. If the file has components or the user asks for them, follow the import steps above and place instances on sheets and screens with `write_jsx`.
 - Keep plain files as plain layers unless the user requests components. Use `duplicate_nodes` for copies and record their source cells. Offer conversion for parts repeated across screens.
 - Use the repo's images in design layers with absolute paths such as `<img src="paper-asset:///absolute/path.png" />`. Local and generated images render as missing in components, including instance props and slots. Keep those assets outside the instance or use a supported source. Write code samples with `<pre>` and explicit `<br />` breaks.
 - Give each screen state its own named artboard (L4). Keep the index, page order and grid current.
@@ -30,7 +37,7 @@ The Paper MCP has no browser capture tool. [Paper Snapshot](https://paper.design
 Use the manifest (`mirroring.md`) to track progress across sessions.
 
 1. Inventory the code before any Paper call. List components from exports or stories and screens from the router or navigation config. Reuse or start one manifest row for each sheet and each reachable screen state per platform. Leave the node id empty until the board exists.
-2. Derive the pages from the inventory (`page-taxonomy.md`). Include only the project-wide pages the file needs and one page per flow. Split by platform only where layouts differ. Post the page list with the structural plan (L10) and get approval for new pages. Fill the agent instructions page's facts from the repo before wave 2 (`agent-instructions.md`).
+2. Derive the pages from the inventory (`page-taxonomy.md`). Include only the project-wide pages the file needs and one page per flow. Split by platform only where layouts differ. Post the pages and estimated calls per wave in the structural plan (L10) and get approval for new pages. Fill the agent instructions page's facts from the repo before wave 2 (`agent-instructions.md`).
 3. Wave 1 runs alone. One agent builds the foundations and component sheets in the order above.
 4. Wave 2 runs one agent per flow page, in parallel where the harness permits. Each agent reads the file's instructions, owns one `pageId` and its manifest rows, and verifies its boards. Use existing tokens and definitions or sheet examples. Report missing ones to wave 1.
 5. Close each batch when every row has a node id, a record of its dependencies and a screenshot check. Once the release is verified, record it in the manifest's `Release shown` and copy it to the Index.

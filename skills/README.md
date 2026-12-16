@@ -12,7 +12,7 @@ Skills that I wrote, or that I adapted, changed or took ideas from another skill
 - `figma-ux`: does UX and UI design work in Figma and FigJam through the Figma MCP server, the way a product designer works, from research to handoff. Its `scripts/contrast.py` measures WCAG contrast.
 - `handoff`: turns a conversation into a handoff document and a kickoff prompt. Adapted from [handoff](https://github.com/mattpocock/skills/tree/main/skills/productivity/handoff) from Matt Pocock's skills, MIT.
 - `intent`: writes intent trees, then checks the code against them.
-- `paper-use`: builds, mirrors and audits Paper design files.
+- [`paper-use`](my-skills/paper-use/SKILL.md) builds, mirrors and audits Paper files. It can turn frames into components, edit a single instance, check which screens a shared change affects and sync verified code exports. See the [JSX example](my-skills/paper-use/references/component-example.md).
 - `replies`: after `/replies`, ends each answer that has news for another person with a short reply to copy into Slack, email or a pull request, in the recipient's language and in simple English. It never sends the reply. `/replies off` stops it.
 - `retro`: turns a session's mistakes into a check, hook, script or rule. Adapted from [retro](https://github.com/mattpocock/skills/tree/main/skills/engineering/retro) from Matt Pocock's skills, MIT.
 - `sharpen-prompt`: rewrites a rough prompt into a short, direct one. When you ask, it uses a Claude Code session as context, found by its ID or by a search.

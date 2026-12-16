@@ -1,6 +1,6 @@
 # What the Paper MCP can and cannot do
 
-Checked against the Paper Desktop tool descriptions and all nine top-level `get_guide` topics on 2026-12-15. Use the connected server's descriptions for parameters, defaults and formats. _Exercised_ marks earlier observations from 2026-09-24 or the date shown. Those checks did not exercise the JSX writer. The owner and prototype rules are skill policy. When a result contradicts this file, follow the result and report the difference. When the MCP changes, check every reference and the instructions board template.
+Checked against the Paper Desktop tool descriptions and all nine top-level `get_guide` topics on 2026-12-15. Rechecked all 49 tool schemas and the component guides on 2026-12-16. Use the connected server's descriptions for parameters, defaults and formats. _Exercised_ marks earlier observations from 2026-09-24 or the date shown. Those checks did not exercise the JSX writer. The owner and prototype rules are skill policy. When a result contradicts this file, follow the result and report the difference. When the MCP changes, check every reference and the instructions board template.
 
 On 2026-12-15 the server listed 49 tools: `archive_resources`, `arrange_pages`, `create_artboard`, `create_file`, `create_folder`, `create_page`, `create_tokens`, `delete_nodes`, `duplicate_nodes`, `export`, `export_combined_pdf`, `export_jsx`, `export_jsx_component`, `find_nodes`, `finish_working_on_nodes`, `get_basic_info`, `get_children`, `get_comment_thread`, `get_computed_styles`, `get_fill_image`, `get_font_family_info`, `get_guide`, `get_jsx`, `get_jsx_component`, `get_node_info`, `get_screenshot`, `get_selection`, `get_tokens`, `get_tree_summary`, `list_comment_thread_authors`, `list_comment_threads`, `list_resources`, `move_nodes`, `move_resources`, `open_file`, `rename_nodes`, `rename_resource`, `reset_overrides`, `set_comment_thread_status`, `set_component_link`, `set_text_content`, `set_tokens`, `unarchive_resources`, `update_pages`, `update_props`, `update_styles`, `write_html`, `write_jsx`, `write_jsx_component`. If the set differs, check the connected tools before relying on a workflow.
 
@@ -54,7 +54,7 @@ On 2026-12-15 the server listed 49 tools: `archive_resources`, `arrange_pages`, 
 
 ## Components
 
-- Read the guides via `get_guide` as needed (`components.md`). Use `componentId` for definitions and `nodeId` or `nodeIds` for layers. A `codeComponent` node previews the definition. An `instanceOf` node uses it. Content supplied in a slot belongs to the instance.
+- [Paper components](https://paper.design/docs/components) are in public beta. Read [Components and instances](components.md) for the guides and the scope of each write. Use `componentId` for definitions and `nodeId` or `nodeIds` for canvas layers. A `codeComponent` node previews the definition. An `instanceOf` node uses it. A match with `renderedBy` comes from a parent component's code.
 - For a built-in shader, load `components/shaders` and `components/shaders/<Name>` for its props. Import it by name, e.g. `import MeshGradient from 'paper:shaders/MeshGradient'`. Give it dimensions. Put any overlaid content in a sibling. Edit props with `update_props`.
 
 ## Export and images

@@ -72,17 +72,17 @@ An agent adds a rule only when the user says to record it.
 2. A prototype leaves existing tokens alone and adds its own, named --<namespace>-proto-<slug>-…. During a requested re-mirror, verify changes against the source before updating shared tokens. Recheck affected pages.
 3. Check get_font_family_info before styling text. Verify the stored font with get_computed_styles after the first text write.
 4. Give a layer-name to each element that a person can point at. Never leave Frame 12.
-5. Build with existing components and change instances with update_props or slots. In files without components, use plain layers unless the user asks for components.
+5. Reuse components. Check the parent before editing an inner layer. Change a prop or supplied slot on the instance. In a plain file, introduce components only on request.
 
 6 · Code and mirror                                          mirrored
 1. The code is the source of truth. Mirror from the running product, and compare each board with it by screenshot.
 2. Update the manifest in the same change as the board.
 3. For code use export_jsx for boards, export_jsx_component for definitions, get_computed_styles and get_fill_image. Verify linked exports in the repo.
-4. Changing a definition changes its instances across pages. Keep prototype changes out of definitions used on code-owned pages.
+4. Only a requested re-mirror may change definitions used by code-owned pages. Keep prototype changes separate.
 
 7 · Safety and end
 1. Delete or replace layers with delete_nodes or write_jsx only if this session made every layer removed, including slot contents. Fix mistakes in place.
-2. Preserve existing overrides unless asked to change them. When editing a definition with write_jsx_component, keep each element's $id.
+2. Preserve overrides unless asked to change them. Check uses across pages before editing a definition. Keep each element's $id and each list item's stable key.
 3. Read ignoredStyles after each update_styles call. A style in that list did not apply. Report each style in removedStyles on a node that your session did not make.
 4. At the end, call finish_working_on_nodes with the boards you changed. Then give one line per page: what you added, where, and what is still open.
 5. Never show a node id to a person.

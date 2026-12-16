@@ -1,63 +1,74 @@
 # Components and instances
 
-Read the relevant topics with `get_guide` before each kind of work. Paper lists definitions in the [Components tab](https://paper.design/docs/components). Click or drag one to place an instance. The `02 · Components` page holds examples. Editing an example changes only that instance.
+Use the [Paper Components tab](https://paper.design/docs/components) to browse definitions. A sheet shows examples. Placing an instance, editing its definition and updating linked code are three separate operations. Follow the request through the relevant sections below. For a complete example with two instances, see [Delivery notice](component-example.md).
 
-## Use an instance
+## Choose the target
 
-Load `components/using` before editing a design that has components or placing, changing or removing instances. In a file with none, build plain layers, use `duplicate_nodes` for copies and offer to convert repeated blocks. Only introduce components there on request (L5).
+Load `components/using` with `get_guide` before editing a file with components or placing an instance. Start with the smallest scope that satisfies the request. “Change this card” affects the selected card. “Change the Card default” affects its definition. If the intended scope is unclear and other screens would change, ask before a shared edit.
 
-1. Find the definition in `get_basic_info.components`. Read its code and props with `get_jsx_component({ fileId, componentId })`. On a placed instance, `get_node_info` lists declared props and `get_jsx` shows what it passes.
-2. Place an instance with `write_jsx`. Import by the returned id and pass the declared props and slots. Here is the `jsx` for a component with a size prop and a children slot.
+1. Look up the definition in `get_basic_info.components`, including definitions with no placements. Match the source link, purpose and props. If two names match, inspect both before choosing.
+2. Follow the selection or comment pin with `get_node_info({ fileId, nodeIds })`. Walk `parentId` to the enclosing instance when the selection is an inner layer. A `codeComponent` node previews a definition. An `instanceOf` node uses one. Both show the declared props. Never use a preview as the destination for a screen's content.
+3. Read the instance with `get_jsx({ fileId, nodeId })` to see the passed props, supplied slots and override comments. Read the definition with `get_jsx_component({ fileId, componentId })` for defaults and code. Compare with `expandInstances: true` on the node to locate the rendered layer. Use expanded JSX for inspection only. Writing either form back loses overrides.
+4. Identify who supplies the value. For example, a button label can be a text prop, a layer in a supplied slot or text drawn by a parent. Check the actual JSX before changing it. A `renderedBy` match points to the parent rendering that use. Follow the parent's inputs first.
 
-   ```tsx
-   import Button from "paper:components/<componentId>";
+If the connected server lacks a required component tool, report the missing operation and preserve the instances. Do not substitute a flattened copy.
 
-   <Button size="sm">
-     <span layer-name="Button label">Download</span>
-   </Button>;
-   ```
+## Place or change one instance
 
-3. For one instance, use `update_props` with its node id in `updates[].nodeIds`. Set values in `props` or restore defaults by name in `resetProps`. Check each result. An invalid prop skips that node's update.
-4. Put content in a slot with `write_jsx`, targeting the instance with `targetNodeId` and the declared `slot` name. Use `insert-children` to append. A slot replacement keeps the instance but removes the old slot content (L9). Edit supplied text in place with `set_text_content`.
-
-In Paper, edit values in the Props panel. Slots stay in layout order and appear undimmed in the layer tree. To clear supplied content and restore the placeholder, right-click the slot container and choose `Reset slots`. This removes content (L9). The MCP has no dedicated slot reset. `resetProps` restores prop defaults and `Reset instance` clears overrides.
+- Place with `write_jsx` in `insert-children` mode on the intended container. Use a single default import per component from `paper:components/<componentId>`. Omit values that should track the default. Reuse an existing placement when resuming interrupted work.
+- Set a value with `update_props({ fileId, updates: [{ nodeIds: [instanceId], props: { size: "sm" } }] })`. Use the actual type and current enum options. To inherit again, use `resetProps: ["size"]` in that update instead of sending the current default or `null`. For a component-valued prop, use an imported identifier in JSX or `{ "$component": "<componentId>" }` as the value in `update_props`.
+- Edit text supplied in a slot in place with `set_text_content` after reading its inline formatting. For new slot content, call `write_jsx` with the instance as `targetNodeId` and the declared name as `slot`. Wrap text in an element. Children go between the tags and named slots take JSX props. `insert-children` appends. Check what is already there first. `replace` keeps the instance but removes the slot's contents, subject to L9.
+- For a nested child produced by code, change the exposed parent setting. When a reusable setting is missing, propose a compatible prop or slot on the parent. Only change the shared definition within scope. Use a direct override for an intentional one-off.
+- For a batch, group only instances with compatible props. Each update applies its sets and resets together per node. An invalid value skips that node and later updates run in order. Check each result, reread failures and retry only missing changes.
 
 ## Preserve overrides
 
-- A direct style or text edit on a layer the component renders overrides the definition and props on that instance. `delete_nodes` hides such a layer and lists it in `hiddenNodeIds`. Use overrides only for deliberate one-offs. Check `[override]` in `get_tree_summary` and `overriddenLayerIds` after `update_props`. Report a blocking override and keep it unless the user asks to change it.
-- To clear one style, restore the value the component renders. `reset_overrides({ fileId, nodeIds })` clears all overrides on each target and its subtree, including sizes and nested prop overrides. Check every affected override first. If a reset would also clear unrelated work, leave it in place and report the conflict. A placed instance keeps its own props and supplied slot content.
-- Keep the instance in place. Replacing it loses its id and overrides. Neither override comments from `get_jsx` nor expanded layers restore them.
-- For an independent frame, right-click the instance in Paper and choose `Detach instance`. It keeps its layers and styles and stops receiving updates. The MCP has no detach tool. Never simulate detaching by writing expanded JSX back.
+Direct edits to rendered styles, text or size can mask prop and definition changes. `delete_nodes` on a rendered layer hides it on that instance and returns `hiddenNodeIds`. Check `[override]` in the tree, the JSX comments and `overriddenLayerIds` after a prop change. Compare the requested field with the rendered result. If an existing override blocks it, report which one and preserve it unless the request covers it.
 
-## Push overrides to the main component
+- To clear one style, restore the value the component renders for those props. Verify the tool marked it cleared.
+- For an authorized reset, choose the smallest layer whose entire subtree may be reset. `reset_overrides({ fileId, nodeIds })` restores text, styles, sizes, names of inner layers, visibility and nested prop overrides. A placed instance keeps its own props, slot content, position and name. If a text reset would also undo an unrelated style, leave both and report the conflict.
+- In Paper, edit values in Props. Supplied slots appear undimmed in the layer tree. `Reset instance` clears overrides. `Reset slots` clears supplied content and restores the placeholder. Check L9 first. `Detach instance` makes an independent frame that keeps today's layers and styles. The MCP has no dedicated detach or slot-reset tool.
 
-Only on request, compare the instance's `get_jsx` override comments and rendered values with `get_jsx_component`. Separate the requested changes from props, slot content and unrelated edits. Follow the shared definition checks below and L5. Edit only the corresponding elements in the definition. Keep local overrides and leave linked code alone.
+## Check every use
 
-Check an instance without that override to see the new default. If needed, use a temporary instance with the same props and slots, then remove it (L9). Check that instances with their own value still show it. The source instance alone can hide a failed change.
+Before a shared edit, load `components/creating`. For an audit, perform only these reads.
+
+1. Run `find_nodes({ fileId, componentId })` without a page or other filters. Separate previews from placements in `matched`. `instanceCount` includes nested instances. `total` also counts definition nodes. For capped results use `byArtboard`, then search each page or subtree with `pageId` or `nodeId`. Reconcile distinct node ids with `total`, including matches outside boards.
+2. Trace parents. If PrimaryButton returns Button as its root, the Button search can match the PrimaryButton node even without `renderedBy`. Read PrimaryButton's code to see what it passes. Check other definitions for imports, component props and conditional branches that currently render nothing. Follow parents to the affected boards, visiting each definition once.
+3. Record the pages, owners, passed values, supplied slots and overrides at risk. Capture affected boards before the change. If coverage is incomplete, report what remains unknown and defer the shared write. Only a requested re-mirror may change a definition used on code-owned pages. See [prototypes](prototypes.md) for isolated changes.
 
 ## Write or change a definition
 
-Load `components/creating` before writing or syncing a definition. In a file using components, reuse and extend what exists, and make new repeated parts and imported code components into definitions. A prototype must isolate any change to a shared definition (`prototypes.md`).
+Load `components/creating`. In a file with components, reuse matching definitions, extend them compatibly and create definitions for new repeated pieces. In a plain file, keep building with layers until the user requests components.
 
-1. Check uses before editing. Search file-wide with `find_nodes({ fileId, componentId })`. `instanceCount` includes nested instances. `total` also counts definition nodes. If results are capped, narrow by `pageId` or `nodeId` using `byArtboard` and the page trees. Reconcile distinct matches with `total`. If coverage is incomplete, report the gap and leave the definition unchanged. Inspect parent code for `renderedBy` matches and for a component that returns the searched component as its root. Check imports and conditional branches that may have no visible match.
-2. Write dependencies first. Pass one module exporting one pure function component to `write_jsx_component`. Return one root, use inline styles, and import only Paper components or shaders. Destructure optional props with inline types. Give new settings defaults that preserve existing instances. Use enums or booleans for variants and JSX slots with editable defaults for main content. Model state with props. Hooks and event handlers do not run.
-3. For a new definition, omit `componentId` and place instances with `createdComponents[0].id`. The write adds nothing to the canvas. For an update, edit the code from `get_jsx_component` with the same `componentId`. Keep each element's `$id` and stable list keys so overrides stay attached. Let Paper assign new ids. If a write drops an override unexpectedly, restore the original element and its `$id`.
-4. Review the affected uses the write reports and screenshot affected boards. For each imported pattern, place a temporary instance without props, check its defaults against the running product, then test a resize or prop edit. Compare default and supplied slot content, including inherited text and icon colours. Remove the temporary instance you made (L9).
+1. Write dependencies first. Supply `write_jsx_component` one JSX module exporting one pure function component. Return one direct root element on every path. Use inline styles and only default imports from Paper components or shaders. Local helpers render inline. Use an imported definition when a child must stay an instance. Model state with props. Hooks, events, browser APIs, external packages and stylesheets cannot drive the preview.
+2. Destructure optional props in the first parameter with inline types, in the order designers should see controls. Give value and component props defaults, except `style`. New defaults must preserve existing instances. Make the no-prop preview recognizable with realistic main content. Preserve intentional empty states and leave optional extras empty.
+3. For a new definition omit `componentId`. Save `createdComponents[0].id` and use it to place instances separately. If the result is uncertain, refresh the file's definitions and compare code before retrying. A definition stays in the file even after its last use disappears.
+4. For an update, [check every use](#check-every-use). Edit fresh `get_jsx_component` source with the same `componentId`. Keep each existing element's `$id` and stable list keys. Paper assigns new ids. Never invent or copy them onto new elements. Keep shared elements across variants and change their styles or layout. Reordering bare text within a parent can move text overrides.
+5. Read the write result. If an override lost its `$id`, restore the original element with that id and recheck before proceeding. The write counts direct placements, so its count can differ from the rendered search. Recheck changed and unchanged variants, overrides and affected boards. For imports, test a fresh instance and one edit or resize per pattern. Compare default and supplied content, including font and SVG colour inheritance. Remove only temporary instances you made.
+
+### Choose controls
+
+- Use strings for text, booleans for switches and literal unions for finite options. Keep variants with shared anatomy in one definition. Split distinct purposes. Put JSDoc directly above the typed prop, one tag per line. Use `@control color` for colour strings or colour lists and `@control image` for image URLs. Pass token colours through unchanged. Component colour props reject `currentColor` and `inherit`. Use HTTPS or data URLs for images in components, props and slots.
+- Use `@label`, `@option` or `@placeholder` when a control needs explanation. Numeric `@min`, `@max`, `@step` and `@unit` guide the panel. Enforce required bounds in the component. Other JSON data can lack a panel control.
+- Use `JSX.Element` for a slot, `JSX.Element[]` for items designers should edit or reorder independently and `Paper.Component` for a replaceable component type with an imported default. Supply item instances when placing the group so each has its own Props controls. Pass selection explicitly to supplied items. For a list rendered by the parent, derive selection and keys from stable item values.
+
+## Push overrides to the main component
+
+On request, isolate the requested differences from slot content, prop values and unrelated overrides. [Check every use](#check-every-use). Edit only the corresponding elements in the definition. Preserve local overrides and existing variants. A user asking for one example's padding everywhere has not asked to copy its label, width or colour too.
+
+Verify an instance without that override and one with its own value. The original can look right even if the change failed. If needed, use a temporary instance with matching props and slots. Report what now applies across pages and what remains local. A design edit leaves linked code unchanged.
 
 ## Extract or migrate
 
-- Load `components/extracting` before converting hand-built layers. Read the selected frames with `get_jsx`. For [several states of the same control](https://paper.design/blog/components), combine them into one definition. Expose values such as label and variant as props and arbitrary content such as a leading icon as a slot. Keep the original appearance as the default.
-- Search across pages for copies by text or style and compare them before writing. Reuse a matching definition. Replace one eligible copy, compare screenshots, then convert the rest in scope and repeat the search. Leave earlier work in place (L9) and report it. If no copy is eligible, verify against a temporary instance and remove it (L9). For in-place conversion in Paper, right-click the frame and choose `Create component` (`⌥⌘K`).
-- Load `components/breaking-changes` before renaming, removing or retyping props, or replacing, merging or splitting components. Check every use as above. Add the new API alongside the old with compatible defaults. Migrate prop values on placed instances with `update_props` and nested uses in their parent definitions. Check rendering at each stage.
-- To switch a placed instance to another definition, `write_jsx` in `replace` mode creates a new id and loses all overrides. Read props, slots and overrides with `get_jsx` first. Swap only when L9 allows it and you can preserve every intended customization. Restore them, verify the board and update tracked ids. Report any uses left behind. Retire the old API only once nothing uses it, including conditional code. Report unused definitions left in the file.
+- Load `components/extracting` before converting hand-built layers. Search across pages by common text and style, then compare several copies using `get_jsx` and screenshots. Separate constants from variable content, layout and states. Reuse an existing definition or combine [related states](https://paper.design/blog/components) into one with props and slots.
+- Convert one eligible copy, compare it in context and then migrate the rest in scope. Repeat the original search and check instance ancestry. L9 protects earlier layers. When none can be replaced, test a temporary placement, keep the originals and report the remaining copies. For in-place conversion in Paper, select the frame and use `Create component` (`⌥⌘K`).
+- Load `components/breaking-changes` before a rename, removal, type change, split, merge or swap. Check every use. Add the new API alongside the old. For example, default `appearance` to `kind`. Move explicit values to `appearance` and reset `kind` in the same update. Migrate nested calls in parent code. Verify after each step. Remove the old API only after checking imports, hidden branches and remaining uses, keeping the original fallback for omitted values.
+- Swapping a placed instance with `write_jsx` in `replace` mode gives it a new id and loses overrides. Proceed only when L9 permits it and all customizations can be preserved. Capture props, slots, overrides and position first. Restore them, compare the result and update tracked ids. Report skipped uses and retired definitions.
 
 ## Link to code
 
-For a request to import just the components, use the project's tokens, exports and rendered examples (`code-to-design.md`). Follow the definition steps above, even for the first requested component in a plain file. Place only the requested examples after verification. Skip a full mirror and its page setup.
-
-Verify the export and a call site or story against the design, including states, styles and context. Check parent and child separately. Use `set_component_link` only for a compatible reusable export. Leave visual references unlinked and report their sources. Read the full link with `get_jsx_component` before updating it. Each write replaces the whole link. Keep applicable fields and use `null` only to unlink. Record the real `exportName` at the import path, even though Paper uses default imports for both named and default exports.
-
-A design request changes Paper alone. Report linked definitions that diverge. Sync only on request. Recheck the link in the target checkout, skipping matches you cannot verify. Merge changes from both sides. Ask before modifying shared code. Leave installed packages untouched. Verify usage before refreshing the whole link. Omit `commit` for uncommitted changes. See `mirroring.md` and `design-to-code.md`.
+For code imports, follow [Import components](code-to-design.md#import-components). For a verified export use [The link back](design-to-code.md#the-link-back). A source link records identity. Only a requested [sync](mirroring.md#sync-a-linked-component) transfers changes. Report divergence after a design edit.
 
 ## One sheet per component
 

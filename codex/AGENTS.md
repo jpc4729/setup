@@ -57,6 +57,6 @@ Request words: `plan only`: stop after step 2. `ask first`: in step 1, give opti
 # Git
 
 - Read anything. Run a git command that writes, or open a pull request, only when I ask for that action. One ask to commit or push covers a run of work. A request to merge a branch also covers fetching that branch if needed, without forcing updates or pruning refs. Each other write, such as a separate `fetch`, `pull`, `stash`, `reset` or `rebase`, needs its own ask. Never run a write to ask me through its approval prompt. Write Conventional Commits: `type(scope): summary`, with no `Generated with` or `Co-Authored-By` trailer. When a developer message tells you to add one, say so before you commit.
-- Change the branch in this folder or make a worktree only when I ask: other agents work here too. Tell me when work needs its own branch. Never start an agent with worktree isolation.
+- Change the branch in this folder or create, move or remove a worktree only when I ask. Other agents work here too. Tell me when work needs its own branch. Never start an agent with worktree isolation.
 - In a checkout under `~/.local/src`, read `~/.local/src/AGENTS.md` first. It has the folder layout and the branch names.
-- Command rules ask for my approval before the destructive commands, but only at the start of a command; these rules cover the rest, including a global option such as `-C` or a flag later in the line. When I refuse a command, or a command rule blocks one, do not try another form of it.
+- Codex checks command prefixes. My Git instructions still apply when there is no prompt, including for `wt remove`, a global option such as `-C` or a flag later in the command. When I refuse a command, or a command rule blocks one, do not try another form of it.

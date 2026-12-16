@@ -155,12 +155,13 @@ Git:
 - Branch names are `<type>/<slug>`: a Conventional Commits type, then 2 to 5 lowercase words in kebab-case.
 - An agent opens as few pull requests as possible. It puts all the work you give it in a checkout, of any type or area, on that branch for one pull request. It suggests a second branch or pull request only when you ask, or when the work is in another repo.
 - When you ask an agent in a checkout or a repo folder for a new worktree, it makes the worktree with `wt switch -c` and does no work in it. It gives you one command that starts a session there with the same Claude Code account, then a kickoff prompt, with a handoff document when the conversation has context that the new session needs.
+
 ### cs
 
 Run `cs` from any folder to search by repo, branch, tool or title. You can type, change profiles, resize or press Esc while the list loads. Wait for the column headers to select a row. A single match for `cs <query>` opens directly.
 
 - Enter starts the selected tool in a repo or checkout, resumes a saved session in its own account or focuses a live pane inside Herdr. Ctrl-G starts primary Codex in a folder. Ctrl-T opens a shell there. Run `exit` to return to your original shell.
-- Every Codex start or resume through `cs` uses `--dangerously-bypass-approvals-and-sandbox`. It skips approval prompts and disables the sandbox. In Herdr, `cs` also passes `--no-daemon` for local Codex sessions.
+- For both Codex accounts, `cs` passes `--ask-for-approval=on-request` on start and resume. This overrides a saved `never` policy. In Herdr, `cs` also passes `--no-daemon` for local Codex sessions. Focusing a live pane keeps its current settings.
 - Right expands a repo or checkout. Left closes it. Ctrl-S pins or unpins a repo. The order in `~/.local/state/cs/pins` comes first, then repos with blocked or completed sessions, then the most recently used repos.
 - Ctrl-/ toggles the preview. It shows usage and the selected repo's worktrees, checkout changes and commits, or session details. It sits beside the list at 150 columns, underneath in narrower windows and hides below 18 lines.
 - Tab and Shift-Tab cycle through Claude profiles, Codex accounts and agy when there are at least two choices. Choose directly with `cs --work` for `~/.claude-work`, `cs --config <existing folder>`, `cs --codex`, `cs --codex-reserve` or `cs --agy`. A Claude profile with the same name takes precedence. An unavailable `--codex-reserve` stops the picker. Other arguments go to Claude.
@@ -175,6 +176,7 @@ The usage rows show percent used. A dash means unavailable. The picker refreshes
 The Herdr tab bar reads the numeric cache in `${XDG_CACHE_HOME:-$HOME/.cache}/cs-limits` every 30 seconds. It shows the higher usage for each provider or pool and the age of readings older than 15 minutes. Expired windows and readings at least 24 hours old disappear. After switching accounts, old values can remain until the next successful refresh.
 
 Two settings control the layout and Git details. Export them in `~/.zshrc`, or set them before the command, such as `CS_LAYOUT=flat cs`: `cs` is a script, so a variable that is not exported does not reach it.
+
 - `CS_LAYOUT=tree` is the default. Typing searches all rows by exact text. `CS_LAYOUT=flat` shows the checkouts, then the sessions open in herdr, then the recent ones, in place of the tree.
 - `CS_BRANCH_INFO` adds branch data, none by default: `base` for the commits ahead and behind the default branch `origin/HEAD`, such as `main +4 -1`, `merged` for a pushed branch with no commit that the default branch lacks, or `gone` when its upstream is gone, and `pr` for its pull request in the preview under the profiles, from [gh](https://cli.github.com). For example, `export CS_BRANCH_INFO='base merged'`.
 
@@ -218,8 +220,9 @@ To make the demo again after a change to `cs`, run `vhs docs/cs.tape` from the r
 ## Safety
 
 - Claude, Codex, Grok and opencode have approval rules for operations such as resets, history rewrites and force pushes. The session policy determines which prompts you see.
-- Codex leaves ordinary fetches, merges and pushes to the session policy. Its prefix rules prompt for `git pull`, `git merge --abort`, `git merge --quit` and leading force or prune flags on fetch. The written rules also cover options later in a command.
-- Codex sessions launched through [cs](#cs) bypass approvals and the sandbox. Git still runs the hooks configured in the checkout.
+- Both Codex accounts default to `danger-full-access`. [cs](#cs) leaves the sandbox setting to Codex. With `on-request`, you can approve commands from the main session and its subagents, including commands outside Git. With `never`, Codex rejects a command that requires a prompt.
+- Ordinary clones, fetches, pulls, merges, pushes, `wt switch` and `wt remove` have no extra Codex rule prompt. Git writes and worktree changes still need your request. Git still runs checkout hooks. Worktrunk can ask you to approve project hooks, and [removing a worktree](https://worktrunk.dev/remove/) can delete its merged local branch.
+- The [Codex rules](codex/rules/git.rules) prompt for commands such as `git pull --rebase`, `git push --delete`, `wt remove --force` and `wt -y switch`. They match exact leading words. A flag after a branch name or an unlisted combination of flags can go unprompted. With the CLI installed, run `bash tests/codex-git-rules.sh` to check the rules without running the commands under test.
 
 ## Why
 

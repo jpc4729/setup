@@ -244,7 +244,8 @@ _cs_launch_agent() {
   local folder=$1 agent=$2
   shift 2
   if [[ $agent == (codex|codex-reserve) ]]; then
-    set -- --dangerously-bypass-approvals-and-sandbox "$@"
+    # A resume can restore a saved "never" policy over the config.toml default.
+    set -- --ask-for-approval=on-request "$@"
     [[ -n ${HERDR_ENV-} ]] && set -- --no-daemon "$@"
   fi
   cd "$folder" && "$agent" "$@"

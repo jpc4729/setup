@@ -134,7 +134,7 @@ grep -Fq "merge codex/config.toml into $reserve/config.toml" "$log" || fail 'dry
 grep -Fq "$reserve/hooks.json" "$log" || fail 'dry run omitted reserve links'
 apply normal || fail 'initial install failed'
 cmp "$repo/herdr/agent-detection/agy.toml" "$herdr/agent-detection/agy.toml" || fail 'agy detection was not installed'
-for helper in cs-agy.py cs-codex.py cs-limits.py codex-reserve; do
+for helper in cs cs-agy.py cs-codex.py cs-limits.py codex-reserve; do
   cmp "$repo/bin/$helper" "$fixture_home/.local/bin/$helper" || fail "$helper was not installed"
 done
 [[ "$(state "$live")" == *:600 && ! -e "$live.bak" ]] || fail 'first file was not private or got a backup'
@@ -417,6 +417,7 @@ if apply normal; then fail 'invalid source TOML was accepted'; fi
 
 # Upgrade an existing home with the shipped settings, roles and skill.
 cp "$repo/codex/config.toml" "$fixture/codex/"
+cp -R "$repo/codex/rules" "$repo/codex/AGENTS.md" "$fixture/codex/"
 cp "$repo/herdr/config.toml" "$fixture/herdr/"
 printf '%s\n' '[ui]' 'local = true' 'tab_bar_right = [{type = "hostname"}]' > "$herdr/config.toml"
 for tool in claude codex grok opencode; do
@@ -431,6 +432,12 @@ printf '%s\n' 'model = "old"' 'review_model = "old"' 'model_reasoning_effort = "
   '[plugins."paper-desktop@paper"]' 'enabled = false' '[projects.personal]' 'trust_level = "trusted"' > "$live"
 printf '%s\n' '[projects.reserve]' 'trust_level = "untrusted"' '[[skills.config]]' 'name = "local"' 'enabled = true' > "$reserve/config.toml"
 apply normal || fail 'agent upgrade failed'
+for home in "$primary" "$reserve"; do
+  yq -p toml -o json -e '.approval_policy == "on-request" and .sandbox_mode == "danger-full-access"' "$home/config.toml" > /dev/null ||
+    fail "expected on-request approvals and full access in $home"
+  cmp "$repo/codex/rules/git.rules" "$home/rules/git.rules" || fail "missing Git rules in $home"
+  cmp "$repo/codex/AGENTS.md" "$home/AGENTS.md" || fail "missing Codex instructions in $home"
+done
 yq -p toml -o json '.' "$herdr/config.toml" | jq -e '
   .ui.local and (.ui.tab_bar_right | length == 3 and
     .[0].command == "~/.config/herdr/status.sh" and

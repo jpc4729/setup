@@ -21,7 +21,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 THREAD = "01234567-89ab-7def-8123-456789abcdef"
 CONVERSATION = "12345678-89ab-4def-8123-456789abcdef"
-CODEX_BYPASS = "--dangerously-bypass-approvals-and-sandbox"
+CODEX_APPROVAL = "--ask-for-approval=on-request"
 
 
 def account(used, saved):
@@ -348,8 +348,8 @@ def test(root):
     assert not log.exists()
 
     for session, flags in (
-        (env, [CODEX_BYPASS]),
-        ({**env, "HERDR_ENV": "1"}, ["--no-daemon", CODEX_BYPASS]),
+        (env, [CODEX_APPROVAL]),
+        ({**env, "HERDR_ENV": "1"}, ["--no-daemon", CODEX_APPROVAL]),
     ):
         case(
             ["codex", str(checkout), None, *flags],
@@ -364,7 +364,7 @@ def test(root):
         )
     # The codex row: --codex or tab selects it, and Enter starts Codex with none of
     # the claude args. A Claude resume keeps the profile that owns it, with no copy.
-    start_codex = ["codex", str(checkout), None, CODEX_BYPASS]
+    start_codex = ["codex", str(checkout), None, CODEX_APPROVAL]
     case(start_codex, ("--codex", "--verbose"), b"\r")
     case(start_codex, ("--work", "--verbose"), b"\t\r")
     case(
@@ -421,7 +421,7 @@ def test(root):
     launcher = bin_dir / "codex-reserve"
     launcher.symlink_to(REPO / "bin/codex-reserve")
     inherited = {**env, "CODEX_HOME": str(reserve)}
-    start_primary = ["codex", str(checkout), str(primary), CODEX_BYPASS]
+    start_primary = ["codex", str(checkout), str(primary), CODEX_APPROVAL]
 
     def unavailable():
         blocked = subprocess.run(
@@ -471,16 +471,16 @@ def test(root):
         (THREAD, "codex-reserve", "Codex-reserve · Reserve thread"),
     ], found
     case(
-        ["codex", str(nested), str(primary), CODEX_BYPASS, "resume", THREAD],
+        ["codex", str(nested), str(primary), CODEX_APPROVAL, "resume", THREAD],
         ("Known Codex thread", "--codex-reserve"),
         env=inherited,
     )
     case(
-        ["codex", str(nested), str(reserve), "--no-daemon", CODEX_BYPASS, "resume", THREAD],
+        ["codex", str(nested), str(reserve), "--no-daemon", CODEX_APPROVAL, "resume", THREAD],
         ("Reserve thread", "--codex"),
         env={**env, "HERDR_ENV": "1"},
     )
-    start_reserve = ["codex", str(checkout), str(reserve), CODEX_BYPASS]
+    start_reserve = ["codex", str(checkout), str(reserve), CODEX_APPROVAL]
     case(
         start_reserve,
         ("--codex-reserve", "--verbose"),
@@ -516,7 +516,7 @@ def test(root):
     # The tree shows a separate repo row once it has two checkouts.
     (checkout.parent / "feature").mkdir()
     env["CS_LAYOUT"] = "tree"
-    case(["codex", str(checkout.parent), None, CODEX_BYPASS], key=b"\x07")
+    case(["codex", str(checkout.parent), None, CODEX_APPROVAL], key=b"\x07")
 
     (tmp / "open").touch()
     action = subprocess.check_output(

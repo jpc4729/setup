@@ -140,6 +140,14 @@ esac
             before = summaries.read_bytes()
             assert (found := run("history")) == expected, (found, expected)
             assert summaries.read_bytes() == before
+            # Exact takes the sessions of the folder itself, which needs no Git
+            # checkout, and not those of its subfolders.
+            notes = home / "notes"
+            (notes / "sub").mkdir(parents=True)
+            add(6000, notes, last_modified_time="1970-01-01T00:00:02Z")
+            add(6001, notes / "sub")
+            db.commit()
+            assert (found := run(dirs=["--exact", notes])) == f"{session_id(6000)}\t{notes}\t2\tTitle\n", found
             db.execute("BEGIN EXCLUSIVE")
             assert run() == ""
         assert run(dirs=[]) == ""

@@ -104,18 +104,30 @@ def fake(tool, args):
         print(json.dumps([tool, os.getcwd(), profile, *args]), file=log)
 
 
-def run_picker(command, env, args=(), key=b"", ready=lambda output: True, expected_exit=0):
-    """Runs cs in a terminal and types key once fzf shows and ready(output) is true."""
+def run_picker(
+    command,
+    env,
+    args=(),
+    key=b"",
+    ready=lambda output: True,
+    expected_exit=0,
+    cwd=None,
+    pointer="▌",
+):
+    """Runs cs in a terminal, in cwd if given, and types key once fzf shows its
+    pointer and ready(output) is true."""
     pid, tty = pty.fork()
     if not pid:
         fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 150, 0, 0))
+        if cwd:
+            os.chdir(cwd)
         os.execve(command, ["cs", *args], env)
 
     output = b""
     deadline = time.monotonic() + 15
     try:
         while time.monotonic() < deadline:
-            if key and "▌".encode() in output and ready(output):
+            if key and pointer.encode() in output and ready(output):
                 os.write(tty, key)
                 key = b""
             if not select.select([tty], [], [], 0.05)[0]:
@@ -206,11 +218,13 @@ def test(root):
         command=bin_dir / "cs",
         env=env,
         ready=lambda output: True,
+        cwd=None,
+        pointer="▌",
     ):
         def loaded(output):
             return not any(Path(env["TMPDIR"]).glob("*/loading")) and ready(output)
 
-        run_picker(command, env, args, key, loaded)
+        run_picker(command, env, args, key, loaded, cwd=cwd, pointer=pointer)
         got = (
             [json.loads(line) for line in log.read_text().splitlines()]
             if log.exists()
@@ -305,6 +319,75 @@ def test(root):
                 any(short.glob("*/ended")) and prompt in output
             ),
         )
+
+    # cs --here works in any folder: Enter starts the profile with the lowest use
+    # there, with the claude args, and Enter on a saved session of the folder
+    # resumes it with its owner. Esc starts nothing.
+    here = root / "here"
+    notes = here / "my notes"
+    notes.mkdir(parents=True)
+    for home_name, used in (("high", 60), ("low", 20)):
+        state = here / f".claude-{home_name}/.claude.json"
+        state.parent.mkdir()
+        state.write_text(json.dumps(account(used, time.time())))
+    saved = (
+        here
+        / ".claude-high/projects"
+        / re.sub(r"[^a-zA-Z0-9]", "-", str(notes))
+        / "here-id.jsonl"
+    )
+    transcript(saved, notes, "Tidy the notes")
+    here_env = {**env, "HOME": str(here)}
+
+    def on_low(output):
+        """The session shows, and the pointer has moved from high to low."""
+        last = output[output.rfind("▸".encode()) :][:120]
+        return b"Tidy the notes" in output and b"low" in last
+
+    case(
+        ["claude", str(notes), str(here / ".claude-low"), "--verbose"],
+        ("--here", "--verbose"),
+        b"\r",
+        env=here_env,
+        cwd=notes,
+        pointer="▸",
+        ready=on_low,
+    )
+    # Down from low passes the SESSIONS title, which Enter skips, to the session.
+    case(
+        ["claude", str(notes), str(here / ".claude-high"), "--resume", "here-id"],
+        ("--here",),
+        b"\x1b[B\x1b[B\r",
+        env=here_env,
+        cwd=notes,
+        pointer="▸",
+        ready=on_low,
+    )
+    run_picker(
+        bin_dir / "cs",
+        here_env,
+        ("--here",),
+        key=b"\x1b",
+        expected_exit=1,
+        cwd=notes,
+        pointer="▸",
+    )
+    assert not log.exists()
+    # With no profile and no session there is nothing to ask.
+    empty = root / "empty"
+    empty.mkdir()
+    nothing = subprocess.run(
+        [bin_dir / "cs", "--here"],
+        env={**env, "HOME": str(empty)},
+        cwd=empty,
+        capture_output=True,
+        text=True,
+        timeout=10,
+        check=False,
+    )
+    assert nothing.returncode == 1, nothing
+    assert nothing.stderr == "cs: no profile to start\n", nothing
+    assert not log.exists()
 
     case(
         ["claude", str(checkout), str(profile), "--verbose"],
@@ -464,11 +547,14 @@ def test(root):
     unavailable()
     (bin_dir / "codex").symlink_to(fake_tool)
 
-    # Both homes have the same thread ID in the same checkout.
+    # Both homes have the same thread ID in the same checkout. The title starts
+    # with the Codex mark, and ACCT names only the reserve account.
     found = rows(env)
-    assert sorted((row[1], row[4], row[10]) for row in found if row[0] == "x") == [
-        (THREAD, "codex", "Codex · Known Codex thread"),
-        (THREAD, "codex-reserve", "Codex-reserve · Reserve thread"),
+    assert sorted(
+        (row[1], row[4], row[10], row[16]) for row in found if row[0] == "x"
+    ) == [
+        (THREAD, "codex", "⬡ Known Codex thread", ""),
+        (THREAD, "codex-reserve", "⬡ Reserve thread", "reserve"),
     ], found
     case(
         ["codex", str(nested), str(primary), CODEX_APPROVAL, "resume", THREAD],

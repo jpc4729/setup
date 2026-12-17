@@ -310,7 +310,6 @@ codex_reserve
 copy claude "$HOME/.claude"
 copy codex "$HOME/.codex"
 copy grok "$HOME/.grok"
-copy opencode "$HOME/.config/opencode"
 copy src "$HOME/.local/src"
 
 # Every tool's rules run checks through quiet, so it must be on PATH.
@@ -346,14 +345,18 @@ fi
 # The app writes every other file in its folder.
 copy herdr-app "$HOME/.config/herdr-app"
 # The repos layout is the app's shipped main layout with repo-spaces in place of
-# spaces, made from the app's own copy so that its updates reach it at the next
-# install. The app writes main.json at its first start.
+# the spaces part of its sheet-side sidebar, and Ghostty's 4 px terminal padding,
+# made from the app's own copy so that its updates reach it at the next install.
+# The app writes main.json at its first start.
 herdr_main="$HOME/.config/herdr-app/layouts/main.json"
 if [[ -n "$dry" ]]; then
   echo "make $HOME/.config/herdr-app/layouts/repos.json from $herdr_main"
 elif [[ -f "$herdr_main" ]]; then
-  if jq 'if [.. | objects | select(.id == "spaces" and .content.mod == "spaces")] | length == 1
-    then (.. | objects | select(.id == "spaces") | .content.mod) = "repo-spaces"
+  if jq 'def spaces: .. | objects | select(.id == "spaces" and .content.mod? == "sheet-side" and .content.props.part? == "spaces");
+    if [spaces] | length == 1
+    then (spaces | .content) = {"mod": "repo-spaces"}
+      | (.. | objects | select(has("terminal_padding")) | .terminal_padding) = [4, 4]
+      | .terminal_padding = [4, 4]
     else error("no one spaces block") end' "$herdr_main" > "$herdr_main.repos"; then
     mv "$herdr_main.repos" "${herdr_main%/*}/repos.json"
   else
@@ -414,8 +417,7 @@ fetch_pinned ui-ux-pro-max f823ab5fb970de820e5a0626a0786aba9aee0543 nextlevelbui
 # Skills you start by name. The `user-invocable-only` entries of Claude's
 # skillOverrides are the one list. Codex and Grok have no such setting,
 # so each installed copy gets the flag each one honors: `disable-model-invocation`
-# for Grok, `policy.allow_implicit_invocation` for Codex. opencode
-# denies the same names in opencode.jsonc.
+# for Grok, `policy.allow_implicit_invocation` for Codex.
 while IFS= read -r name; do
   skill="$HOME/.agents/skills/$name"
   if [[ -n "$dry" ]]; then

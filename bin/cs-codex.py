@@ -139,9 +139,12 @@ def thread_pages(server):
             params["cursor"] = cursor
 
 
-def recent_threads(folders):
-    checkouts = {Path(folder) for folder in folders}
-    roots = checkouts | {path.parent for path in checkouts}
+def recent_threads(folders, exact):
+    given = {Path(folder) for folder in folders}
+    # Exact keeps only the threads of the folders themselves, so that those of a
+    # parent or a subfolder do not count toward the limit.
+    roots = given if exact else given | {path.parent for path in given}
+    checkouts = set() if exact else given
     codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     locks = codex_home / "thread-writer-locks"
     rows = {}
@@ -186,13 +189,15 @@ def interrupted(signum, _frame):
     raise KeyboardInterrupt
 
 
-def main(folders):
+def main(args):
+    exact = args[:1] == ["--exact"]
+    folders = args[1:] if exact else args
     if not folders:
         return
     signal.signal(signal.SIGALRM, interrupted)
     signal.signal(signal.SIGTERM, interrupted)
     try:
-        for stamp, thread_id, cwd, title in recent_threads(folders):
+        for stamp, thread_id, cwd, title in recent_threads(folders, exact):
             sys.stdout.buffer.write(f"{thread_id}\t{cwd}\t{stamp}\t{title}\n".encode())
     except (KeyboardInterrupt, OSError, ValueError):
         pass

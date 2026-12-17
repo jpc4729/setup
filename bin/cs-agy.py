@@ -48,8 +48,10 @@ def idle_sessions():
     return {key for key in idle if idle[key]}
 
 
+# Exact takes only a session of a folder itself, which need not be a Git
+# checkout, so that those of its subfolders do not count toward the limit.
 @cache
-def workspace(raw, checkouts):
+def workspace(raw, checkouts, exact):
     uris = json.loads(raw)
     if not isinstance(uris, list) or len(uris) != 1 or not isinstance(uris[0], str):
         return None
@@ -60,12 +62,12 @@ def workspace(raw, checkouts):
     path = Path(cwd)
     if not cwd.isprintable() or ".." in path.parts:
         return None
-    roots = checkouts.intersection((path, *path.parents))
+    roots = checkouts.intersection((path,) if exact else (path, *path.parents))
     if len(roots) != 1:
         return None
     (root,) = roots
     git = root / ".git"
-    if root.is_symlink() or not (git.is_dir() or git.is_file()):
+    if root.is_symlink() or not (exact or git.is_dir() or git.is_file()):
         return None
     if path.is_dir() and path.resolve(strict=True).is_relative_to(root.resolve(strict=True)):
         return root, path
@@ -80,7 +82,7 @@ def session_title(title, preview):
     return "Agy session"
 
 
-def recent_sessions(checkouts):
+def recent_sessions(checkouts, exact):
     state = Path.home() / ".gemini/antigravity-cli"
     summaries = state / "conversation_summaries.db"
     if not summaries.is_file() or summaries.is_symlink():
@@ -117,7 +119,7 @@ def recent_sessions(checkouts):
     counts = Counter()
     for updated, key, raw, title, preview in sorted(rows, reverse=True):
         try:
-            target = workspace(raw, checkouts)
+            target = workspace(raw, checkouts, exact)
             if not target:
                 continue
             root, cwd = target
@@ -132,12 +134,14 @@ def recent_sessions(checkouts):
         yield updated, key, cwd, session_title(title, preview)
 
 
-def main(folders):
+def main(args):
+    exact = args[:1] == ["--exact"]
+    folders = args[1:] if exact else args
     # One alarm covers the CLI, the index and the filesystem checks.
     signal.signal(signal.SIGALRM, timed_out)
     try:
         signal.alarm(TIMEOUT)
-        for updated, key, cwd, title in recent_sessions(frozenset(map(Path, folders))):
+        for updated, key, cwd, title in recent_sessions(frozenset(map(Path, folders)), exact):
             row = f"{key}\t{cwd}\t{int(updated.timestamp())}\t{title}\n"
             sys.stdout.buffer.write(row.encode())
     finally:

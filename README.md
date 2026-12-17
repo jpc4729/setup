@@ -1,6 +1,6 @@
 # setup
 
-My agent setup, Claude Code first. I build and tune it in Claude Code. Codex, Grok and opencode follow its rules, subagents and skills, each in its own syntax and on its analogous models. Grok is the unified Grok Build CLI 2.x. This setup does not configure the Grok Build desktop app, formerly Cursor.
+My agent setup, Claude Code first. I build and tune it in Claude Code. Codex and Grok follow its rules, subagents and skills, each in its own syntax and on its analogous models. Grok is the unified Grok Build CLI 2.x. This setup does not configure the Grok Build desktop app, formerly Cursor.
 
 ```text
         CLAUDE CODE SUBAGENTS · FABLE 5.2 + OPUS 5.5 + SONNET 5.5 + HAIKU 5.5
@@ -39,21 +39,21 @@ My agent setup, Claude Code first. I build and tune it in Claude Code. Codex, Gr
 
 - `claude/` is the reference. A change starts there, and each other tool copies it in its own syntax. Until a tool copies it, that tool keeps its earlier text: the review by size and its Stop hook, `plan-build.md`, the reviewer's two passes and deep mode, and the rules that `CLAUDE.md` dropped because a hook or a tool already gives them are in `claude/` only for now.
 - Claude's ask list is the starting point for the other tools. See [Safety](#safety) for the Codex exceptions.
-- All four tools have `scout`, `worker`, `verifier`, `planner`, `researcher`, `designer`, `reviewer` and `browser`. Only Claude Code has `clerk` and lets a subagent start another agent.
+- All three tools have `scout`, `worker`, `verifier`, `planner`, `researcher`, `designer`, `reviewer` and `browser`. Only Claude Code has `clerk` and lets a subagent start another agent.
 - Each tool gives each role its analogous model:
 
 ```text
-role        Claude Code          Codex                   Grok               opencode
-main        Opus 5.5 · high       GPT-6.3 Astra · xhigh   grok-4.7 · xhigh   glm-5.3-flash · high
-scout       Opus 5.5 · medium     GPT-6.3 Astra · high    grok-4.7 · high    glm-5.3-flash · high
-worker      Opus 5.5 · high       GPT-6.3 Astra · xhigh   grok-4.7 · xhigh   glm-5.3 · high
-verifier    Opus 5.5 · xhigh      GPT-6.3 Astra · xhigh   grok-4.7 · xhigh   glm-5.3 · high
-planner     Fable 5.2 · high      GPT-6.3 Astra · xhigh   grok-4.7 · xhigh   glm-5.3 · high
-clerk       Haiku 5.5 · high      none                    none               none
-researcher  Opus 5.5 · high       GPT-6.3 Astra · high    grok-4.7 · high    glm-5.3-flash · high
-designer    Opus 5.5 · high       GPT-6.3 Astra · high    grok-4.7 · high    glm-5.3 · high
-reviewer    Opus 5.5 · high       GPT-6.3 Astra · xhigh   grok-4.7 · xhigh   glm-5.3 · high
-browser     Sonnet 5.5 · high     GPT-6.3 Astra · high    grok-4.7 · high    glm-5.3-flash · high
+role        Claude Code          Codex                   Grok
+main        Opus 5.5 · high       GPT-6.3 Astra · xhigh   grok-4.7 · xhigh
+scout       Opus 5.5 · medium     GPT-6.3 Astra · high    grok-4.7 · high
+worker      Opus 5.5 · high       GPT-6.3 Astra · xhigh   grok-4.7 · xhigh
+verifier    Opus 5.5 · xhigh      GPT-6.3 Astra · xhigh   grok-4.7 · xhigh
+planner     Fable 5.2 · high      GPT-6.3 Astra · xhigh   grok-4.7 · xhigh
+clerk       Haiku 5.5 · high      none                    none
+researcher  Opus 5.5 · high       GPT-6.3 Astra · high    grok-4.7 · high
+designer    Opus 5.5 · high       GPT-6.3 Astra · high    grok-4.7 · high
+reviewer    Opus 5.5 · high       GPT-6.3 Astra · xhigh   grok-4.7 · xhigh
+browser     Sonnet 5.5 · high     GPT-6.3 Astra · high    grok-4.7 · high
 ```
 
 - Grok's subagents use its default model and set only the effort. A second verifier in a two-model check runs on `grok-4.6`.
@@ -70,7 +70,7 @@ cd setup
 ./install.sh
 ```
 
-- First, edit the models, login and themes in `claude/settings.json`, `codex/config.toml`, `grok/config.toml` and `opencode/opencode.jsonc`. They are mine. If you change the Codex model or effort, update `codex/AGENTS.md` and `tests/install-settings.sh` to match.
+- First, edit the models, login and themes in `claude/settings.json`, `codex/config.toml` and `grok/config.toml`. They are mine. If you change the Codex model or effort, update `codex/AGENTS.md` and `tests/install-settings.sh` to match.
 - Put `~/.local/bin` on your PATH, before the folder of the real `agent-browser`. Every tool runs its checks through `quiet`, and `agent-browser` runs through the wrapper that keeps its browsers from stalling the Mac.
 - If your `~/.zshrc` aliases `rm`, `cp` or `mv` to `-i`, set those aliases only in a terminal, such as inside `if [[ -t 0 && -z ${CLAUDECODE-}${AI_AGENT-} ]]; then ... fi`. Agents load your aliases, and an agent's `rm <file>` then waits at `remove <file>?` until it times out.
 - Export `CONTEXT7_API_KEY`. Both Codex accounts read it from the environment. A nonblank value takes precedence over an existing local header.
@@ -94,7 +94,7 @@ cd setup
 - Copies `src/AGENTS.md` into `~/.local/src`, and merges `worktrunk/config.toml` into `~/.config/worktrunk/config.toml`.
 - Merges `herdr/config.toml` into `~/.config/herdr/config.toml`, and copies `herdr/status.sh` beside it. Run `herdr server reload-config` to load it in a running herdr. Copies the `repo-label` plugin into `~/.config/herdr/plugins` and links it: each workspace in `~/.local/src/<owner>/<repo>/<folder>` gets the label `<repo>`, not herdr's `main` or branch folder. When the workspace leaves `~/.local/src`, it gets herdr's label for its folder again. A name you give a workspace stays. The plugin also lists the agent sessions of each workspace under its branch in the spaces list, one row each with its state symbol and the title that the agent sets, such as the Claude Code session title, and up to 4 rows, the last `+N more`. It puts each title in the top border of its pane, and the config frames a lone pane too so that it has one; a name you give a pane with `herdr pane rename` stays. It keeps the workspaces of one repo together in the list, and one you drag out of its block goes back. A title changes when its session changes state, such as at the end of a turn, because herdr runs no plugin hook when only a title changes. herdr groups only the workspaces that `herdr worktree` opens, so the plugin does this in place of collapsible groups. `herdr plugin disable local.repo-label` turns it off.
 - Installs [agy detection rules](herdr/agent-detection/agy.toml) for compact approval prompts. The local manifest replaces the upstream one. After an update, run `herdr server reload-agent-manifests`. See [Herdr issue 6141](https://github.com/herdrdev/herdr/issues/6141).
-- Copies `herdr-app/` into `~/.config/herdr-app` for the Herdr desktop app, a separate program from herdr, and makes its `repos` layout from the app's own `main` layout, with the `repo-spaces` sidebar mod in place of the spaces list. The app must have started once, so that `main` is there; then each install makes the layout again, and the app's updates to `main` reach it. In that sidebar, each repo in `~/.local/src` is a row that folds, with its spaces under it and each agent session under its space, with its state and its live title. A folded repo shows its most urgent state and its session count, and a space that you move out of its repo goes back. It has no machine headers, no git ahead and behind counts, and no drag. Show the layout once with `herdr-app do layout.switch '{"name":"repos"}'`. Agents that you start in herdr do not show in the app, and the other way around.
+- Copies `herdr-app/` into `~/.config/herdr-app` for the Herdr desktop app, a separate program from herdr, and makes its `repos` layout from the app's own `main` layout, with the `repo-spaces` sidebar mod in place of the spaces list. The app must have started once, so that `main` is there; then each install makes the layout again, and the app's updates to `main` reach it. In that sidebar, each repo in `~/.local/src` is a row that folds, with its spaces under it and each agent session under its space, with its state and its live title. Unnamed local spaces that each have a session share a row when they would read the same: by checkout in a repo, else by root folder and branch. A top-level row with sessions folds with its arrow. The `+` at the right of each repo row and top-level row opens `cs --here` there, in a new tab of the row's space: in the repo's `main` (or `master`) checkout, else its first, or in the row's folder. A folded repo shows its most urgent state and its session count, and a space that you move out of its repo goes back. It has no machine headers, no git ahead and behind counts, and no drag. Show the layout once with `herdr-app do layout.switch '{"name":"repos"}'`. Agents that you start in herdr do not show in the app, and the other way around.
 - On macOS, writes the managed-hooks-only policy from `codex/requirements.toml` as an ordinary preference. [Codex requires a forced preference](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/config/src/loader/macos.rs#L161-L187) to enforce it.
 - Fetches Emil Kowalski's skills into `~/.local/share/emil-kowalski-ui-skills` and the UI UX Pro Max skill into `~/.local/share/ui-ux-pro-max`, each pinned to one commit: the copies that the `ui-refs` skill reads. It fetches a copy again only when its pin in `install.sh` changes.
 
@@ -107,7 +107,6 @@ claude/            → ~/.claude             the reference: rules, settings, nin
 codex/             → ~/.codex              rules, config, eight agents, policy, command rules
                    → ~/.codex-reserve      same managed config and shared files, separate Codex login
 grok/              → ~/.grok               rules, config, eight agents
-opencode/          → ~/.config/opencode    rules, config, eight agents
 skills/my-skills/  → ~/.agents/skills      skills I wrote or adapted
 skills/vendored/   → ~/.agents/skills      vendored skills, pinned in skills-lock.json
 bin/quiet          → ~/.local/bin/quiet    one line on a pass, full output on a failure
@@ -164,8 +163,10 @@ Run `cs` from any folder to search by repo, branch, tool or title. You can type,
 - For both Codex accounts, `cs` passes `--ask-for-approval=on-request` on start and resume. This overrides a saved `never` policy. In Herdr, `cs` also passes `--no-daemon` for local Codex sessions. Focusing a live pane keeps its current settings.
 - Right expands a repo or checkout. Left closes it. Ctrl-S pins or unpins a repo. The order in `~/.local/state/cs/pins` comes first, then repos with blocked or completed sessions, then the most recently used repos.
 - Ctrl-/ toggles the preview. It shows usage and the selected repo's worktrees, checkout changes and commits, or session details. It sits beside the list at 150 columns, underneath in narrower windows and hides below 18 lines.
-- Tab and Shift-Tab cycle through Claude profiles, Codex accounts and agy when there are at least two choices. Choose directly with `cs --work` for `~/.claude-work`, `cs --config <existing folder>`, `cs --codex`, `cs --codex-reserve` or `cs --agy`. A Claude profile with the same name takes precedence. An unavailable `--codex-reserve` stops the picker. Other arguments go to Claude.
+- Tab and Shift-Tab cycle through Claude profiles, Codex accounts and agy when there are at least two choices. Choose directly with `cs --work` for `~/.claude-work`, `cs --config <existing folder>`, `cs --codex`, `cs --codex-reserve` or `cs --agy`. A Claude profile with the same name takes precedence, but `here` and `config` are `cs` options: use `cs --config <path>` for `~/.claude-here` or `~/.claude-config`. An unavailable `--codex-reserve` stops the picker. Other arguments go to Claude.
 - The initial choice is the Claude profile with the lowest peak usage across the five-hour and weekly windows. `default` means `~/.claude`. Tab or a flag fixes the choice. A saved Claude session keeps its profile unless you select a different Claude home. In that case `cs` copies its transcript, subagents and tool results to that home. The original stays. A newer copy stays in place and a conflicting copy stops the resume.
+- Each session title and profile name starts with a dot in the color of its tool: orange for Claude, light blue for Codex and blue for agy. A search for a tool or account name, such as `codex-reserve`, finds its sessions, and ACCT shows `reserve` for the second Codex account.
+- `cs --here` works in any folder. It lists the profiles and tools with their usage, with the cursor on the profile that `cs` would preselect or that a flag selects. Under them, SESSIONS lists the saved Claude, Codex and agy sessions of that folder itself, newest first, up to 30 of each tool, also when the folder is not a Git checkout. Usage refreshes while it is open, and the cursor follows the new preselection until you move it. Enter on a profile starts it in the current folder, with any other arguments for Claude. Enter on a session resumes it as `cs` does, and Tab picks the profile of a Claude session. Esc, or nothing to pick, starts nothing. The `+` on a Herdr desktop app sidebar row runs it.
 
 ![The picker shows example usage, expands a repo and checkout, finds a login session and opens its folder in a shell.](docs/cs.gif)
 
@@ -219,7 +220,7 @@ To make the demo again after a change to `cs`, run `vhs docs/cs.tape` from the r
 
 ## Safety
 
-- Claude, Codex, Grok and opencode have approval rules for operations such as resets, history rewrites and force pushes. The session policy determines which prompts you see.
+- Claude, Codex and Grok have approval rules for operations such as resets, history rewrites and force pushes. The session policy determines which prompts you see.
 - Both Codex accounts default to `danger-full-access`. [cs](#cs) leaves the sandbox setting to Codex. With `on-request`, you can approve commands from the main session and its subagents, including commands outside Git. With `never`, Codex rejects a command that requires a prompt.
 - Ordinary clones, fetches, pulls, merges, pushes, `wt switch` and `wt remove` have no extra Codex rule prompt. Git writes and worktree changes still need your request. Git still runs checkout hooks. Worktrunk can ask you to approve project hooks, and [removing a worktree](https://worktrunk.dev/remove/) can delete its merged local branch.
 - The [Codex rules](codex/rules/git.rules) prompt for commands such as `git pull --rebase`, `git push --delete`, `wt remove --force` and `wt -y switch`. They match exact leading words. A flag after a branch name or an unlisted combination of flags can go unprompted. With the CLI installed, run `bash tests/codex-git-rules.sh` to check the rules without running the commands under test.

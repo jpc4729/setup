@@ -97,7 +97,7 @@ sessions = false
 
 # Grok still discovers plugins under ~/.claude/plugins/ (no compat cell). Keep
 # `enabled` empty so that cache cannot register MCP. Context7 and Paper are
-# native HTTP below — one registration per host, same as opencode.
+# native HTTP below, one registration per host.
 #
 # ${CONTEXT7_API_KEY} expands at load from the environment.
 # Paper answers on loopback only while Paper Desktop has a file open.

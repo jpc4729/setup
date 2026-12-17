@@ -10,9 +10,9 @@ The same flow for every task. A small task skips the plan.
  you: "do X", or paste findings
         |
         v
-+----------------+   facts, then 1 round of questions
-| 1. Understand  |   with Claude's picks; it goes on,
-+----------------+   or waits if a wrong pick is costly
++----------------+   resolve ambiguity and make reversible
+| 1. Understand  |   choices within scope. Group questions
++----------------+   that need your input or approval
         |
         v
 +----------------+   only for 2+ parts: planner writes

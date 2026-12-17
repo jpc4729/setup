@@ -25,6 +25,14 @@
 # claude arg, so `cs -c` has no query. README.md has lines for ~/.zshrc that
 # open cs in each new herdr pane that has the focus. While it shows, _cs_refresh
 # gets live limits in the background.
+# --here, in any folder, lists only the profiles and tools of the limits block,
+# with the cursor on the one that cs would preselect or a flag chose, and under
+# them the saved sessions of this folder, and runs _cs_here: Enter starts a
+# profile in this folder, with every other arg for claude, as Enter on a folder
+# of cs does, and resumes a session as cs does. Esc starts nothing. The Herdr
+# app runs it from the + of a sidebar row. here and config are names of cs
+# options, so --here and --config never select ~/.claude-here or
+# ~/.claude-config: use --config <path> for such a home.
 # Two settings, exported in ~/.zshrc or set before the command: CS_LAYOUT is
 # tree, the default, for each repo, which the right arrow opens to its branches
 # and their sessions and the left arrow closes, or flat for the checkouts, then
@@ -40,10 +48,11 @@ cs() {
   if [[ -n ${CODEX_HOME-} && ( ${CODEX_HOME:a} == "$HOME/.codex-reserve" || $CODEX_HOME -ef $HOME/.codex-reserve ) ]]; then
     local -x CODEX_HOME=$HOME/.codex
   fi
-  local src="$HOME/.local/src" layout=${CS_LAYOUT:-tree} query out key acct home REPLY
+  local src="$HOME/.local/src" layout=${CS_LAYOUT:-tree} query out key acct home here REPLY
   local -a args
   while (( $# )); do
     case $1 in
+      --here) here=1 ;;
       --config) (( $# > 1 )) && [[ -n $2 ]] || { print -u2 'cs: --config needs a path'; return 1; }
         home=$2; shift ;;
       --config=?*) home=${${1#--config=}/#\~/$HOME} ;;
@@ -65,8 +74,11 @@ cs() {
     _cs_acct "$home"
     acct=$REPLY
   fi
+  # The profile that a flag chose: the default home has an empty account.
+  local chosen=${acct:-${home:+default}}
+  if [[ -n $here ]]; then _cs_here "$chosen" "$@"; return; fi
   [[ ${1-} == -* ]] || { query=${1-}; (( $# )) && shift; }
-  local -a dirs=("$src"/*/*/*(N/)) f info=(${=CS_BRANCH_INFO-}) known=(base merged pr) bad opts
+  local -a dirs=("$src"/*/*/*(N/)) f info=(${=CS_BRANCH_INFO-}) known=(base merged pr) bad opts reply
   [[ $layout == (tree|flat) ]] || { print -u2 "cs: CS_LAYOUT is tree or flat, not $layout"; return 1; }
   bad=(${info:|known})
   (( $#bad )) && { print -u2 "cs: CS_BRANCH_INFO takes base, merged and pr, not $bad"; return 1; }
@@ -76,29 +88,16 @@ cs() {
   # the cursor stays where it was when you type, so _cs_key moves it to the first
   # match. Also with no sort, a fuzzy match in another repo would come first, so
   # a query is exact.
-  local tmp ret feed pick job fixed initial
+  local tmp ret feed pick fixed initial
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/cs.XXXXXX") || return 1
   {
     : > $tmp/open
     print -r -- $layout > $tmp/layout
-    # A flag fixes the selection. The default home has an empty account here.
-    # The file flag keeps the home listed after tab has replaced the file fixed.
-    if [[ -n $acct || -n $home ]]; then
-      print -r -- "${acct:-default}" > $tmp/fixed
-      command cp $tmp/fixed $tmp/flag
-    fi
+    _cs_prepare $tmp "$chosen" _cs_key
     # A query searches every row, as a closed repo would hide its sessions.
     [[ -n $query ]] && : > $tmp/all
-    # fzf runs each key in a new process, which has no function of this shell.
-    # It loads the functions of this cs, as an update can change this script and the
-    # layout of the files that this cs writes while it stays open.
     # Invoking the installed zsh avoids a slow first exec of a new script.
     local ctl="zsh -f ${(q)tmp}/ctl"
-    typeset -fm '_cs_*' _codex_reserve_safe > $tmp/ctl
-    print -r -- '_cs_key "${0:h}" "$@"' >> $tmp/ctl
-    local reader=${functions_source[_cs_limits]:A:h}
-    local -a helpers=($reader/cs-*.py(N.))
-    (( $#helpers )) && command cp -- $helpers $tmp/
     # fzf owns discovery so Esc can cancel it. With an initial query, wait
     # for the whole list before --select-1 decides whether to launch.
     if [[ -z $query && -t 0 ]]; then
@@ -146,19 +145,14 @@ cs() {
     else
       opts+=(--bind=change:untrack-current)
     fi
-    # fzf takes a socket only with a .sock name, and fails to start on a path
-    # past the 103 bytes that macOS allows.
-    if (( $#tmp + 9 < 104 )); then
-      opts+=(--listen=$tmp/fzf.sock)
-      { _cs_refresh $tmp; : > $tmp/ended; } < /dev/null > /dev/null 2>&1 &!
-      job=$!
-    fi
+    if _cs_watch $tmp; then opts+=(--listen=$tmp/fzf.sock); fi
     _cs_hint $layout $tmp
     opts+=(--footer="$REPLY")
     if [[ -e $tmp/loading ]]; then REPLY=hidden
     else _cs_pane $tmp ${#${(0)"$(<$feed)"}}; fi
     print -r -- "$REPLY" > $tmp/pane
-    out=$(FZF_DEFAULT_COMMAND="$initial" fzf --no-expect --read0 --ansi --highlight-line --delimiter=$'\t' --with-nth=3 --accept-nth=1,2,4,5 $opts \
+    _cs_fzf_fields
+    out=$(FZF_DEFAULT_COMMAND="$initial" fzf $reply $opts \
         --query="$query" ${query:+--select-1} ${query:+--exit-0} --height=100% --layout=reverse \
         --border=none --info=inline --gutter=' ' --pointer='▌' \
         --color='bg+:238,hl:215,hl+:215:bold,pointer:117,prompt:117,query:255,info:243,header:243,footer:243,border:238,preview-border:238,list-border:238,header-border:238,separator:238,scrollbar:240,spinner:117,marker:114' \
@@ -171,34 +165,219 @@ cs() {
     pick=$REPLY
     [[ -e $tmp/fixed ]] && fixed=1
   } always {
-    # cs can stay open for days, and the pid of an ended job can be another process.
-    [[ -n $job && ! -e $tmp/ended ]] && kill $job 2> /dev/null
-    command rm -rf -- $tmp 2> /dev/null
+    _cs_cleanup $tmp
   }
   (( ret )) && { (( ret == 1 )) && [[ -n $query ]] && print -u2 "cs: no match for $query"; return 1; }
   case $out in ctrl-[gt]$'\n'*) key=${out%%$'\n'*}; out=${out#*$'\n'} ;; esac
   f=("${(@ps:\t:)out}")
   [[ $key == ctrl-t ]] && { cd "$f[3]" && exec "${SHELL:-zsh}"; return; }
   [[ $key == ctrl-g ]] && { _cs_launch_agent "$f[3]" codex; return; }
-  # A reserve selection must never become a new Claude home while cs is open.
-  if [[ $pick == codex-reserve && ! -d $HOME/.claude-$pick ]] && ! _cs_codex_reserve_ready; then
+  _cs_open "$f[1]" "$f[2]" "$f[3]" "$f[4]" "$pick" "$fixed" "$@"
+}
+
+# The fzf options, in reply, of a picker whose rows have the fields of cs that
+# _cs_open takes: kind, target, the text it shows, folder and account. A
+# personal --expect would print a key line before them.
+_cs_fzf_fields() {
+  reply=(--no-expect --read0 --ansi --highlight-line --delimiter=$'\t' --with-nth=3 --accept-nth=1,2,4,5)
+}
+
+# Enter on the row of kind $1, target $2, folder $3 and owner $4, with the
+# selected profile $5, which tab or a flag fixed when $6 is set: it focuses a
+# live pane, resumes a saved session or starts a new one in the folder, with
+# the other args for claude.
+_cs_open() {
+  local kind=$1 target=$2 folder=$3 owner=$4 pick=$5 fixed=$6 REPLY
+  shift 6
+  _cs_pick_usable "$pick" || return 1
+  case $kind in
+    s) [[ -n ${HERDR_ENV-} ]] || { print -u2 'cs: go to an open session from inside herdr'; return 1; }
+      herdr agent focus "$target" > /dev/null; return ;;
+    x) _cs_launch_agent "$folder" "$owner" resume "$target"; return ;;
+    a) _cs_launch_agent "$folder" agy --conversation "$target"; return ;;
+    # The preselection alone does not move a session: only tab or a flag does.
+    # Codex and agy cannot resume a Claude session, so the session keeps its profile.
+    r) _cs_resume_profile "$pick" "$fixed" "$owner"
+      pick=$REPLY
+      if [[ $pick != ${owner:-default} ]]; then _cs_copy "$target" "$pick" || return 1; fi
+      set -- --resume "${target:t:r}" "$@" ;;
+  esac
+  _cs_start "$folder" "$pick" "$@"
+}
+
+# cs --here: the rows of the limits block, as the preview of cs shows them,
+# with the cursor on the profile that a flag fixed, $1, or else on the one that
+# _cs_pick preselects, and under them the saved sessions of this folder, as the
+# rows of cs show them, newest first. _cs_refresh updates the limits as in cs.
+# Enter on a profile starts it in this folder, with the other args for claude,
+# and on a session resumes it as cs does: tab picks the profile of a Claude
+# session. Live panes need herdr, so they do not show. With no row there is
+# nothing to ask, so, as with Esc, nothing starts and it returns 1.
+_cs_here() {
+  emulate -L zsh
+  local chosen=$1 tmp out ret pick fixed footer action=start hint ctl REPLY
+  local -a opts f limits records reply
+  shift
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/cs.XXXXXX") || return 1
+  {
+    _cs_prepare $tmp "$chosen" _cs_here_key
+    ctl="zsh -f ${(q)tmp}/ctl"
+    : > $tmp/open
+    # The rows of cs take the whole width, as no preview shows here.
+    : > $tmp/nopane
+    _cs_limits $tmp
+    limits=(${(f)"$(<$tmp/limits)"})
+    # Every session that the readers of cs list, up to 30 of each tool: fzf
+    # scrolls to those past the window, and a query finds them.
+    records=(${(0)"$(_cs_rows "$PWD" here "" "${(M)chosen:#/*}" "$PWD" < /dev/null)"})
+    print -rN -- $records > $tmp/rows
+    if (( ! $#limits && ! $#records )); then print -u2 'cs: no profile to start'; return 1; fi
+    _cs_pick $tmp
+    _cs_here_rows $tmp
+    if _cs_watch $tmp; then opts+=(--listen=$tmp/fzf.sock); fi
+    if (( $#records )); then
+      action='start or resume'
+      (( $#limits > 1 )) && hint=$'  \e[38;5;117mtab\e[38;5;243m profile'
+    fi
+    footer=$'\e[38;5;117menter\e[38;5;243m '$action' in '${PWD/#$HOME\//\~/}$hint$'  \e[38;5;117mesc\e[38;5;243m cancel'
+    # An adaptive height would count the two lines of agy as one and cut the
+    # second. A reload also ends with a load event, which must not move the cursor.
+    # A session row hides its search text past the edge, as in cs.
+    _cs_fzf_fields
+    out=$(fzf $reply --no-sort --layout=reverse $opts \
+        --header-lines=1 --height=100% --border=none --info=inline-right --gutter=' ' --pointer='▸' \
+        --no-hscroll --ellipsis= --footer="$footer" --bind="load:pos($(<$tmp/at))+unbind(load)" \
+        --bind="enter:transform:$ctl enter {1}" --bind="double-click:transform:$ctl enter {1}" \
+        --bind="tab:transform:$ctl profile 1" --bind="shift-tab:transform:$ctl profile -1" --bind="resize:transform:$ctl resize" \
+        --color='bg+:238,hl:215,hl+:215:bold,pointer:117,prompt:117,query:255,info:243,header:243,footer:243' < $tmp/items)
+    ret=$?
+    _cs_chosen $tmp
+    pick=$REPLY
+    [[ -e $tmp/fixed ]] && fixed=1
+  } always {
+    _cs_cleanup $tmp
+  }
+  (( ret )) && return 1
+  f=("${(@ps:\t:)out}")
+  # A profile row starts that profile here.
+  if [[ $f[1] == n ]]; then pick=$f[2]; f=(n "" "$PWD" ""); fi
+  _cs_open "$f[1]" "$f[2]" "$f[3]" "$f[4]" "$pick" "$fixed" "$@"
+}
+
+# The picker of cs --here, from the limits and rows of its folder $1, as fzf
+# reads it, with the fields of cs: kind, target, text, folder and account. The
+# file items holds the column titles, each profile, of kind n, then the titles
+# of the sessions and each session. A title has the kind -, which Enter skips.
+# The file at holds the position of the selected profile. The second pool of agy
+# has no id, as nothing starts it alone, so it is a second line of the agy row.
+# Each profile has the 2 columns of cs before it, with ▸ on the Claude profile
+# that a resume would move to, which a flag or tab fixed.
+_cs_here_rows() {
+  emulate -L zsh
+  local pick id title REPLY
+  local -a limits block items sessions
+  local -i i at=1 C H L side
+  _cs_chosen $1
+  pick=$REPLY
+  _cs_limit_rows $1 all
+  # The profiles line up with the session rows, which _cs_view sizes the same way.
+  _cs_size $1
+  block=("${(@f)$(FZF_PREVIEW_COLUMNS=$L _cs_limits_block $1 r)}")
+  (( $#limits )) && items=($'-\t\t'$block[1])
+  for (( i = 1; i <= $#limits; i++ )); do
+    id=${limits[i]%%$'\t'*}
+    if [[ -z $id ]]; then items[-1]+=$'\n'$block[i+1]; continue; fi
+    items+=("n"$'\t'"$id"$'\t'"$block[i+1]")
+    [[ $id == "$pick" ]] && at=$(( $#items - 1 ))
+  done
+  sessions=(${(0)"$(_cs_view $1)"})
+  if (( $#sessions )); then
+    # SESSIONS takes the place of NAME, and lines up with PROFILE. An empty
+    # line sets it off from the profiles.
+    title=$(<$1/title)
+    (( $#items )) && title=$'\n'$title
+    items+=($'-\t\t'${title/NAME      /  SESSIONS} $sessions)
+  fi
+  print -rN -- $items > $1/items.$$ && command mv -f -- $1/items.$$ $1/items
+  print -r -- $at > $1/at
+}
+
+# The event $2 of cs --here in its folder $1. enter accepts a row of the kind $3
+# other than a title. profile is tab, which moves the selection by $3 steps;
+# it and resize lay the rows out again. refreshed, which _cs_refresh sends, reloads the rows with the new limits.
+# As in cs, the selection then moves to the new preselection, but only while
+# the cursor stays on the old one with no query: a key that moved it made a
+# choice. A reload keeps the cursor where it is.
+_cs_here_key() {
+  emulate -L zsh
+  local dir=$1 old acts="reload-sync(cat ${(q)1}/items)"
+  case $2 in
+    enter) [[ -n $3 && $3 != - ]] && print accept ;;
+    profile) _cs_cycle $dir $3 || return 0 ;&
+    resize)
+      _cs_here_rows $dir
+      print -r -- "$acts" ;;
+    refreshed)
+      old=$(<$dir/at)
+      _cs_pick $dir
+      _cs_here_rows $dir
+      [[ -z $FZF_QUERY && $FZF_POS == "$old" ]] && acts+="+pos($(<$dir/at))"
+      print -r -- "$acts" ;;
+  esac
+  return 0
+}
+
+# Fills the new folder $1 of a picker for _cs_limits and _cs_refresh: the file
+# fixed with the profile $2 that a flag chose, if any, the helpers that read
+# the limits, and ctl, which runs the function $3 with the folder and its own
+# args. The file flag keeps that home listed, also when it is not logged in,
+# after tab has replaced the file fixed. fzf runs each key in a new process,
+# which has no function of this shell, so ctl loads the functions of this cs,
+# as an update can change this script and the files that it writes while it is
+# open.
+_cs_prepare() {
+  local -a helpers=(${functions_source[_cs_limits]:A:h}/cs-*.py(N.))
+  if [[ -n $2 ]]; then
+    print -r -- "$2" > $1/fixed
+    command cp $1/fixed $1/flag
+  fi
+  typeset -fm '_cs_*' _codex_reserve_safe > $1/ctl
+  print -r -- "$3"' "${0:h}" "$@"' >> $1/ctl
+  if (( $#helpers )); then command cp -- $helpers $1/; fi
+}
+
+# Starts _cs_refresh for the picker in the folder $1, when its fzf can listen
+# there, and keeps the pid of the job in the file job. fzf takes a socket only
+# with a .sock name, and fails to start on a path past the 103 bytes that
+# macOS allows.
+_cs_watch() {
+  (( $#1 + 9 < 104 )) || return 1
+  { _cs_refresh $1; : > $1/ended; } < /dev/null > /dev/null 2>&1 &!
+  print -r -- $! > $1/job
+}
+
+# Stops the refresh of the picker in the folder $1 and removes the folder. A
+# picker can stay open for days, and the pid of an ended job can be another
+# process.
+_cs_cleanup() {
+  [[ -f $1/job && ! -e $1/ended ]] && kill $(<$1/job) 2> /dev/null
+  command rm -rf -- $1 2> /dev/null
+}
+
+# A reserve selection must never become a new Claude home while a picker is open.
+_cs_pick_usable() {
+  if [[ $1 == codex-reserve && ! -d $HOME/.claude-$1 ]] && ! _cs_codex_reserve_ready; then
     print -u2 'cs: codex-reserve is no longer available.'
     return 1
   fi
-  case $f[1] in
-    s) [[ -n ${HERDR_ENV-} ]] || { print -u2 'cs: go to an open session from inside herdr'; return 1; }
-      herdr agent focus "$f[2]" > /dev/null; return ;;
-    x) _cs_launch_agent "$f[3]" "$f[4]" resume "$f[2]"; return ;;
-    a) _cs_launch_agent "$f[3]" agy --conversation "$f[2]"; return ;;
-    # The preselection alone does not move a session: only tab or a flag does.
-    # Codex and agy cannot resume a Claude session, so the session keeps its profile.
-    r) _cs_resume_profile "$pick" "$fixed" "$f[4]"
-      pick=$REPLY
-      if [[ $pick != ${f[4]:-default} ]]; then _cs_copy "$f[2]" "$pick" || return 1; fi
-      set -- --resume "${f[2]:t:r}" "$@" ;;
-  esac
-  # The other args are for claude, so the agent starts as ctrl-g starts Codex.
-  _cs_agent "$pick" && { _cs_launch_agent "$f[3]" "$pick"; return; }
+}
+
+# Starts a new session of the profile $2 in the folder $1, with the other args
+# for claude, so an agent starts as ctrl-g starts Codex.
+_cs_start() {
+  local folder=$1 pick=$2
+  shift 2
+  _cs_agent "$pick" && { _cs_launch_agent "$folder" "$pick"; return; }
   # Claude Code keys the login to CLAUDE_CONFIG_DIR, so the default home needs it
   # unset: set to ~/.claude, it is another login. An empty pick has no profile
   # to use.
@@ -207,7 +386,7 @@ cs() {
     /*) export CLAUDE_CONFIG_DIR=$pick ;;
     ?*) export CLAUDE_CONFIG_DIR=$HOME/.claude-$pick ;;
   esac
-  cd "$f[3]" && claude "$@"
+  cd "$folder" && claude "$@"
 }
 
 # The account of the config home $1, in REPLY: empty for ~/.claude, the
@@ -307,7 +486,9 @@ _cs_python() {
 # sessions, in a muted color, so that they do not compete with them;
 # p, only in the tree layout, is a repo folder. The target is the checkout, the
 # herdr pane, the transcript, the Codex thread ID, the agy ID or the repo folder.
-# _cs_tree gives the tree order.
+# _cs_tree gives the tree order. The layout here, for cs --here, takes any
+# folder as src and itself as the one checkout, and lists only the r, x and a
+# rows of sessions in that folder.
 # Transcripts are an internal format: read only the folder, entrypoint, titles
 # and prompts, so a format change hides a row or a title but breaks no resume.
 _cs_rows() {
@@ -318,16 +499,20 @@ _cs_rows() {
   {
     # The bounded queries overlap the independent Claude and Git scans.
     local REPLY
+    # The readers of here keep only the sessions of the folder itself, which
+    # need not be a Git checkout, before their limit of 30.
+    local -a exact
+    [[ $2 == here ]] && exact=(--exact)
     _cs_python
     if (( ${+commands[python3]} && ${+commands[codex]} )); then
       local reader=${functions_source[_cs_rows]:A:h}/cs-codex.py
-      exec {codexfd}< <(command "$REPLY" -IS "$reader" "${@[5,-1]}")
+      exec {codexfd}< <(command "$REPLY" -IS "$reader" $exact "${@[5,-1]}")
       if _cs_codex_reserve_ready; then
-        exec {reservefd}< <(CODEX_HOME=$HOME/.codex-reserve command "$REPLY" -IS "$reader" "${@[5,-1]}")
+        exec {reservefd}< <(CODEX_HOME=$HOME/.codex-reserve command "$REPLY" -IS "$reader" $exact "${@[5,-1]}")
       fi
     fi
     if (( ${+commands[python3]} && ${+commands[agy]} )); then
-      exec {agyfd}< <(command "$REPLY" -IS "${functions_source[_cs_rows]:A:h}/cs-agy.py" "${@[5,-1]}")
+      exec {agyfd}< <(command "$REPLY" -IS "${functions_source[_cs_rows]:A:h}/cs-agy.py" $exact "${@[5,-1]}")
     fi
     exec {gitfd}< <(_cs_git "$3" "${@[5,-1]}")
     _cs_snapshot "$@"
@@ -424,14 +609,19 @@ _cs_git() {
 _cs_snapshot() {
   zmodload -F zsh/stat b:zstat
   zmodload zsh/datetime
-  local src=$1 layout=$2 home=$4 r d t k title acct age tool kind saved head note REPLY
+  local src=$1 layout=$2 home=$4 r d t k title acct age mark kind saved head note REPLY
   local -i i fd
   shift 4
+  # The layout here, of cs --here, has only the saved sessions of the folder src
+  # itself, which can be anywhere, and no live pane: it runs without herdr.
+  local within=${(b)src}/'*'
+  [[ $layout == here ]] && within=${(b)src}
   local -A color=(blocked '1;38;5;232;48;5;203' done '1;38;5;232;48;5;114' idle '38;5;245' working '38;5;221') glyph=(blocked '!' done ✓ idle ○ working ●)
-  local -A folder entry custom ai asked checkouts used rank heads notes
+  local -A folder entry custom ai asked checkouts used rank heads notes dot brand named
   local -a sessions files picked recent running records bodies kids f g mtime parts order
+  _cs_dots
   if (( ${+commands[jq]} )); then
-    (( ${+commands[herdr]} )) &&
+    (( ${+commands[herdr]} )) && [[ $layout != here ]] &&
       sessions=(${(f)"$(herdr agent list 2>/dev/null | jq -r --arg src "$src/" '
         [.result.agents[]? | select((.cwd // "") | startswith($src))]
         | sort_by({blocked: 0, done: 1, idle: 2, working: 3}[.agent_status // ""] // 4)
@@ -456,11 +646,14 @@ _cs_snapshot() {
   # loop over thousands of matches is slower than the rg. Claude Code names the
   # folder of a project for its path with - for each character outside a-z, A-Z
   # and 0-9, where [:alnum:] would keep a letter such as é.
-  local slug=${src//[^a-zA-Z0-9]/-}
-  files=($HOME/.claude(|-*)/projects/$slug-*/*.jsonl(N.om))
+  local slug=${src//[^a-zA-Z0-9]/-} projects
+  # The projects of each folder under src, or of src alone for here.
+  projects=$slug-'*'
+  [[ $layout == here ]] && projects=$slug
+  files=($HOME/.claude(|-*)/projects/${~projects}/*.jsonl(N.om))
   # A glob sorts only its own files, so sort again with those of the other home.
   if [[ -n $home ]]; then
-    files+=($home/projects/$slug-*/*.jsonl(N.))
+    files+=($home/projects/${~projects}/*.jsonl(N.))
     parts=()
     for t in $files; do
       zstat -A mtime +mtime -- $t 2>/dev/null || continue
@@ -497,7 +690,7 @@ _cs_snapshot() {
   for t in $files; do
     (( $#picked < 60 )) || break
     (( ${running[(Ie)${t:t:r}]} )) && continue
-    [[ $entry[$t] != sdk* && $folder[$t] == $src/* && -d $folder[$t] ]] && picked+=($t)
+    [[ $entry[$t] != sdk* && $folder[$t] == ${~within} && -d $folder[$t] ]] && picked+=($t)
   done
   # Titles can be anywhere in a large transcript. Read the first 30, then
   # small batches only if a file vanished or lacked a title and prompt.
@@ -543,11 +736,17 @@ _cs_snapshot() {
     i=0
     for r in ${(f)saved}; do
       f=("${(@ps:\t:)r}")
-      parts=(${(s:/:)${f[2]#$src/}})
-      k=$src/${(j:/:)parts[1,2]}
-      d=$src/${(j:/:)parts[1,3]}
-      # A stale worktree still has a .git file, but Git reports no branch.
-      [[ $kind == a && -z $heads[$d] ]] && continue
+      if [[ $layout == here ]]; then
+        # Its readers list only the folder itself (--exact), which can be any
+        # folder, so it has no worktree to check.
+        k=$src d=$src
+      else
+        parts=(${(s:/:)${f[2]#$src/}})
+        k=$src/${(j:/:)parts[1,2]}
+        d=$src/${(j:/:)parts[1,3]}
+        # A stale worktree still has a .git file, but Git reports no branch.
+        [[ $kind == a && -z $heads[$d] ]] && continue
+      fi
       (( ++i <= 30 )) || break
       recent+=("$f[3] $kind"$'\t'"$f[1]"$'\t'"$f[2]"$'\t'"$acct"$'\t'"$f[4]")
       if [[ -n $checkouts[$d] ]] && (( ! ${+used[$d]} || f[3] > used[$d] )); then
@@ -568,27 +767,31 @@ _cs_snapshot() {
   for r in $sessions; do
     f=("${(@ps:\t:)r}")
     title=$f[4]
-    [[ -n $f[5] ]] && title="$f[5]${title:+ · $title}"
+    [[ -n $f[5] ]] && title=$dot[$f[5]]$title
     g=(s "$f[1]" "${glyph[$f[3]]:-○} $f[3]" "${color[$f[3]]:-38;5;245}" "$f[2]" "$title" "$src/$f[2]" "")
     kids+=("${(pj:\t:)g}")
   done
   for r in ${(On)recent}; do
     f=("${(@ps:\t:)${r#* }}")
-    tool=Claude
-    [[ $f[1] == x ]] && tool=${f[4]/#codex/Codex}
-    [[ $f[1] == a ]] && tool=Agy
+    mark=$dot[Claude]
+    [[ $f[1] == x ]] && mark=$dot[Codex]
+    [[ $f[1] == a ]] && mark=$dot[Agy]
     (( age = EPOCHSECONDS - ${r%% *} ))
     if (( age < 3600 )); then age="$(( age / 60 ))m"
     elif (( age < 86400 )); then age="$(( age / 3600 ))h"
     else age="$(( age / 86400 ))d"; fi
-    g=("$f[1]" "$f[2]" "↺ resume" '38;5;103' "${f[3]#$src/}" "$tool · $f[5]" "$f[3]" "$f[4]" "$age")
+    # The path is empty for a session of here, which is in src itself.
+    g=("$f[1]" "$f[2]" "↺ resume" '38;5;103' "${${f[3]#$src}#/}" "$mark$f[5]" "$f[3]" "$f[4]" "$age")
     kids+=("${(pj:\t:)g}")
   done
 
   [[ $layout == tree ]] && { _cs_tree "$@"; return; }
-  # The flat layout: each checkout, then each session, none with parents.
-  for d; printf '%s\t%s\t\t%s\t\t\t\t\t0\tr\t%s\t%s\t%s\t%s\t%s\t\t\t%s\0' c "$d" "$d" \
-    "${d:h:t}" "${heads[$d]:-${d:t}}" '+ new' '38;5;117' "$notes[$d]" "${d#$src/}"
+  # The flat layout: each checkout, then each session, none with parents. Here
+  # has only the sessions.
+  if [[ $layout != here ]]; then
+    for d; printf '%s\t%s\t\t%s\t\t\t\t\t0\tr\t%s\t%s\t%s\t%s\t%s\t\t\t%s\0' c "$d" "$d" \
+      "${d:h:t}" "${heads[$d]:-${d:t}}" '+ new' '38;5;117' "$notes[$d]" "${d#$src/}"
+  fi
   for r in $kids; _cs_srow "" 0 "${(@ps:\t:)r}"
 }
 
@@ -665,9 +868,10 @@ _cs_trow() {
 # fields of a session row of _cs_rows.
 _cs_srow() {
   emulate -L zsh
-  # The Codex account is already in the title.
+  # The color of the dot shows Codex: its main account shows as empty, as the
+  # default Claude home does, and codex-reserve as reserve.
   local account=${(D)10}
-  [[ $3 == x ]] && account=
+  [[ $3 == x ]] && account=${${10#codex}#-}
   printf '%s\t%s\t\t%s\t%s\t\t%s\t\t%s\ts\t%s\t\t%s\t%s\t\t%s\t%s\t%s\0' "$3" "$4" "$9" "${10}" \
     "$1" "$2" "$8" "$5" "$6" "${11}" "$account" "$7"
 }
@@ -678,6 +882,18 @@ _cs_palette() {
   text=$'\e[38;5;252m' dim=$'\e[38;5;245m' faint=$'\e[38;5;242m' bold=$'\e[1;38;5;255m' cyan=$'\e[38;5;117m'
   th=$'\e[1;38;5;244m' amber=$'\e[38;5;180m' green=$'\e[38;5;114m' rose=$'\e[38;5;210m' violet=$'\e[38;5;139m'
   band=$'\e[48;5;236m' reset=$'\e[0m'
+}
+
+# The dot of each agent tool, into the locals of its caller. A row keeps a mark
+# of one character for its tool, and each view draws that mark as a dot in the
+# color of the tool. dot maps a tool to its mark and the space after it, brand
+# maps the mark to the color of the tool, and named maps it back to the tool,
+# which a search can still match.
+_cs_dots() {
+  local -a marks=(✻ ⬡ ✦)
+  dot=(Claude "$marks[1] " Codex "$marks[2] " Agy "$marks[3] ")
+  brand=($marks[1] $'\e[38;2;217;119;87m' $marks[2] $'\e[38;2;122;157;255m' $marks[3] $'\e[38;2;49;134;255m')
+  named=($marks[1] Claude $marks[2] Codex $marks[3] Agy)
 }
 
 # $1 cut with … or padded to $2 columns, in REPLY.
@@ -831,6 +1047,23 @@ _cs_chosen() {
   if [[ -e $1/fixed ]]; then REPLY=$(<$1/fixed); else REPLY=$(<$1/pick); fi
 }
 
+# Tab: moves the selection of the folder $1 by $2 steps through its limits
+# file, which has the profiles in name order and then the agent rows, and wraps.
+# The file fixed then holds it. Fails with fewer than two rows.
+_cs_cycle() {
+  emulate -L zsh
+  local REPLY
+  local -a f=(${${(f)"$(<$1/limits)"}%%$'\t'*})
+  local -i i
+  (( $#f > 1 )) || return 1
+  _cs_chosen $1
+  i=${f[(ie)$REPLY]}
+  # With no profile, as with only agent rows, tab goes to the first row.
+  (( i > $#f && $2 > 0 )) && i=0
+  i=$(( (i - 1 + $2 + $#f) % $#f + 1 ))
+  print -r -- "$f[i]" > $1/fixed.$$ && command mv -f -- $1/fixed.$$ $1/fixed
+}
+
 # The prompt in REPLY for the folder $1 of cs, from its files and the size of fzf
 # alone, so that any key can call it: the selected profile and its used percent,
 # then ❯. With no profile it is just ❯. The whole prompt takes
@@ -976,7 +1209,8 @@ _cs_pct() {
   printf -v REPLY '%s%*s%s' "$c" $2 "$v" "$reset"
 }
 
-# The rows in a preview of $2 lines, for row kind $3 and session owner $4.
+# The rows in a preview of $2 lines, for row kind $3 and session owner $4, or
+# every row when $2 is all, as cs --here has no destination to show.
 # In compact mode the usage belongs to the tool and home Enter will use. The pane
 # and the preview must agree on their count or scrolling moves the wrong rows.
 # Only the preview splits out the second agy pool, with an empty selection id.
@@ -990,7 +1224,7 @@ _cs_limit_rows() {
   local other
   (( $#last > 6 )) && other=$'\t'"${(pj:\t:)last[7,11]}"
   # Leave at least four lines for the destination and its context.
-  if (( $#limits + (${#other} > 0) + 5 > $2 )); then
+  if [[ $2 != all ]] && (( $#limits + (${#other} > 0) + 5 > $2 )); then
     [[ -e $1/pick ]] && _cs_chosen $1
     case $3 in
       s) limits=(); return ;;
@@ -1021,11 +1255,13 @@ _cs_limits_block() {
   zmodload zsh/datetime
   local text dim faint bold cyan th amber green rose violet band reset
   _cs_palette
-  local line row c pick shown REPLY
+  local line row c pick shown tool REPLY
   local tot='2+pm+(sw?sw+2:0)+(ww?ww+2:0)+(tw?tw+2:0)+(aw?aw+2:0)'
-  local -a f ids names session week resets ages
+  local -a f ids names tools session week resets ages
+  local -A dot brand named
   local -i W=${FZF_PREVIEW_COLUMNS:-80} sw=7 ww=9 tw=6 aw=3 nw=7 pw pm old i
   (( $#limits )) || return 0
+  _cs_dots
   if [[ $2 == [cp] || $2 == r && -e $1/fixed ]]; then
     _cs_chosen $1
     pick=$REPLY
@@ -1035,9 +1271,17 @@ _cs_limits_block() {
     _cs_fields "$line"
     shown=${f[1]/#$HOME\//\~/}
     (( $#f > 6 )) && shown='agy · Gemini'
-    [[ -n $shown ]] || shown='  Claude/GPT'
-    ids+=("$f[1]") names+=("$shown") session+=("$f[2]") week+=("$f[4]")
-    (( ${(m)#shown} > nw )) && nw=${(m)#shown}
+    # Each name has room for the dot of its tool. The second pool of agy has no
+    # dot, and lines up under the name of the first. A one-field line in the
+    # preview of a Codex or agy session belongs to its tool, also when
+    # _cs_limit_rows names a tool that cs cannot start.
+    tool=Claude
+    if _cs_agent "$f[1]"; then tool=Codex; [[ $f[1] == agy ]] && tool=Agy
+    elif (( $#f == 1 )) && [[ $2 == x ]]; then tool=Codex
+    elif (( $#f == 1 )) && [[ $2 == a ]]; then tool=Agy; fi
+    if [[ -z $shown ]]; then shown='Claude/GPT' tool=; fi
+    ids+=("$f[1]") names+=("  $shown") tools+=("$tool") session+=("$f[2]") week+=("$f[4]")
+    (( ${(m)#shown} + 2 > nw )) && nw=$(( ${(m)#shown} + 2 ))
     # Empty fields of a window sort below every percent.
     c=$f[3]
     [[ -n $f[4] ]] && (( f[4] >= ${f[2]:--1} )) && c=$f[5]
@@ -1052,7 +1296,8 @@ _cs_limits_block() {
     (( $#REPLY > aw )) && aw=$#REPLY
   done
   (( old )) || aw=0
-  pm=$(( nw > 12 ? 12 : nw ))
+  # The floor fits agy · Gemini whole, after its dot and a space.
+  pm=$(( nw > 14 ? 14 : nw ))
   (( $tot > W )) && tw=0
   (( $tot > W )) && aw=0
   (( $tot > W )) && sw=4 ww=4
@@ -1076,6 +1321,7 @@ _cs_limits_block() {
     c='  '
     [[ -n $pick && $ids[i] == "$pick" ]] && c="$cyan▸$reset "
     row="$c$text$REPLY$reset"
+    [[ -n $tools[i] ]] && row="$c$brand[${dot[$tools[i]][1]}]●$text${REPLY[2,-1]}$reset"
     if (( sw )); then _cs_pct "$session[i]" $sw; row+="  $REPLY"; fi
     if (( ww )); then _cs_pct "$week[i]" $ww; row+="  $REPLY"; fi
     (( tw )) && row+="  $dim${(l:tw:: :)resets[i]}$reset"
@@ -1090,8 +1336,10 @@ _cs_details() {
   emulate -L zsh
   local dir=$1 kind=$2 target=$3 folder=$4 title action tool=Claude key=Enter REPLY r
   local -a fields
+  local -A dot brand named
   local text dim faint bold cyan th amber green rose violet band reset
   _cs_palette
+  _cs_dots
   _cs_limits_block "$dir" "$kind"
   # A title can be part of a private prompt. Keep it out of process arguments.
   if [[ $kind == [srxa] ]]; then
@@ -1100,7 +1348,9 @@ _cs_details() {
       fields=("${(@ps:\t:)r}")
       [[ $kind != x || $fields[5] == "$5" ]] || continue
       title=$fields[11]
-      [[ $kind != s ]] && title=${title#* · }
+      # The action already names the tool of its dot. A live session keeps it.
+      if [[ $kind != s ]]; then [[ -n $brand[$title[1]] ]] && title=$title[3,-1]
+      elif [[ -n $brand[$title[1]] ]]; then title=$brand[$title[1]]●$text$title[2,-1]; fi
       break
     done
   fi
@@ -1272,8 +1522,9 @@ _cs_view() {
   local dir=$1 r s c k row ind mark sc isopen hide p all prefix ptitle=PATH REPLY
   local tot='nw+(sw?sw+2:0)+(gw?gw+2:0)+(ag?ag+2:0)+(aw?aw+2:0)+(pw?pw+2:0)'
   local -a f rows parts positions reply
-  local -A open pins
+  local -A open pins dot brand named
   local -i C H L side nw sw gw ag aw pw ow n a b i
+  _cs_dots
   _cs_size $dir
   [[ -e $dir/all ]] && all=1
   for k in ${(f)"$(<$dir/open)"}; open[$k]=1
@@ -1321,7 +1572,8 @@ _cs_view() {
   (( aw && aw < 4 )) && aw=4
   (( pw && pw < 4 )) && pw=4
   (( ow < 5 )) && ow=5
-  if (( $tot > L )); then pw=$ow ptitle=OWNER; fi
+  # Rows with no path, as in cs --here, get no OWNER column in its place.
+  if (( pw && $tot > L )); then pw=$ow ptitle=OWNER; fi
   n=$(( L * 6 / 10 > 28 ? L * 6 / 10 : 28 ))
   (( $tot > L && nw > n )) && nw=$n
   (( $tot > L && aw > 12 )) && aw=12
@@ -1363,7 +1615,15 @@ _cs_view() {
         [[ $f[12] == (main|master) ]] && sc=$dim
         row=$dim${REPLY[1,a]}$reset$bold${REPLY[a+1,b]}$reset$sc${REPLY[b+1,-1]}$reset ;;
       b) row=$dim${REPLY[1,a]}$reset$cyan${REPLY[a+1,-1]}$reset ;;
-      *) row=$text$REPLY$reset ;;
+      *) row=$text$REPLY$reset
+        c=${REPLY[a+1]}
+        if [[ $f[10] == s && -n $brand[$c] ]]; then
+          row=$text${REPLY[1,a]}$brand[$c]●$text${REPLY[a+2,-1]}$reset
+          # The search matches the tool name, never its mark. ACCT shows reserve, so
+          # the second Codex account keeps its full name here.
+          hide=${hide/#" $c "/ }" $named[$c]"
+          [[ $named[$c] == Codex && -n $f[17] ]] && hide+="-$f[17]"
+        fi ;;
     esac
     if (( sw )); then
       s=
@@ -1504,14 +1764,7 @@ _cs_key() {
       _cs_prompt $dir
       print -r -- "${(j:+:)acts}+change-prompt:$REPLY" ;;
     profile)
-      f=(${${(f)"$(<$dir/limits)"}%%$'\t'*})
-      (( $#f > 1 )) || return 0
-      _cs_chosen $dir
-      i=${f[(ie)$REPLY]}
-      # With no profile, as with only agent rows, tab goes to the first row.
-      (( i > $#f && $3 > 0 )) && i=0
-      i=$(( (i - 1 + $3 + $#f) % $#f + 1 ))
-      print -r -- "$f[i]" > $dir/fixed.$$ && command mv -f -- $dir/fixed.$$ $dir/fixed
+      _cs_cycle $dir $3 || return 0
       if [[ -e $dir/loading ]]; then _cs_prompt $dir; print -r -- "change-prompt:$REPLY"; return; fi
       shift 1
       acts+=(refresh-preview) ;&

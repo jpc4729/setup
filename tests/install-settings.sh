@@ -13,7 +13,7 @@ reserve="$fixture_home/.codex-reserve"
 herdr="$fixture_home/.config/herdr"
 log="$tmp/logs/install"
 mkdir -p "$tmp/logs" "$fake_bin" "$fixture_home"
-mkdir -p "$fixture"/{bin,claude,codex,grok,opencode,src,worktrunk,herdr/plugins/repo-label,herdr-app,skills/{vendored,my-skills}/fixture}
+mkdir -p "$fixture"/{bin,claude,codex,grok,src,worktrunk,herdr/plugins/repo-label,herdr-app,skills/{vendored,my-skills}/fixture}
 cp "$repo/install.sh" "$fixture/"
 cp "$repo"/bin/{quiet,scratch,agent-stats,cs,cs-*.py,codex-reserve,agent-browser} "$fixture/bin/"
 cp -R "$repo/herdr/agent-detection" "$fixture/herdr/"
@@ -152,6 +152,17 @@ apply normal || fail 'first rerun failed'
 [[ "$(state "$live")" == "$initial" && ! -e "$live.bak" ]] || fail 'first rerun replaced settings or made a backup'
 [[ "$(state "$reserve/config.toml")" == "$initial_reserve" && -z "$(find "$reserve" -name '*.bak*')" ]] ||
   fail 'first rerun changed reserve settings or backed up a correct link'
+
+# The Herdr app's repos layout: its main layout with repo-spaces in place of the
+# spaces part of the sheet-side sidebar, and 4 px terminal padding everywhere.
+layouts="$fixture_home/.config/herdr-app/layouts"
+mkdir -p "$layouts"
+printf '%s\n' '{"terminal_padding": [0, 0], "panes": [{"id": "spaces", "content": {"mod": "sheet-side", "props": {"part": "spaces"}}},
+  {"id": "term", "terminal_padding": [2, 2]}]}' > "$layouts/main.json"
+apply normal || fail 'install with a Herdr app layout failed'
+jq -e '[.. | objects | select(.id == "spaces") | .content] == [{"mod": "repo-spaces"}]
+  and ([.. | objects | .terminal_padding? // empty] | unique) == [[4, 4]]' "$layouts/repos.json" > /dev/null ||
+  fail 'the repos layout lacks repo-spaces or the 4 px padding'
 
 cat > "$fake_bin/codex" << 'BASH'
 #!/usr/bin/env bash
@@ -420,7 +431,7 @@ cp "$repo/codex/config.toml" "$fixture/codex/"
 cp -R "$repo/codex/rules" "$repo/codex/AGENTS.md" "$fixture/codex/"
 cp "$repo/herdr/config.toml" "$fixture/herdr/"
 printf '%s\n' '[ui]' 'local = true' 'tab_bar_right = [{type = "hostname"}]' > "$herdr/config.toml"
-for tool in claude codex grok opencode; do
+for tool in claude codex grok; do
   cp -R "$repo/$tool/agents" "$fixture/$tool/"
 done
 cp -R "$repo/skills/my-skills/context-doctor" "$fixture/skills/my-skills/"
@@ -471,7 +482,7 @@ yq --front-matter=extract -o=json "$designer" | jq -e '
   .name == "designer" and (.description | trim | length > 0) and .omitClaudeMd == true and
   (has("skills") | not) and (.tools | split(",") | map(trim) | sort == ["Glob", "Grep", "Read"])
 ' > /dev/null || fail 'expected a Claude designer with read-only tools and no preloaded skills or CLAUDE.md'
-for role in .codex/agents/designer.toml .grok/agents/designer.md .config/opencode/agents/designer.md; do
+for role in .codex/agents/designer.toml .grok/agents/designer.md; do
   [[ -s "$fixture_home/$role" ]] || fail "$role was not installed"
 done
 [[ ! -e "$skill/references/tool-matrix.md" ]] || fail 'obsolete Context Doctor reference survived the upgrade'

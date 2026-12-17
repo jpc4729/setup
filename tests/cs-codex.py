@@ -233,6 +233,9 @@ def main():
         )
         assert run("legacy") == untitled
         assert run("repair") == f"{thread_id(51)}\t{repo}\t51\tRepo root\n" + untitled
+        # Exact keeps the threads of the folder itself, not of its parent or subfolders.
+        assert run("repair", dirs=["--exact", str(checkout)]) == untitled
+        assert run("repair", dirs=["--exact", str(repo)]) == f"{thread_id(51)}\t{repo}\t51\tRepo root\n"
         assert run("slow-repair") == untitled
 
         for codex_home in (home / "custom codex home", home / ".codex"):

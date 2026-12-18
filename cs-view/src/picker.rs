@@ -1,14 +1,17 @@
 use crate::command;
 use anyhow::{Context, Result, bail, ensure};
+use signal_hook::consts::{SIGCHLD, SIGHUP, SIGINT, SIGTERM};
+use signal_hook::flag::register_conditional_default;
+use signal_hook::iterator::Signals;
 use std::ffi::OsString;
 use std::io::{self, IsTerminal};
 use std::os::unix::fs::PermissionsExt;
+use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::{env, fs};
-
-static INTERRUPTED: AtomicBool = AtomicBool::new(false);
+use std::sync::atomic::AtomicBool;
+use std::time::Duration;
+use std::{env, fs, thread};
 
 #[derive(Debug)]
 pub struct Selection {
@@ -33,29 +36,77 @@ pub fn pick(
     } else {
         "cs."
     };
-    // Ctrl-C also reaches the foreground child. Let it exit so we can remove
-    // private transcripts and stop the refresh before returning to the shell.
-    signal_hook::flag::register(signal_hook::consts::SIGINT, &INTERRUPTED)?;
+    let interrupts = [SIGINT, SIGHUP, SIGTERM];
+    let mut signals = Signals::new(interrupts.into_iter().chain([SIGCHLD]))?;
     // The snapshot can include private prompts and account data.
     let workspace = tempfile::Builder::new()
         .prefix(prefix)
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir()?;
     let tmp = workspace.path();
-    let result = run(dir, tmp, layout, chosen, query, info);
+    let result = run(dir, tmp, layout, chosen, query, info, &mut signals);
     if tmp.join("job").try_exists()? {
         let status = command("zsh")
             .arg("-f")
-            .arg(dir.join("cs-data.zsh"))
+            .arg(tmp.join("ctl"))
             .arg("cleanup")
-            .arg(tmp)
             .status()?;
         ensure!(status.success(), "cannot stop the limits refresh");
     }
     workspace
         .close()
         .context("cannot remove the picker directory")?;
+    // Dropping Signals leaves the handlers installed. Let an interrupt stop
+    // cs during the transcript copy or any other work before exec.
+    static ALWAYS: AtomicBool = AtomicBool::new(true);
+    for signal in interrupts {
+        register_conditional_default(signal, &ALWAYS)?;
+    }
+    if signals.pending().any(|sig| sig != SIGCHLD) {
+        return Ok(None);
+    }
     result
+}
+
+enum Stage {
+    Prepare,
+    Fzf,
+}
+
+fn run_child(cmd: &mut Command, signals: &mut Signals, stage: Stage) -> io::Result<Option<i32>> {
+    // A supervisor may signal only cs. Isolate the readers so we can stop
+    // them together, but keep fzf in the terminal's foreground group.
+    if matches!(stage, Stage::Prepare) {
+        cmd.process_group(0).stdin(Stdio::null());
+    }
+    let mut child = cmd.spawn()?;
+    while !signals.wait().any(|sig| sig != SIGCHLD) {
+        if let Some(status) = child.try_wait()? {
+            return Ok(status.code());
+        }
+    }
+
+    // Give fzf time to restore the tty. Keep the PID reserved until we
+    // have also stopped readers that ignored TERM or were suspended.
+    let target = match stage {
+        Stage::Prepare => format!("-{}", child.id()),
+        Stage::Fzf => child.id().to_string(),
+    };
+    let send = |signal| {
+        Command::new("/bin/kill")
+            .args([signal, "--", &target])
+            .stderr(Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    if send("-TERM") {
+        thread::sleep(Duration::from_millis(200));
+    }
+    if matches!(stage, Stage::Fzf) || !send("-KILL") {
+        child.kill()?;
+    }
+    child.wait()?;
+    Ok(None)
 }
 
 fn run(
@@ -65,6 +116,7 @@ fn run(
     chosen: &str,
     query: &str,
     info: &str,
+    signals: &mut Signals,
 ) -> Result<Option<Selection>> {
     // With an initial query, --select-1 needs the complete list.
     let discover = layout != "here" && query.is_empty() && io::stdin().is_terminal();
@@ -74,7 +126,7 @@ fn run(
     {
         prepare.env("CS_RENDERER", env::current_exe()?.with_file_name("cs-view"));
     }
-    let status = prepare
+    prepare
         .arg("-f")
         .arg(dir.join("cs-data.zsh"))
         .arg("prepare")
@@ -85,10 +137,8 @@ fn run(
             info,
             if discover { "1" } else { "0" },
             query,
-        ])
-        .status()
-        .context("cannot run zsh")?;
-    if !status.success() || INTERRUPTED.load(Ordering::Relaxed) {
+        ]);
+    if run_child(&mut prepare, signals, Stage::Prepare).context("cannot run zsh")? != Some(0) {
         return Ok(None);
     }
 
@@ -140,9 +190,12 @@ fn run(
             r#"--bind=start:+execute-silent(cat "$CS_TMP/logos" >/dev/tty && : >"$CS_TMP/logos")"#,
         );
     }
-    let out = fzf.output().context("cannot run fzf")?;
+    // A pipe could fill while waiting for fzf to exit.
+    let output = tmp.join("selection");
+    fzf.stdout(fs::File::create(&output)?);
+    let status = run_child(&mut fzf, signals, Stage::Fzf).context("cannot run fzf")?;
     crate::clear_logos(tmp)?;
-    selection(tmp, query, out.status.code(), &out.stdout)
+    selection(tmp, query, status, &fs::read(output)?)
 }
 
 fn read(tmp: &Path, name: &str) -> Result<String> {
@@ -227,10 +280,7 @@ fn sessions(
                 "FZF_DEFAULT_COMMAND",
                 format!("{ctl} discover {cols} {lines}"),
             )
-            .args([
-                "--bind=start:unbind(ctrl-t,enter,double-click)",
-                "--bind=enter:accept-non-empty,double-click:accept-non-empty",
-            ]);
+            .arg("--bind=start:unbind(ctrl-t,enter,double-click)");
     } else {
         fzf.stdin(fs::File::open(tmp.join("first"))?)
             .env("FZF_DEFAULT_COMMAND", "");
@@ -258,6 +308,8 @@ fn sessions(
         ctl,
         &[
             ("load", "loaded {1} {5}"),
+            ("enter", "enter"),
+            ("double-click", "enter"),
             ("resize", "resize {1} {5}"),
             ("ctrl-/", "preview {1} {5}"),
             ("ctrl-g", "codex {1}"),

@@ -14,19 +14,24 @@
 // with no agent shows its first terminal, so a click still reaches it. Click a
 // repo, checkout or folder row to fold it: folded, it shows its most urgent state
 // and its session count. Click a session or sub-agent to show it; right-click a
-// session for its space's menu. The "+" of a checkout or folder row opens
-// `cs --here` there, to start a tool or resume a saved session, in a new space
-// of its own: the tab bar then shows only that session. A repo row's "+" opens
-// the repo-start popup at the repo's checkouts, its branch button at a new
-// worktree's branch name, and the header's "+" at the repos, with a row for an
-// empty space. The app's own space
-// order follows this list, so space.next and space.prev go the same way. Based
-// on the shipped `spaces` and `agents` mods; the data is in model.js.
+// session for its space's menu. A local checkout or folder row has three
+// buttons: its "+" opens the repo-start popup at that folder's profiles, its
+// terminal button a shell there, and its eye shows or hides that folder's saved
+// sessions from `cs --list sessions`, the 10 newest, under its live sessions
+// at their level, with their logo, title and age. A click on a saved session
+// resumes it with `cs --here --session`, and a right-click on a Claude one opens
+// the popup to continue it in another Claude profile. Each of these opens in a
+// new space of its own: the tab bar then shows only that session. A remote
+// row's "+" opens `cs --here` on its machine. A repo row's "+" opens the popup
+// at the repo's checkouts, its branch button at a new worktree's branch name,
+// and the header's "+" at the repos, with a row for an empty space. The app's
+// own space order follows this list, so space.next and space.prev go the same
+// way. Based on the shipped `spaces` and `agents` mods; the data is in model.js.
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, terminals, run, openOverlay, theme, layout, home, checking, nextCommand, keys, window, shared, setShared } from "herdr";
-import { build, moves, counts, nextWaiting, paletteHint } from "./model.js";
+import { spaces, panes, terminals, run, exec, openOverlay, theme, layout, home, checking, nextCommand, keys, window, shared, setShared, knownAgents } from "herdr";
+import { build, moves, counts, nextWaiting, paletteHint, savedSessions, savedDue, SAVED_EVERY, resumeArgs, ownerHint } from "./model.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -65,29 +70,49 @@ function logo(program, t) {
   return program.tint ? svg(program.icon).size(13).flex_none().text_color(t.muted) : image(program.icon).w(13).h(13).flex_none();
 }
 
-// A checkout or folder row's "+": `cs --here` in `path`, which asks for the
-// profile or tool to start there, or a saved session of that folder to resume.
-// It opens in a new space, so the tab bar shows only the new session; the
-// session shows under the row that its folder gives, whatever its space.
-const startHere = (path, machine) => run("space.new", { folder: path, machine, argv: [machine ? "cs" : `${home()}/.local/bin/cs`, "--here"] });
+// The saved sessions of `path`, from cs --list sessions. cd keeps the logical path in $PWD, which cs matches the
+// sessions against: exec's cwd would give the physical one.
+async function savedOf(path) {
+  const r = await exec("zsh", ["-c", 'cd -- "$1" && "$HOME/.local/bin/cs" --list sessions', "zsh", path]);
+  if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").pop() || `cs exited with ${r.code}`);
+  return savedSessions(r.stdout);
+}
 
-// The repo-start popup: at the repos with no `repo`, else at the checkouts of
-// `repo` (owner/repo), which git lists from `path`, any checkout of it, or at a
-// new worktree's branch name with `step` "branch". `open` is the folders with
+// Each of these opens in a new space, so the tab bar shows only the new
+// session; the session shows under the row that its folder gives, whatever its
+// space. A remote row's "+": `cs --here` in `path` on `machine`, which asks for
+// the profile or tool to start there, or a saved session of that folder to resume.
+const startHere = (path, machine) => run("space.new", { folder: path, machine, argv: ["cs", "--here"] });
+// A local row's terminal button: a shell in `path`.
+const terminalIn = (path) => run("space.new", { folder: path, machine: "" });
+
+// The repo-start popup, with `props` as its header comment gives them: { open }
+// at the repos; { open, repo, path, step? } at the checkouts of `repo`
+// (owner/repo), which git lists from `path`, any checkout of it, or at a new
+// worktree's branch name with `step` "branch"; { open, repo?, folder, label }
+// at the profiles of `folder`; and { step: "continue", folder, session } at the
+// Claude profiles to continue a saved session in. `open` is the folders with
 // sessions, which it marks.
-const openStart = ({ open, repo, path, step }) =>
-  openOverlay({ mod: "repo-start", kind: "popup", width: 420, height: 440, props: { open, ...(repo ? { repo, path } : {}), ...(step ? { step } : {}) } });
+const openStart = (props) => openOverlay({ mod: "repo-start", kind: "popup", width: 420, height: 440, props });
 
-// A button at the right of a row, with the workspace-chrome `icon`, that runs
-// `start` on a click and leaves the row folded or not.
-function rowButton(id, { icon, tip, start }, t) {
+const chromeIcon = (name) => `mods/workspace-chrome/${name}.svg`;
+
+// A button at the right of a row, with the svg `icon`, that runs `start(cx)` on
+// a click and leaves the row folded or not. `on` marks a toggle that is on.
+function rowButton(id, { icon, tip, start, on = false }, t) {
   return div().id(id).size(20).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
-    .text_color(t.dim).hover((st) => st.bg(t.hover).text_color(t.foreground))
+    .text_color(on ? t.foreground : t.dim).hover((st) => st.bg(t.hover).text_color(t.foreground))
+    .when(on, (el) => el.bg(t.hover))
     .tooltip(tip)
     .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-    .on_click((_e, cx) => { cx.stop_propagation(); start(); })
-    .child(svg(`mods/workspace-chrome/${icon}.svg`).size(12));
+    .on_click((_e, cx) => { cx.stop_propagation(); start(cx); })
+    .child(svg(icon).size(12));
 }
+
+// A dim one-line row under a place's live sessions, about its saved sessions.
+const savedNote = (id, text, depth, t) =>
+  div().id(id).h(24).flex_none().pl(pad(depth)).pr(8).flex().items_center().text_size(12).text_color(t.dim)
+    .child(div().flex_1().min_w(0).truncate().child(text));
 
 // What a folded row shows of its sessions: the most urgent state, sub-agents
 // included, and the count.
@@ -115,15 +140,31 @@ function show(x) {
 const SETTLE = 1000;
 const TRIES = 3;
 
+// A set of keys that localStorage keeps as a JSON array under `name`.
+function stored(name) {
+  try { return new Set(JSON.parse(localStorage.getItem(name) ?? "[]")); } catch { return new Set(); }
+}
+const store = (name, set) => localStorage.setItem(name, JSON.stringify([...set]));
+
 export default class RepoSpaces extends View {
   init(_props, cx) {
-    try { this.folded = new Set(JSON.parse(localStorage.getItem("repos.folded") ?? "[]")); } catch { this.folded = new Set(); }
+    this.folded = stored("repos.folded");
+    this.eyes = stored("repos.saved"); // the keys of the places that show their saved sessions
+    this.saved = new Map(); // each eye's place key to its last load: savedDue's state, with `list` and `error`
+    this.staleAt = Infinity; // when a shown list of saved sessions is due again
+    this.agents = [];
     this.scroll = ScrollHandle.new();
     this.asked = null; // the last batch of moves: { key, at, tries }
     this.jump = null; // the last jump to a waiting row, as nextWaiting gives it
     if (checking()) return;
     // A batch that lost a sync race is tried again once the app settles.
     cx.timer.every(SETTLE, (cx) => { if (this.asked && this.asked.tries < TRIES && Date.now() - this.asked.at >= SETTLE) cx.notify(); });
+    // A render loads the shown lists of saved sessions that are due.
+    cx.timer.every(SETTLE, (cx) => { if (Date.now() >= this.staleAt) cx.notify(); });
+    cx.spawn(async (cx) => {
+      try { this.agents = await knownAgents(); } catch { this.agents = []; }
+      cx.notify();
+    });
     // The mod's commands, such as a key bound to repo-spaces.next-waiting.
     cx.spawn(async (cx) => {
       for (;;) {
@@ -161,8 +202,78 @@ export default class RepoSpaces extends View {
 
   fold(key, cx) {
     this.folded.has(key) ? this.folded.delete(key) : this.folded.add(key);
-    localStorage.setItem("repos.folded", JSON.stringify([...this.folded]));
+    store("repos.folded", this.folded);
     cx.notify();
+  }
+
+  // The eye of the place `key`: turned on, its list loads anew.
+  toggleSaved(key, cx) {
+    this.eyes.has(key) ? this.eyes.delete(key) : this.eyes.add(key);
+    this.saved.delete(key);
+    store("repos.saved", this.eyes);
+    cx.notify();
+  }
+
+  // The tool's entry among the agents the app knows, as in repo-start: claude
+  // and codex by key, agy by the command that starts it.
+  agent(tool) {
+    return this.agents.find((a) => a.key === tool || a.run?.[0] === tool);
+  }
+
+  // Starts a load of the saved sessions of the place `x` when savedDue says so,
+  // never in `herdr-app check`; a later load of the place wins over this one.
+  loadSaved(x, cx) {
+    const live = x.entries.map((e) => `${e.key}:${e.program?.agent || Boolean(e.status)}`).sort().join(" ");
+    const last = this.saved.get(x.key) ?? null;
+    if (!checking() && savedDue(last, live, Date.now())) {
+      const state = { list: last?.list ?? null, error: last?.error ?? null, at: last?.at ?? 0, live, loading: true };
+      this.saved.set(x.key, state);
+      cx.spawn(async (cx) => {
+        let list = null, error = null;
+        try { list = await savedOf(x.path); } catch (e) { error = String(e?.message ?? e); }
+        if (this.saved.get(x.key) !== state) return;
+        Object.assign(state, { list, error, loading: false, at: Date.now() });
+        cx.notify();
+      });
+    }
+    const state = this.saved.get(x.key);
+    if (state && !state.loading) this.staleAt = Math.min(this.staleAt, state.at + SAVED_EVERY);
+    return state;
+  }
+
+  // The saved sessions of the place `x` with its eye on, after its live ones at
+  // their `depth`, else a line that says they load, failed or are none.
+  savedRows(x, depth, cx, t) {
+    const state = this.loadSaved(x, cx);
+    const id = `saved-${x.key}`;
+    if (state?.error) return [savedNote(id, state.error, depth, t)];
+    if (!state?.list) return [savedNote(id, "Loading saved sessions…", depth, t)];
+    if (!state.list.length) return [savedNote(id, "No saved sessions", depth, t)];
+    return state.list.map((s) => this.savedRow(`${id}-${s.profile}-${s.target}`, s, x.path, depth, t, state));
+  }
+
+  // A saved session: an empty state cell, its tool's logo, its title and its
+  // age, all dim. A click resumes it, and a right-click on a Claude one opens
+  // the popup to continue it in another Claude profile.
+  savedRow(id, s, path, depth, t, state) {
+    const claude = s.tool === "claude";
+    const owner = ownerHint(s.profile, s.tool);
+    const tip = `Resume “${s.title}”${owner ? ` in ${owner}` : ""}${claude ? "\nRight-click to continue with another profile" : ""}`;
+    return h_flex().id(id).h(24).flex_none().pl(pad(depth)).pr(8).gap(6).items_center().rounded(6).text_size(12)
+      .tooltip(tip)
+      .hover((st) => st.bg(t.hover))
+      .on_click((_e, cx) => {
+        run("space.new", { folder: path, machine: "", argv: [`${home()}/.local/bin/cs`, ...resumeArgs(s).slice(1)] });
+        // Hide only this result. A refresh or reopening the eye allows a retry.
+        if (state.list) state.list = state.list.filter((row) => row !== s);
+        cx.notify();
+      })
+      .when(claude, (el) => el.on_mouse_down("right", () =>
+        openStart({ step: "continue", folder: path, session: { target: s.target, title: s.title, profile: s.profile } })))
+      .child(div().flex_none().w(12))
+      .child(logo(this.agent(s.tool), t))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(s.title))
+      .child(div().flex_none().text_size(11).text_color(t.dim).child(owner ? `${owner} · ${s.age}` : s.age));
   }
 
   // A repo, checkout or folder row: a click folds it. Folded, it is marked when
@@ -227,15 +338,28 @@ export default class RepoSpaces extends View {
       .child(div().text_color(t.dim).child("waiting"))];
   }
 
+  // A checkout or folder row's buttons, left to right. The popup and the saved
+  // sessions come from this computer, so a remote row keeps only its "+";
+  // `repo` is the key of the place's repo group, if any.
+  placeButtons(x, repo, open) {
+    if (!x.path) return [];
+    if (x.machine) return [{ name: "new", icon: chromeIcon("plus"), tip: `New or saved session in ${x.path}`, start: () => startHere(x.path, x.machine) }];
+    const on = this.eyes.has(x.key);
+    return [
+      { name: "saved", icon: "mods/repo-spaces/eye.svg", on, tip: on ? "Hide saved sessions" : "Show saved sessions", start: (cx) => this.toggleSaved(x.key, cx) },
+      { name: "terminal", icon: chromeIcon("terminal"), tip: `Terminal in ${x.path}`, start: () => terminalIn(x.path) },
+      { name: "new", icon: chromeIcon("plus"), tip: `Start a session in ${x.path}`, start: () => openStart({ open, ...(repo ? { repo } : {}), folder: x.path, label: x.branch ?? x.label }) },
+    ];
+  }
+
   // The rows, and where the shown session's row, or the folded row over it, is
   // among them (the list scrolls by its children).
-  rows(items, open, t) {
+  rows(items, open, cx, t) {
     const out = [];
     let activeAt = -1;
-    const addPlace = (x, depth) => {
+    const addPlace = (x, depth, repo = null) => {
       if (x.selected) activeAt = out.length;
-      const buttons = x.path ? [{ name: "new", icon: "plus", tip: `New or saved session in ${x.path}`, start: () => startHere(x.path, x.machine) }] : [];
-      out.push(this.foldRow(`place-${x.key}`, x, x.path ?? x.label, buttons, depth, t));
+      out.push(this.foldRow(`place-${x.key}`, x, x.path ?? x.label, this.placeButtons(x, repo, open), depth, t));
       if (this.folded.has(x.key)) return;
       for (const e of x.entries) {
         if (e.selected) activeAt = out.length;
@@ -245,6 +369,7 @@ export default class RepoSpaces extends View {
           out.push(this.kidRow(k, depth + 2, t));
         }
       }
+      if (x.path && !x.machine && this.eyes.has(x.key)) out.push(...this.savedRows(x, depth + 1, cx, t));
     };
     for (const item of items) {
       if (!item.group) { addPlace(item.place, 0); continue; }
@@ -252,11 +377,11 @@ export default class RepoSpaces extends View {
       if (g.selected) activeAt = out.length;
       // Repo groups are local only, so a remote row never gets these.
       const buttons = [
-        { name: "worktree", icon: "branch", tip: `New worktree in ${g.key}`, start: () => openStart({ open, repo: g.key, path: g.path, step: "branch" }) },
-        { name: "new", icon: "plus", tip: "Start a session in a checkout of this repo", start: () => openStart({ open, repo: g.key, path: g.path }) },
+        { name: "worktree", icon: chromeIcon("branch"), tip: `New worktree in ${g.key}`, start: () => openStart({ open, repo: g.key, path: g.path, step: "branch" }) },
+        { name: "new", icon: chromeIcon("plus"), tip: "Start a session in a checkout of this repo", start: () => openStart({ open, repo: g.key, path: g.path }) },
       ];
       out.push(this.foldRow(`repo-${g.key}`, g, g.key, buttons, 0, t));
-      if (!this.folded.has(g.key)) for (const x of g.places) addPlace(x, 1);
+      if (!this.folded.has(g.key)) for (const x of g.places) addPlace(x, 1, g.key);
     }
     return { out, activeAt };
   }
@@ -276,22 +401,22 @@ export default class RepoSpaces extends View {
     });
   }
 
-  render() {
+  render(cx) {
     const t = theme();
     const width = sidebarWidth();
-    const collapsed = width < 160;
+    // The checkout label shares its row with three fixed-width buttons.
+    const collapsed = width < 210;
     const key = checking() ? null : keys().find((k) => k.section === "global" && k.action === "app.palette");
     const hint = paletteHint(window(), width, key?.keys);
     const sp = spaces();
-    const { items, order, open, active, waiting, byId } = build(sp, panes(), terminals(), home());
+    const { items, order, open, active, shown, waiting, byId } = build(sp, panes(), terminals(), home());
     this.follow(sp.map((s) => s.id), order);
-    const { out, activeAt } = collapsed ? { out: this.compact(order, byId, t), activeAt: -1 } : this.rows(items, open, t);
-    // Bring the shown session into view when it, or its place in the list, changes.
-    if (active !== this.revealed || activeAt !== this.revealedAt) {
-      this.revealed = active;
-      this.revealedAt = activeAt;
-      if (activeAt >= 0) this.scroll.scroll_to_item(activeAt);
-    }
+    this.staleAt = Infinity;
+    const { out, activeAt } = collapsed ? { out: this.compact(order, byId, t), activeAt: -1 } : this.rows(items, open, cx, t);
+    // Loading saved rows above the active pane must not steal the user's scroll.
+    const selected = activeAt < 0 ? null : shown?.terminal ?? active;
+    if (selected != null && selected !== this.revealed) this.scroll.scroll_to_item(activeAt);
+    this.revealed = selected;
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
       .when(hint !== null, (el) => el.child(search(t, hint)))
       .child(h_flex().h(31).pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)

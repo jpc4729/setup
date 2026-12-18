@@ -8,7 +8,9 @@ use std::path::{Component, Path, PathBuf};
 pub enum Mode {
     Profiles,
     Repos,
+    Sessions,
     Start(String),
+    Session(String),
     Here,
     Browse,
 }
@@ -28,6 +30,7 @@ impl Args {
         let mut here = false;
         let mut list = None;
         let mut start = None;
+        let mut session = None;
         let mut config = None;
         let mut chosen = String::new();
         let mut claude = Vec::new();
@@ -39,7 +42,8 @@ impl Args {
                         match args.next().and_then(|v| v.into_string().ok()).as_deref() {
                             Some("profiles") => Mode::Profiles,
                             Some("repos") => Mode::Repos,
-                            _ => bail!("--list takes profiles or repos"),
+                            Some("sessions") => Mode::Sessions,
+                            _ => bail!("--list takes profiles, repos or sessions"),
                         },
                     );
                 }
@@ -49,6 +53,14 @@ impl Args {
                             .and_then(|v| v.into_string().ok())
                             .filter(|v| !v.is_empty())
                             .context("--start needs a profile")?,
+                    );
+                }
+                Some("--session") => {
+                    session = Some(
+                        args.next()
+                            .and_then(|v| v.into_string().ok())
+                            .filter(|v| !v.is_empty())
+                            .context("--session needs a saved session")?,
                     );
                 }
                 Some("--config") => {
@@ -70,7 +82,7 @@ impl Args {
                     let name = &option[2..];
                     let dir = home.join(format!(".claude-{name}"));
                     if dir.is_dir() {
-                        chosen = account(home, &dir)?;
+                        chosen = account(home, &absolute(&dir)?)?;
                     } else if agent(home, name) {
                         chosen = name.to_owned();
                     } else if name == "codex-reserve" {
@@ -90,11 +102,33 @@ impl Args {
                 "--config needs a folder that exists, not {}",
                 path.display()
             );
+            let path = if path.is_relative()
+                && let Some(pwd) = env::var_os("PWD").map(PathBuf::from)
+                && pwd.is_absolute()
+                && same_file(&pwd, Path::new("."))
+            {
+                // Claude keys its login to the logical path used by the shell.
+                absolute(&pwd.join(path))?
+            } else {
+                absolute(&path)?
+            };
+            ensure!(
+                path.is_dir(),
+                "--config needs a folder that exists, not {}",
+                path.display()
+            );
             chosen = account(home, &path)?;
         }
         let mut query = String::new();
         let mode = if let Some(mode) = list {
             mode
+        } else if let Some(target) = session {
+            ensure!(here, "--session needs --here");
+            ensure!(
+                start.is_none(),
+                "--session and --start cannot be used together"
+            );
+            Mode::Session(target)
         } else if let Some(id) = start {
             ensure!(here, "--start needs --here");
             Mode::Start(id)
@@ -137,7 +171,6 @@ fn absolute(path: &Path) -> std::io::Result<PathBuf> {
 }
 
 fn account(home: &Path, path: &Path) -> Result<String> {
-    let path = absolute(path)?;
     let full = path.to_str().context("profile path must be UTF-8")?;
     if path.parent() == Some(home) {
         let name = path
@@ -243,6 +276,8 @@ mod tests {
         }
         let parse =
             |args: &[&str]| Args::parse(home.path(), args.iter().map(OsString::from)).unwrap();
+        let missing = OsString::from("--config=~/missing/../.claude-foo");
+        assert!(Args::parse(home.path(), [missing].into_iter()).is_err());
         let parsed = parse(&["--foo", "two words", "--model", "opus", "--codex", ""]);
         assert_eq!(parsed.chosen, "codex");
         assert_eq!(parsed.query, "two words");
@@ -258,6 +293,56 @@ mod tests {
         );
         assert!(parsed.query.is_empty());
         assert_eq!(parsed.claude, ["prompt"]);
+    }
+
+    #[test]
+    fn list_takes_profiles_repos_or_sessions() {
+        let home = tempfile::tempdir().unwrap();
+        let parse = |args: &[&str]| Args::parse(home.path(), args.iter().map(OsString::from));
+        assert!(matches!(
+            parse(&["--list", "sessions"]).unwrap().mode,
+            Mode::Sessions
+        ));
+        assert_eq!(
+            parse(&["--list", "panes"]).unwrap_err().to_string(),
+            "--list takes profiles, repos or sessions"
+        );
+    }
+
+    #[test]
+    fn session_takes_a_target_and_here_but_not_start() {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir(home.path().join(".claude-team")).unwrap();
+        let parse = |args: &[&str]| Args::parse(home.path(), args.iter().map(OsString::from));
+        let parsed = parse(&[
+            "--session",
+            "/a/b.jsonl",
+            "--team",
+            "--here",
+            "--model",
+            "opus",
+        ])
+        .unwrap();
+        assert!(matches!(parsed.mode, Mode::Session(ref target) if target == "/a/b.jsonl"));
+        assert_eq!(parsed.chosen, "team");
+        assert_eq!(parsed.claude, ["--model", "opus"]);
+        for (args, error) in [
+            (
+                &["--here", "--session"][..],
+                "--session needs a saved session",
+            ),
+            (
+                &["--here", "--session", ""],
+                "--session needs a saved session",
+            ),
+            (&["--session", "id"], "--session needs --here"),
+            (
+                &["--here", "--session", "id", "--start", "team"],
+                "--session and --start cannot be used together",
+            ),
+        ] {
+            assert_eq!(parse(args).unwrap_err().to_string(), error);
+        }
     }
 
     #[test]

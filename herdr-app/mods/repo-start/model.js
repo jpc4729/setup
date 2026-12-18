@@ -1,10 +1,18 @@
 // The data of the repo-start popup, with no UI and no herdr import, so that
 // node can test it. The popup goes from repos to the checkouts of one repo to
-// the cs profiles, and cs gives the lists, so this only reads its output.
+// the cs profiles, or opens at the profiles of one folder, or at the other
+// Claude profiles to continue a saved session in. cs gives the lists, so this
+// only reads its output.
 
-// The step the popup opens at, from its props: the repos with no `repo`, else
-// the branch name of a new worktree for `step: "branch"`, else the checkouts.
-export const firstStep = (p) => (!p?.repo ? "repos" : p.step === "branch" ? "branch" : "checkouts");
+// The step the popup opens at, from its props: with a `folder`, its profiles,
+// or the Claude profiles to continue a session in for `step: "continue"`;
+// else the repos with no `repo`, the branch name of a new worktree for
+// `step: "branch"`, else the checkouts.
+export function firstStep(p) {
+  if (p?.folder) return p.step === "continue" ? "continue" : "profiles";
+  if (!p?.repo) return "repos";
+  return p.step === "branch" ? "branch" : "checkouts";
+}
 
 // The checkouts of a repo from `git worktree list --porcelain`, in git's order,
 // which puts the primary clone first. Each row is { path, branch, folder,
@@ -56,6 +64,22 @@ export function profiles(tsv) {
   return { rows, picked };
 }
 
+// The profiles of `list` that can continue a Claude session of profile
+// `current`: the other Claude ones, as { rows, picked }, with `picked` on cs's
+// preselected row when it is among them, else on the first.
+export function otherClaudeProfiles(list, current) {
+  const preselected = list.rows[list.picked];
+  const rows = list.rows.filter((r) => r.tool === "claude" && r.id !== current);
+  return { rows, picked: Math.max(0, rows.indexOf(preselected)) };
+}
+
+// The Claude home of the profile `id`, as cs names them: an absolute path as
+// is, default for ~/.claude, else ~/.claude-<id>. `homeDir` is the user's home.
+export function claudeHome(id, homeDir) {
+  if (id.startsWith("/")) return id;
+  return id === "default" ? `${homeDir}/.claude` : `${homeDir}/.claude-${id}`;
+}
+
 // The repos of `cs --list repos`, in its order: { key, label, path, pinned },
 // with `key` as owner/repo and pinned "1" for a repo pinned in cs.
 export const repos = (tsv) => lines(tsv)
@@ -100,9 +124,10 @@ export function choices(step, list, query, target) {
   }
   if (step === "profiles") {
     const rows = (list?.rows ?? []).map((profile) => ({ profile }));
-    if (!target.branch) rows.push({ action: "saved" });
+    if (!target.branch) rows.push({ action: "terminal" }, { action: "saved" });
     return rows;
   }
+  if (step === "continue") return (list?.rows ?? []).map((profile) => ({ profile }));
   return [];
 }
 
@@ -141,7 +166,7 @@ export function newWorktreeArgs(branch, id) {
 
 // The row that Enter picks: the cursor's, `at` of `count`, or null for none.
 // None while the step's list is `loading`, so Enter never takes a row that is
-// there before the list (Empty space, Saved sessions) for one still to come;
+// there before the list (Empty space, Terminal) for one still to come;
 // none either when the repo filter has text that matches no repo
 // (`unmatched`), unless the arrows `moved` the cursor onto the row left.
 export function enterAt({ at, count, loading = false, unmatched = false, moved = false }) {

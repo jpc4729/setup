@@ -118,9 +118,7 @@ _cs_here_key() {
   emulate -L zsh
   local dir=$1 old REPLY acts="reload-sync(cat ${(q)1}/items)"
   case $2 in
-    loaded)
-      if [[ -e $dir/pending ]]; then command rm -f -- $dir/pending
-      else print -r -- "pos($(<$dir/at))"; fi ;;
+    loaded) print -r -- "pos($(<$dir/at))+unbind(load)" ;;
     enter) [[ -n $3 && $3 != - ]] && print accept ;;
     profile)
       [[ $4 == [nr] ]] || return 0
@@ -138,12 +136,10 @@ _cs_here_key() {
       [[ $3 == r ]] && _cs_prompt "$dir" "$3" "$4"
       print -r -- "$acts+change-prompt:$REPLY" ;;
     resize)
-      : > $dir/pending
       _cs_here_rows $dir || { print abort; return; }
       _cs_hint here $dir $3
       print -r -- "$acts+change-footer:$REPLY" ;;
     refreshed)
-      : > $dir/pending
       old=$(<$dir/at)
       _cs_pick $dir
       _cs_here_rows $dir || { print abort; return; }
@@ -165,8 +161,8 @@ _cs_list_profiles() {
   local -a limits f
   tmp=$(mktemp -d "${TMPDIR:-/tmp}/dotfiles-cs.XXXXXX") || return 1
   {
-    _cs_prepare $tmp "$1" _cs_here_key
-    _cs_limits $tmp
+    _cs_prepare $tmp "$1" || return 1
+    _cs_limits $tmp ${functions_source[_cs_limits]:a:h}/cs-limits.py
     _cs_pick $tmp
     _cs_chosen $tmp
     pick=$REPLY
@@ -224,21 +220,46 @@ _cs_list_repos() {
   return 0
 }
 
+# cs --list sessions: the saved sessions that cs --here lists for the current
+# folder, newest first, one line each with tab-separated fields: kind (r, x or
+# a), target, tool (claude, codex or agy), the profile that owns it as cs --list
+# profiles names it, age, folder and title.
+_cs_list_sessions() {
+  emulate -L zsh
+  local r tool profile mark
+  local -a f
+  local -A dot brand
+  _cs_dots
+  for r in ${(0)"$(_cs_rows "$PWD" here "" "" "$PWD" < /dev/null)"}; do
+    f=("${(@ps:\t:)r}")
+    case $f[1] in
+      r) tool=claude profile=${f[5]:-default} mark=$dot[Claude] ;;
+      x) tool=codex profile=$f[5] mark=$dot[Codex] ;;
+      a) tool=agy profile=agy mark=$dot[Agy] ;;
+      *) continue ;;
+    esac
+    print -r -- "$f[1]"$'\t'"$f[2]"$'\t'$tool$'\t'"$profile"$'\t'"$f[16]"$'\t'"$f[4]"$'\t'"${f[11]#$mark}"
+  done
+  return 0
+}
+
 # Fills the new folder $1 of a picker for _cs_limits and _cs_refresh: the file
 # fixed with the profile $2 that a flag chose, if any, the helpers that read
 # the limits, and ctl, which runs the function $3 with the folder and its own
-# args. The file flag keeps that home listed, also when it is not logged in,
+# args. Without a callback, profile lookup only needs the flags.
+# The file flag keeps that home listed, also when it is not logged in,
 # after tab has replaced the file fixed. fzf runs each key in a new process,
 # which has no function of this shell, so ctl loads the functions of this cs,
 # as an update can change cs-data.zsh and the files that it writes while it is open.
 _cs_prepare() {
-  local -a helpers=(${functions_source[_cs_limits]:a:h}/cs-*.py(N.))
   if [[ -n $2 ]]; then
     print -r -- "$2" > $1/fixed
     print -r -- "$2" > $1/flag
   fi
+  [[ -n $3 ]] || return 0
+  local -a helpers=(${functions_source[_cs_limits]:a:h}/cs-*.py(N.))
   typeset -fm '_cs_*' > $1/ctl
-  print -r -- "$3"' "${0:h}" "$@"' >> $1/ctl
+  print -r -- 'if [[ $1 == cleanup ]]; then _cs_stop "${0:h}"; else '"$3"' "${0:h}" "$@"; fi' >> $1/ctl
   if (( $#helpers )); then command cp -- $helpers $1/; fi
 }
 
@@ -550,17 +571,28 @@ _cs_snapshot() {
     files=(${(u)${${(On)parts}#* }})
   fi
   (( $#files && ${+commands[rg]} && ${+commands[jq]} )) || files=()
+  local -a matches=(-o --with-filename --no-line-number --field-match-separator $'\t') escaped
+  local json_string='"(\\.|[^"\\])*"'
   for (( i = 1; i <= $#files; i += 128 )); do
-    for r in ${(f)"$(rg -m3 -o --with-filename --no-line-number '"(cwd|entrypoint)":"[^"]*"' $files[i,i+127] |
-      awk -F: '{ k = $1 FS substr($2, 2, 3) } !(k in seen) { seen[k]; print }')"}; do
-      t=${r%%:*}
-      r=${r#*:}
+    for r in ${(f)"$(rg -m3 $matches '"(cwd|entrypoint)":'$json_string $files[i,i+127] |
+      awk -F '\t' '{ k = $1 FS substr($2, 2, 3) } !(k in seen) { seen[k]; print }')"}; do
+      t=${r%%$'\t'*}
+      r=${r#*$'\t'}
       case $r in
+        \"cwd*\\*) escaped+=("$t"$'\t'"${r#*:}") ;;
         \"cwd*) : ${folder[$t]:=${${r#*\":\"}%\"}} ;;
         *) : ${entry[$t]:=${${r#*\":\"}%\"}} ;;
       esac
     done
   done
+  # Decode escaped paths in one pass. Control characters would split a row.
+  if (( $#escaped )); then
+    for r in ${(f)"$(print -rl -- $escaped | jq -Rr '
+      split("\t") as [$file, $cwd] | $cwd | fromjson? |
+      select(test("[[:cntrl:]]") | not) | "\($file)\t\(.)"')"}; do
+      folder[${r%%$'\t'*}]=${r#*$'\t'}
+    done
+  fi
   # The transcripts already descend by mtime, so stat only the newest
   # transcript of each repo and checkout, whether or not it can resume.
   for d; checkouts[$d]=1
@@ -591,10 +623,10 @@ _cs_snapshot() {
     (( need < 8 )) && need=8
     batch=($picked[1,need])
     shift $#batch picked
-    for r in ${(f)"$(rg -o --with-filename --no-line-number '"(customTitle|aiTitle|lastPrompt)":"(\\.|[^"\\])*"' $batch |
-      awk -F: '{ last[$1 FS substr($2, 2, 3)] = $0 } END { for (k in last) print last[k] }')"}; do
-      t=${r%%:*}
-      r=${r#*:}
+    for r in ${(f)"$(rg $matches '"(customTitle|aiTitle|lastPrompt)":'$json_string $batch |
+      awk -F '\t' '{ last[$1 FS substr($2, 2, 3)] = $0 } END { for (k in last) print last[k] }')"}; do
+      t=${r%%$'\t'*}
+      r=${r#*$'\t'}
       case $r in
         \"customTitle*) custom[$t]=${${r#*\":\"}%\"} ;;
         \"aiTitle*) ai[$t]=${${r#*\":\"}%\"} ;;
@@ -818,6 +850,7 @@ _cs_cell() {
 # Claude/GPT pool, keeping just one tab stop. Replace the file atomically.
 _cs_limits() {
   emulate -L zsh
+  local reader=${2:-$1/cs-limits.py}
   local h j r REPLY flag empty=$'\t\t\t\t'
   local -a files rows agents names bodies cache
   local -A cached seen
@@ -841,11 +874,11 @@ _cs_limits() {
   _cs_agent "$flag" && flag=
   for h in codex codex-reserve agy; do _cs_agent $h && agents+=($h); done
   cache=(${XDG_CACHE_HOME:-$HOME/.cache}/cs-limits/*.json(N.[1]))
-  if (( $#agents && $#cache && ${+commands[python3]} )) && [[ -f $1/cs-limits.py ]]; then
+  if (( $#agents && $#cache && ${+commands[python3]} )) && [[ -f $reader ]]; then
     _cs_python
-    exec {fd}< <(command "$REPLY" -IS $1/cs-limits.py read 2>/dev/null)
+    exec {fd}< <(command "$REPLY" -IS $reader read 2>/dev/null)
     if (( ${agents[(Ie)codex-reserve]} )); then
-      exec {reservefd}< <(CODEX_HOME=$HOME/.codex-reserve command "$REPLY" -IS $1/cs-limits.py read 2>/dev/null)
+      exec {reservefd}< <(CODEX_HOME=$HOME/.codex-reserve command "$REPLY" -IS $reader read 2>/dev/null)
     fi
   fi
   if (( ${+commands[jq]} )); then
@@ -1038,7 +1071,7 @@ _cs_refresh() {
   local dir=$1 cache=${XDG_CACHE_HOME:-$HOME/.cache}/cs line name stamp pid sig previous REPLY
   local -a f mtime run pids live
   local -i stop redraw deadline
-  trap 'stop=1' TERM
+  trap 'stop=1' TERM HUP INT
   mkdir -p -- $cache && builtin cd -q -- $cache || return 0
   for line in ${(f)"$(<$dir/limits)"}; do
     (( stop )) && break
@@ -1485,10 +1518,24 @@ _cs_renderer() {
 _cs_view() {
   local -i C H L side
   _cs_size $1
-  "$1/cs-view" "$1" "$(( L > 0 ? L : 1 ))" --pins "${XDG_STATE_HOME:-$HOME/.local/state}/cs/pins" "${@:2}" || {
+  # Keep the order stable across folds even when another picker changes pins.
+  if [[ ! -e $1/pins ]]; then
+    local REPLY
+    local -a reply
+    _cs_pins
+    print -rl -- $reply > $1/pins || return 1
+  fi
+  "$1/cs-view" "$1" "$(( L > 0 ? L : 1 ))" --pins "$1/pins" "${@:2}" || {
     : > $1/render-failed
     return 1
   }
+}
+
+# Validate the fold before accepting input. The selected folder already exists
+# in both lists, so Enter can accept it immediately even if the pin order changes.
+_cs_fold() {
+  _cs_view "$1" > "$1/fold" || { print abort; return; }
+  print -r -- "${2}reload-sync(cat ${(q)1}/fold)"
 }
 
 # The file of pinned repos, in REPLY, and its repos, in reply: one <owner>/<repo>
@@ -1525,18 +1572,18 @@ _cs_pins() {
 # change-prompt comes last, in its colon form, so that a name can hold ) or +.
 _cs_key() {
   emulate -L zsh
-  local dir=$1 r target reload="reload-sync(zsh -f ${(q)1}/ctl view)" REPLY
+  local dir=$1 r target discovered reload="reload-sync(zsh -f ${(q)1}/ctl view)" REPLY
   local -a f acts open=(${(f)"$(<$1/open)"})
   [[ -e $dir/render-failed ]] && { print abort; return; }
-  # Block acceptance while changing the cursor or its ancestors. Searches
-  # still match the visible row. Pinning and resizing keep its identity.
+  # Only Ctrl-O moves to a row that is not visible yet.
   if [[ $2 == loaded && ! -e $dir/loading ]]; then
     if [[ -s $dir/next ]]; then
       acts+=("pos($(<$dir/next))")
       : > $dir/next
+    fi
+    if [[ -e $dir/pending ]]; then
       acts+=("execute-silent(command rm -f -- ${(q)dir}/pending)")
-    elif [[ -e $dir/pending ]]; then
-      command rm -f -- $dir/pending
+      [[ -s $dir/pending ]] && acts+=(accept-non-empty)
     fi
     set -- "$dir" result "$3" "$4"
   fi
@@ -1552,6 +1599,7 @@ _cs_key() {
         return ;;
       loaded)
         command rm -f -- $dir/loading
+        discovered=1
         acts+=('rebind(ctrl-t,enter,double-click)')
         # A resize during discovery also changes the prompt and footer.
         if [[ -e $dir/redraw ]]; then set -- "$dir" resize "$3" "$4"
@@ -1569,6 +1617,9 @@ _cs_key() {
   fi
   case $2 in
     view) _cs_view $dir ;;
+    enter)
+      if [[ -e $dir/pending ]]; then print enter > $dir/pending
+      else print accept-non-empty; fi ;;
     next)
       [[ -z $FZF_QUERY ]] || return 0
       [[ $3 == s ]] && target=$4
@@ -1605,6 +1656,13 @@ _cs_key() {
           acts+=(clear-screen)
         fi
       fi
+      # Focus events during discovery were ignored, including for a typed query.
+      if [[ -n $discovered && $3 == [rsxa] ]]; then
+        _cs_hint "$(<$dir/layout)" $dir "$3"
+        acts+=("change-footer($REPLY)")
+        _cs_prompt "$dir" "$3" "$4"
+        acts+=("change-prompt:$REPLY")
+      fi
       print -r -- "${(j:+:)acts}" ;;
     preview)
       if [[ -e $dir/nopane ]]; then command rm -f -- $dir/nopane; else : > $dir/nopane; fi
@@ -1638,8 +1696,9 @@ _cs_key() {
     right)
       [[ -z $FZF_QUERY ]] || { print forward-char; return; }
       [[ -n $5 ]] || return 0
-      if (( ${open[(Ie)$3]} )); then print down
-      else print -r -- "$3" >> $dir/open; : > $dir/pending; print -r -- "$reload"; fi ;;
+      if (( ${open[(Ie)$3]} )); then print down; return; fi
+      print -r -- "$3" >> $dir/open
+      _cs_fold "$dir" ;;
     left)
       [[ -z $FZF_QUERY ]] || { print backward-char; return; }
       target=$3
@@ -1648,15 +1707,15 @@ _cs_key() {
       local -A positions=(${(0)"$(<$dir/positions)"})
       [[ -n $positions[$target] ]] || return 0
       print -rl -- ${open:#$target} > $dir/open
-      : > $dir/pending
-      print -r -- "pos($positions[$target])+$reload" ;;
+      _cs_fold "$dir" "pos($positions[$target])+" ;;
     pin)
       [[ -n $3 ]] || return 0
       _cs_pins
       mkdir -p -- ${REPLY:h} || return 0
       f=($reply)
       if (( ${f[(Ie)$3]} )); then f=(${f:#${(b)3}}); else f+=("$3"); fi
-      print -rl -- $f > $REPLY.$$ && command mv -f -- $REPLY.$$ $REPLY
+      print -rl -- $f > $REPLY.$$ && command mv -f -- $REPLY.$$ $REPLY || return 1
+      print -rl -- $f > $dir/pins || return 1
       print -r -- "track-current+$reload" ;;
   esac
 }
@@ -1665,6 +1724,7 @@ if [[ $ZSH_EVAL_CONTEXT == toplevel ]]; then
   case $1 in
     profiles) _cs_list_profiles "$2" ;;
     repos) _cs_list_repos ;;
+    sessions) _cs_list_sessions ;;
     copy) _cs_copy "$2" "$3" ;;
     prepare) shift; _cs_feed "$@" ;;
     cleanup) _cs_stop "$2" ;;

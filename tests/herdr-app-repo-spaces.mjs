@@ -3,12 +3,13 @@
 // the checkout and folder rows that each session goes under by its own folder,
 // their keys and paths, the session rows and titles, the sub-agent rows, the
 // most urgent state, the count of each state, the waiting rows and the next one
-// to show, the shown session, and the space.move calls that make the
-// app's order follow the list. The UI part runs only in the app:
+// to show, the shown session, the space.move calls that make the app's order
+// follow the list, and a checkout's saved sessions from cs and when they load
+// again. The UI part runs only in the app:
 // `just herdr-app-check` also loads the mod with `herdr-app check` when the app
 // is installed.
 import assert from "node:assert/strict";
-import { build, moves, counts, nextWaiting, sessionTitle, paletteHint } from "../herdr-app/mods/repo-spaces/model.js";
+import { build, moves, counts, nextWaiting, sessionTitle, paletteHint, savedSessions, savedDue, resumeArgs, ownerHint } from "../herdr-app/mods/repo-spaces/model.js";
 
 const home = "/Users/me";
 const src = `${home}/.local/src/`;
@@ -441,6 +442,45 @@ test("nextWaiting: with no other blocked row, the next done one; null when only 
   assert.equal(next(0, ["blocked", "working", "done"]), "S2");
   assert.equal(next(0, ["blocked", "working", "idle"]), null);
   assert.equal(next(0, ["working", "idle"]), null);
+});
+
+test("resumeArgs: a Codex session names its account, as both can own one thread", () => {
+  assert.deepEqual(resumeArgs({ kind: "x", target: "0194", profile: "codex-reserve" }), ["cs", "--here", "--session", "0194", "--codex-reserve"]);
+  assert.deepEqual(resumeArgs({ kind: "x", target: "0194", profile: "codex" }), ["cs", "--here", "--session", "0194", "--codex"]);
+  assert.deepEqual(resumeArgs({ kind: "r", target: "/h/a.jsonl", profile: "mode1" }), ["cs", "--here", "--session", "/h/a.jsonl"]);
+});
+
+test("ownerHint: no hint for the default home, primary Codex and agy", () => {
+  assert.equal(ownerHint("default", "claude"), "");
+  assert.equal(ownerHint("codex", "codex"), "");
+  assert.equal(ownerHint("agy", "agy"), "");
+  assert.equal(ownerHint("agy", "claude"), "agy");
+  assert.equal(ownerHint("/Users/me/.claude-default", "claude"), ".claude-default");
+});
+
+test("savedSessions: cs's TSV lines in its order, with no blank or short line, at most 10", () => {
+  const line = (n, tool = "claude") => [n % 2 ? "x" : "r", `t${n}`, tool, `p${n}`, `${n}m`, "/repo/main", `Title ${n}`].join("\t");
+  const out = ["", line(1, "codex"), "r\tshort\tclaude", "   ", line(2), "\t\t\t\t\t\t", line(3, "agy"), ""].join("\n");
+  assert.deepEqual(savedSessions(out), [
+    { kind: "x", target: "t1", tool: "codex", profile: "p1", age: "1m", folder: "/repo/main", title: "Title 1" },
+    { kind: "r", target: "t2", tool: "claude", profile: "p2", age: "2m", folder: "/repo/main", title: "Title 2" },
+    { kind: "x", target: "t3", tool: "agy", profile: "p3", age: "3m", folder: "/repo/main", title: "Title 3" },
+  ]);
+  const many = Array.from({ length: 12 }, (_, n) => line(n + 1)).join("\n");
+  assert.deepEqual(savedSessions(many).map((s) => s.target), ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "t10"]);
+  assert.deepEqual(savedSessions(""), []);
+  assert.equal(savedSessions("r\tt1\tclaude\tdefault\t5m\t/repo\t").at(0).title, "", "an empty title keeps its row");
+});
+
+test("savedDue: a place's saved list loads first, again when its live sessions change, else 30 s after the last load ends", () => {
+  assert.equal(savedDue(null, "p1", 0), true, "the eye turned on");
+  const loading = { live: "p1", loading: true, at: 0 };
+  assert.equal(savedDue(loading, "p1", 60_000), false, "one load per place in flight");
+  assert.equal(savedDue(loading, "p1 p2", 1), true, "a new live session starts a newer load");
+  const loaded = { live: "p1", loading: false, at: 1_000 };
+  assert.equal(savedDue(loaded, "p1", 30_999), false);
+  assert.equal(savedDue(loaded, "p1", 31_000), true);
+  assert.equal(savedDue(loaded, "p2", 1_001), true);
 });
 
 test("moves: none when in order, one for a space out of its block", () => {

@@ -277,6 +277,44 @@ export function nextWaiting({ rows, shown }, jump = null) {
   return { row, jump: row && { shown: row.pane ? idOf(row) : shownId, row: idOf(row) } };
 }
 
+// A place shows at most this many saved sessions, the newest.
+const SAVED_MAX = 10;
+// A shown list of saved sessions loads again this long after its last load.
+export const SAVED_EVERY = 30_000;
+
+// The saved sessions of a folder from `cs --list sessions`, newest first as cs
+// lists them, at most SAVED_MAX. Each line is kind, target, tool, profile, age,
+// folder and title, split by tabs; a blank or short line is skipped.
+export function savedSessions(out) {
+  const list = [];
+  for (const line of out.split("\n")) {
+    const [kind, target, tool, profile, age, folder, title] = line.split("\t");
+    if (title === undefined || !target) continue;
+    list.push({ kind, target, tool, profile, age, folder, title });
+    if (list.length === SAVED_MAX) break;
+  }
+  return list;
+}
+
+// The argv that resumes the saved session `s` in its folder. Both Codex
+// accounts can own one thread ID, so a Codex session names its account.
+export const resumeArgs = (s) => ["cs", "--here", "--session", s.target, ...(s.kind === "x" ? [`--${s.profile}`] : [])];
+
+// The owner that a saved row shows: none for the default Claude home, primary
+// Codex and agy, else the profile, or the last folder of a home's path. One
+// session continued in another profile is listed once for each owner.
+export const ownerHint = (profile, tool) => profile === (tool === "claude" ? "default" : tool) ? "" : profile.split("/").pop();
+
+// Whether a place's saved sessions load now. `state` is the place's last load,
+// { live, loading, at }, null before the first: `live` the key of its live
+// session rows then, `loading` true while that load is in flight, and `at`
+// when the last load ended. A change of `live` starts a load that wins over
+// one in flight; else one at a time, SAVED_EVERY after the last.
+export function savedDue(state, live, now) {
+  if (!state || state.live !== live) return true;
+  return !state.loading && now - state.at >= SAVED_EVERY;
+}
+
 // The space.move calls, in order, that turn `order` into `target`: each one
 // moves an id to its 1-based place, as the app does it.
 export function moves(order, target) {

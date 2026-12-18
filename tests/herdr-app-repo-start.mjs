@@ -2,12 +2,13 @@
 // Tests the data of the Herdr app's repo-start popup mod: the step it opens
 // at, the row that Enter picks, the checkouts of a
 // repo from git's porcelain list, the profiles and repos that cs lists as TSV,
+// the Claude profiles a saved session can continue in and their homes,
 // the fzf-like filter, the branch name rule, the folder of a new worktree and
 // the command that makes it.
 // A small stand-in for the app also exercises the popup's click handler.
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
-import { firstStep, enterAt, checkouts, profiles, repos, filter, choices, branchError, worktreeFolder, newWorktreeArgs } from "../herdr-app/mods/repo-start/model.js";
+import { firstStep, enterAt, checkouts, profiles, otherClaudeProfiles, claudeHome, repos, filter, choices, branchError, worktreeFolder, newWorktreeArgs } from "../herdr-app/mods/repo-start/model.js";
 
 const src = "/Users/me/.local/src/";
 let cases = 0;
@@ -17,12 +18,16 @@ function test(name, fn) {
   if (process.env.VERBOSE) console.log(`ok ${name}`);
 }
 
-test("firstStep: repos with no repo, the branch name for step branch, else the checkouts", () => {
+test("firstStep: a folder's profiles, or continue for step continue; else repos with no repo, the branch name for step branch, else the checkouts", () => {
   assert.equal(firstStep(undefined), "repos");
   assert.equal(firstStep({ open: [] }), "repos");
   assert.equal(firstStep({ step: "branch", open: [] }), "repos");
   assert.equal(firstStep({ repo: "jpc/atlas", path: `${src}jpc/atlas/main`, open: [] }), "checkouts");
   assert.equal(firstStep({ repo: "jpc/atlas", path: `${src}jpc/atlas/main`, open: [], step: "branch" }), "branch");
+  assert.equal(firstStep({ folder: `${src}jpc/atlas/main`, label: "main" }), "profiles");
+  assert.equal(firstStep({ folder: `${src}jpc/atlas/main`, label: "main", repo: "jpc/atlas" }), "profiles");
+  const session = { target: "abc", title: "Fix login", profile: "work" };
+  assert.equal(firstStep({ step: "continue", folder: `${src}jpc/atlas/main`, session }), "continue");
 });
 
 test("checkouts: the primary clone first, then git's order, with a detached HEAD as null and open ones marked", () => {
@@ -76,6 +81,30 @@ test("profiles: none picked gives 0; an empty list gives no rows; a pool with no
   assert.deepEqual(profiles("\tClaude/GPT\t\t1\t2\t\t\n"), { rows: [], picked: 0 });
 });
 
+test("otherClaudeProfiles: the Claude profiles but the session's, with picked on cs's preselected one, else the first", () => {
+  const list = profiles([
+    ["work", "work", "claude", "12", "40", "2h", ""],
+    ["codex", "codex", "codex", "", "", "", ""],
+    ["default", "default", "claude", "5", "20", "3d", "1"],
+    ["/Users/me/.claude-default", ".claude-default", "claude", "", "", "", ""],
+    ["agy", "agy · Gemini", "agy", "5", "20", "3d", ""],
+  ].map((r) => r.join("\t")).join("\n"));
+  const [work, , def, path] = list.rows;
+  assert.deepEqual(otherClaudeProfiles(list, "work"), { rows: [def, path], picked: 0 });
+  assert.deepEqual(otherClaudeProfiles(list, "/Users/me/.claude-default"), { rows: [work, def], picked: 1 });
+  // cs preselects the session's own profile, which is not a row: the first.
+  assert.deepEqual(otherClaudeProfiles(list, "default"), { rows: [work, path], picked: 0 });
+  assert.deepEqual(otherClaudeProfiles(profiles("work\twork\tclaude\t\t\t\t1\n"), "work"), { rows: [], picked: 0 });
+  assert.deepEqual(otherClaudeProfiles(profiles(""), "work"), { rows: [], picked: 0 });
+});
+
+test("claudeHome: an absolute id as is, default as ~/.claude, else ~/.claude-<id>, reserved words too", () => {
+  assert.equal(claudeHome("/Users/me/.claude-default", "/Users/me"), "/Users/me/.claude-default");
+  assert.equal(claudeHome("default", "/Users/me"), "/Users/me/.claude");
+  assert.equal(claudeHome("work", "/Users/me"), "/Users/me/.claude-work");
+  assert.equal(claudeHome("session", "/Users/me"), "/Users/me/.claude-session");
+});
+
 test("repos: key, label, path and pinned in cs's order; an empty list gives none", () => {
   const tsv = `jpc/atlas\tatlas\t${src}jpc/atlas/main\t1\njpc/dotfiles\tdotfiles\t/Users/me/.dotfiles\t0\n\n`;
   assert.deepEqual(repos(tsv), [
@@ -112,15 +141,22 @@ test("choices: a pending search uses the new list, and clearing it restores the 
   assert.deepEqual(choices("repos", [], "atl"), [{ action: "empty" }]);
 });
 
-test("choices: the extra action follows the checkout or profile and never starts a saved session on a new branch", () => {
+test("choices: the extra actions follow the checkout or profile and never start a terminal or saved session on a new branch", () => {
   const checkout = { path: "/tmp/a", branch: "main" };
   const profile = { id: "work", pools: [{ label: "Gemini" }] };
   assert.deepEqual(choices("checkouts", null), []);
   assert.deepEqual(choices("checkouts", [checkout]), [{ checkout }, { action: "branch" }]);
   assert.deepEqual(choices("branch"), []);
-  assert.deepEqual(choices("profiles", null, "", { folder: "/tmp/a" }), [{ action: "saved" }]);
-  assert.deepEqual(choices("profiles", { rows: [profile] }, "", { folder: "/tmp/a" }), [{ profile }, { action: "saved" }]);
+  assert.deepEqual(choices("profiles", null, "", { folder: "/tmp/a" }), [{ action: "terminal" }, { action: "saved" }]);
+  assert.deepEqual(choices("profiles", { rows: [profile] }, "", { folder: "/tmp/a" }), [{ profile }, { action: "terminal" }, { action: "saved" }]);
   assert.deepEqual(choices("profiles", { rows: [profile] }, "", { branch: "fix/bug-one" }), [{ profile }]);
+});
+
+test("choices: continue has only the profiles to continue in", () => {
+  const profile = { id: "work", tool: "claude", pools: [] };
+  assert.deepEqual(choices("continue", null, "", { folder: "/tmp/a" }), []);
+  assert.deepEqual(choices("continue", { rows: [] }, "", { folder: "/tmp/a" }), []);
+  assert.deepEqual(choices("continue", { rows: [profile] }, "", { folder: "/tmp/a" }), [{ profile }]);
 });
 
 test("branchError: null for <type>/<slug> by the rule, else why not", () => {
@@ -153,11 +189,11 @@ test("wt starts cs in the new worktree and clears the profile variable before th
   }
 });
 
-test("enterAt: nothing while the list loads, so Enter never takes Empty space or Saved sessions for a row still to come", () => {
+test("enterAt: nothing while the list loads, so Enter never takes Empty space or Terminal for a row still to come", () => {
   // Header "+", `atl` typed while cs lists the repos: only Empty space is there.
   assert.equal(enterAt({ at: 0, count: 1, loading: true }), null);
-  // Profiles still loading: only Saved sessions is there.
-  assert.equal(enterAt({ at: 0, count: 1, loading: true }), null);
+  // Profiles still loading: only Terminal and Saved sessions are there.
+  assert.equal(enterAt({ at: 0, count: 2, loading: true }), null);
   // Profiles loaded: the cursor's row, which starts on the picked one.
   assert.equal(enterAt({ at: 2, count: 4 }), 2);
 });
@@ -193,8 +229,19 @@ const hooks = registerHooks({
 const { default: RepoStart } = await import("../herdr-app/mods/repo-start/main.js");
 hooks.deregister();
 const { calls } = await import(host);
+const cx = { notify() {} };
 
-test("a delayed click on Saved sessions cannot launch the profile that replaced it", () => {
+test("a new branch with no profiles shows a message", () => {
+  const popup = new RepoStart();
+  popup.step = "profiles";
+  popup.target = { branch: "fix/test-case" };
+  popup.lists = { profiles: profiles("") };
+  popup.updateChoices();
+  assert.ok(popup.note({}));
+});
+
+test("a delayed click on Terminal cannot launch the profile that replaced it", () => {
+  calls.length = 0;
   const popup = new RepoStart();
   popup.step = "profiles";
   popup.target = { folder: "/tmp/a" };
@@ -202,11 +249,10 @@ test("a delayed click on Saved sessions cannot launch the profile that replaced 
   popup.agents = [];
   popup.updateChoices();
   const first = () => popup.row("rs-profiles-0", 0, popup.rows[0], {});
-  const saved = first();
+  const terminal = first();
   popup.lists.profiles = profiles("work\tWork\tclaude");
   popup.updateChoices();
-  const cx = { notify() {} };
-  saved.click({}, cx);
+  terminal.click({}, cx);
   assert.deepEqual(calls, []);
   first().click({}, cx);
   assert.deepEqual(calls, [["space.new", { folder: "/tmp/a", machine: "", argv: ["/Users/me/.local/bin/cs", "--here", "--start", "work"] }]]);

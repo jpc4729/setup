@@ -411,7 +411,7 @@ def test(root):
         ["acme/widgets", "widgets", str(checkout), "1"]
     ]
     pins.unlink()
-    direct("--list", "other", error="--list takes profiles or repos")
+    direct("--list", "other", error="--list takes profiles, repos or sessions")
     direct("--start", "low", error="--start needs --here")
     direct("--here", "--start", error="--start needs a profile")
     direct("--here", "--start", "missing", error="missing is not a profile of cs --here")

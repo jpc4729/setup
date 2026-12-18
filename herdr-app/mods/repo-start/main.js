@@ -1,18 +1,22 @@
 // A popup that starts an agent session in a new space: pick a repo, then one of
 // its checkouts or a new worktree's branch name, then a cs profile, shown with
-// its tool's logo and usage, or the checkout's saved sessions. repo-spaces
-// opens it: the sidebar header's "+" at the repos, with props { open }, a repo
-// row's "+" at that repo's checkouts, with props { repo, path, open }, and a
-// repo row's branch button at the branch name, with step: "branch" as well.
-// `repo` is owner/repo, `path` any checkout of it, and `open` the local
-// folders where sessions run. ↑/↓ move, Enter picks, typing filters the repos,
-// Esc goes back to the step before, else closes. cs gives the lists; the data
-// is in model.js.
+// its tool's logo and usage, or, for a checkout, a terminal or its saved
+// sessions. repo-spaces opens it: the sidebar header's "+" at the repos, with
+// props { open }, a repo row's "+" at that repo's checkouts, with props
+// { repo, path, open }, a repo row's branch button at the branch name, with
+// step: "branch" as well, and a checkout row at its profiles, with props
+// { folder, label, repo? }. A saved Claude session opens it at the other
+// Claude profiles to continue it in, with props { step: "continue", folder,
+// session: { target, title, profile } }. `repo` is owner/repo, `path` any
+// checkout of it, `open` the local folders where sessions run, and `label`
+// the folder's branch or name. ↑/↓ move, Enter picks, typing filters the
+// repos, Esc goes back to the step before, else closes. cs gives the lists;
+// the data is in model.js.
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { exec, run, props, closeOverlay, theme, home, knownAgents, checking } from "herdr";
-import { firstStep, enterAt, checkouts, profiles, repos, choices, branchError, worktreeFolder, newWorktreeArgs } from "./model.js";
+import { firstStep, enterAt, checkouts, profiles, otherClaudeProfiles, claudeHome, repos, choices, branchError, worktreeFolder, newWorktreeArgs } from "./model.js";
 
 // Use the same installed script for the lists and the sessions it starts.
 const csPath = () => `${home()}/.local/bin/cs`;
@@ -51,11 +55,12 @@ export default class RepoStart extends View {
     this.at = 0;
     this.moved = false; // the arrows moved the cursor since the step or filter changed
     this.trail = []; // the steps before this one, each { step, at }, for Esc
-    this.lists = { repos: null, checkouts: null, profiles: null };
+    this.lists = { repos: null, checkouts: null, profiles: null, continue: null };
     this.failed = null;
     this.loads = 0;
     this.agents = [];
-    this.target = null;
+    this.target = p.folder ? { folder: p.folder, label: p.label } : null;
+    this.session = p.session ?? null;
     this.query = "";
     this.updateChoices();
     this.scroll = ScrollHandle.new();
@@ -82,10 +87,18 @@ export default class RepoStart extends View {
     });
     if (this.step === "repos") this.load("repos", () => csList("repos").then(repos), cx);
     if (this.step === "checkouts") this.load("checkouts", () => this.checkoutsOf(this.repo.path), cx);
+    if (this.step === "profiles") this.load("profiles", () => this.profilesOf(p.folder), cx);
+    if (this.step === "continue") {
+      this.load("continue", () => this.profilesOf(p.folder).then((list) => otherClaudeProfiles(list, this.session.profile)), cx);
+    }
   }
 
   checkoutsOf(path) {
     return worktrees(path).then((out) => checkouts(out, this.open));
+  }
+
+  profilesOf(folder) {
+    return csList("profiles", folder).then(profiles);
   }
 
   // The repo's primary clone, where wt makes worktrees: the first checkout git
@@ -113,7 +126,8 @@ export default class RepoStart extends View {
       this.lists[step] = list;
       this.updateChoices();
       this.failed = failed;
-      if (step === "profiles" && list) this.at = list.picked;
+      // A profile list starts the cursor on cs's preselected row.
+      if ((step === "profiles" || step === "continue") && list) this.at = list.picked;
       cx.notify();
     });
   }
@@ -133,10 +147,10 @@ export default class RepoStart extends View {
   }
 
   // Opens a new space on this computer, where the lists come from, in `folder`
-  // running `argv`, and closes the popup.
-  start(folder, argv) {
+  // running `argv`, else a shell, and closes the popup.
+  start(folder, argv = null) {
     this.close();
-    run("space.new", { folder, machine: "", argv });
+    run("space.new", argv ? { folder, machine: "", argv } : { folder, machine: "" });
   }
 
   // The tool's entry among the agents the app knows: claude and codex by key,
@@ -149,16 +163,22 @@ export default class RepoStart extends View {
     if (this.step === "repos") return "Start in a repo";
     if (this.step === "checkouts") return this.repo.key;
     if (this.step === "branch") return `${this.repo.key} · new worktree`;
-    return `${this.repo.key} · ${this.target.branch ? `new ${this.target.branch}` : this.target.label}`;
+    if (this.step === "continue") return `Continue “${this.session.title}”`;
+    const label = this.target.branch ? `new ${this.target.branch}` : this.target.label;
+    return this.repo ? `${this.repo.key} · ${label}` : label;
   }
 
   // An optional first line above the rows the cursor can pick.
   note(t) {
     if (this.step === "branch") return this.branchField(t);
-    if (this.lists[this.step]) return null;
+    const list = this.lists[this.step];
     const line = h_flex().h(31).px(8).gap(9).items_center();
+    if (this.step === "profiles" && list && !this.rows.length) {
+      return line.text_color(t.dim).child(icon("x")).child("No profiles available. Press Esc to go back.");
+    }
+    if (list) return this.step === "continue" && !list.rows.length ? line.text_color(t.dim).child(icon("x")).child("No other Claude profile") : null;
     if (this.failed) return line.text_color(t.blocked).child(icon("x")).child(div().flex_1().min_w(0).child(this.failed));
-    return line.text_color(t.dim).child(icon("spinner").spin(900)).child(`Loading ${this.step}…`);
+    return line.text_color(t.dim).child(icon("spinner").spin(900)).child(`Loading ${this.step === "continue" ? "profiles" : this.step}…`);
   }
 
   pickRepo(r, cx) {
@@ -169,7 +189,7 @@ export default class RepoStart extends View {
 
   pickCheckout(c, cx) {
     this.target = { folder: c.path, label: c.branch ?? c.folder };
-    this.go("profiles", () => csList("profiles", c.path).then(profiles), cx);
+    this.go("profiles", () => this.profilesOf(c.path), cx);
   }
 
   // The new worktree's branch: by the rule, it goes to the profiles, which cs
@@ -182,7 +202,7 @@ export default class RepoStart extends View {
     this.target = target;
     this.go("profiles", async () => {
       target.primary = await this.primary();
-      return profiles(await csList("profiles", target.primary));
+      return this.profilesOf(target.primary);
     }, cx);
     cx.notify();
   }
@@ -191,6 +211,13 @@ export default class RepoStart extends View {
     const target = this.target;
     if (!target.branch) return this.start(target.folder, [csPath(), "--here", "--start", r.id]);
     this.start(target.primary, newWorktreeArgs(target.branch, r.id));
+  }
+
+  // Continues the saved session in the profile `r`, which cs copies it into.
+  // --config, since a profile named like one of cs's flags has no --<name>.
+  continueIn(r) {
+    const argv = [csPath(), "--here", "--session", this.session.target, "--config", claudeHome(r.id, home())];
+    this.start(this.target.folder, argv);
   }
 
   // Moves to `step` and loads its list with `fetch`, if it has one; Esc comes
@@ -212,9 +239,11 @@ export default class RepoStart extends View {
     if (!row) return;
     if (row.repo) this.pickRepo(row.repo, cx);
     else if (row.checkout) this.pickCheckout(row.checkout, cx);
+    else if (row.profile && this.step === "continue") this.continueIn(row.profile);
     else if (row.profile) this.pickProfile(row.profile);
     else if (row.action === "empty") { this.close(); run("space.new"); }
     else if (row.action === "branch") this.go("branch");
+    else if (row.action === "terminal") this.start(this.target.folder);
     else if (row.action === "saved") this.start(this.target.folder, [csPath(), "--here"]);
     cx.notify();
   }
@@ -273,6 +302,7 @@ export default class RepoStart extends View {
     if (profile) return [
       logo(this.agent(profile.tool), t), profile.label, usage(profile.fiveHour, t), usage(profile.week, t), resets(profile.resets, t),
     ];
+    if (action === "terminal") return [icon("terminal").text_color(t.muted), "Terminal", hint("shell", t)];
     if (action === "saved") return [icon("clock").text_color(t.muted), "Saved sessions", hint("cs --here", t)];
     return [icon("plus").text_color(t.muted), action === "branch" ? "New worktree…" : "Empty space"];
   }
@@ -335,7 +365,7 @@ export default class RepoStart extends View {
       .on_key_down((e, cx) => this.onKey(e, cx))
       .child(h_flex().h(26).flex_none().px(8).gap(9).items_center().text_size(11.5).text_color(t.dim)
         .child(div().flex_1().min_w(0).truncate().child(this.title()))
-        .when(this.step === "profiles", (el) => el.child(div().w(44).text_right().child("5h")).child(div().w(44).text_right().child("week")).child(div().w(52).text_right().child("resets"))))
+        .when(this.step === "profiles" || this.step === "continue", (el) => el.child(div().w(44).text_right().child("5h")).child(div().w(44).text_right().child("week")).child(div().w(52).text_right().child("resets"))))
       .when(this.step === "repos", (el) => el.child(h_flex().h(31).flex_none().mx(3).mb(4).px(8).gap(9).items_center().rounded(7).border_1().border_color(t.accent).bg(t.background)
         .child(icon("search").text_color(t.dim))
         .child(Input.new(this.filterInput).flex_1().h_full().text_size(12.8).text_color(t.foreground))))

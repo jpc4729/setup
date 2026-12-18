@@ -149,6 +149,30 @@ fn listed(profiles: &[u8], id: &str) -> bool {
     })
 }
 
+// The row of cs --here for the saved session target, from the lines of
+// cs --list sessions: kind, target, tool, profile, age, folder and title.
+// The folder of the line keeps the logical path of the shell.
+fn saved(sessions: &[u8], target: &str, chosen: &str) -> Option<picker::Selection> {
+    sessions.split(|b| *b == b'\n').find_map(|line| {
+        let fields: Vec<_> = std::str::from_utf8(line).ok()?.split('\t').collect();
+        let [kind, found, _, owner, _, folder, _] = fields[..] else {
+            return None;
+        };
+        // Both Codex accounts can own one thread ID, so a chosen account picks its own.
+        let account =
+            kind != "x" || !matches!(chosen, "codex" | "codex-reserve") || owner == chosen;
+        (found == target && account).then(|| picker::Selection {
+            key: String::new(),
+            kind: kind.to_owned(),
+            target: found.to_owned(),
+            folder: folder.to_owned(),
+            owner: owner.to_owned(),
+            pick: chosen.to_owned(),
+            fixed: !chosen.is_empty(),
+        })
+    })
+}
+
 impl Cs {
     fn data(&self, action: &str) -> Command {
         let mut cmd = command("zsh");
@@ -160,6 +184,7 @@ impl Cs {
         let (layout, info) = match args.mode {
             Mode::Profiles => return exec(self.data("profiles").arg(args.chosen)),
             Mode::Repos => return exec(&mut self.data("repos")),
+            Mode::Sessions => return exec(&mut self.data("sessions")),
             Mode::Start(id) => {
                 let profiles = self
                     .data("profiles")
@@ -174,6 +199,15 @@ impl Cs {
                     "{id} is not a profile of cs --here"
                 );
                 return self.start(None, &id, &args.claude);
+            }
+            Mode::Session(target) => {
+                let sessions = self.data("sessions").stderr(Stdio::inherit()).output()?;
+                if !sessions.status.success() {
+                    return Ok(ExitCode::FAILURE);
+                }
+                let row = saved(&sessions.stdout, &target, &args.chosen)
+                    .with_context(|| format!("{target} is not a saved session of this folder"))?;
+                return self.open(row, &args.claude);
             }
             Mode::Here => ("here".to_owned(), String::new()),
             Mode::Browse => cli::layout()?,
@@ -230,4 +264,38 @@ fn start_checks_only_the_entire_profile_id() {
     for invalid in ["tea", "team\tteam", "claude"] {
         assert!(!listed(profiles, invalid));
     }
+}
+
+#[test]
+fn session_finds_only_the_entire_target_with_its_owner_and_folder() {
+    let sessions = b"r\t/h/.claude/projects/-w/abc.jsonl\tclaude\tdefault\t5m\t/w/link\tTidy\n\
+        x\t0194\tcodex\tcodex-reserve\t1h\t/w/link\tAudit\n";
+    let row = saved(sessions, "/h/.claude/projects/-w/abc.jsonl", "").unwrap();
+    assert_eq!(
+        (row.key.as_str(), row.kind.as_str(), row.owner.as_str()),
+        ("", "r", "default")
+    );
+    assert_eq!((row.folder.as_str(), row.pick.as_str()), ("/w/link", ""));
+    assert!(!row.fixed);
+    let row = saved(sessions, "0194", "team").unwrap();
+    assert_eq!(
+        (row.kind.as_str(), row.target.as_str(), row.owner.as_str()),
+        ("x", "0194", "codex-reserve")
+    );
+    assert_eq!(row.pick, "team");
+    assert!(row.fixed);
+    for absent in ["019", "abc", "codex", "", "0194\tcodex"] {
+        assert!(saved(sessions, absent, "").is_none());
+    }
+}
+
+#[test]
+fn session_of_both_codex_accounts_goes_to_the_chosen_one() {
+    let sessions = b"x\t0194\tcodex\tcodex\t1h\t/w\tAudit\n\
+        x\t0194\tcodex\tcodex-reserve\t2h\t/w\tAudit\n";
+    for owner in ["codex", "codex-reserve"] {
+        assert_eq!(saved(sessions, "0194", owner).unwrap().owner, owner);
+    }
+    assert_eq!(saved(sessions, "0194", "").unwrap().owner, "codex");
+    assert!(saved(&sessions[..30], "0194", "codex-reserve").is_none());
 }

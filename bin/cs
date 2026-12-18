@@ -1,6 +1,6 @@
 #!/usr/bin/env zsh
 # Run the release build from a checkout. install.sh installs the Rust binary.
-dir=${0:A:h}
-exe=${dir:h}/cs-view/target/release/cs
+dir=${0:A:h:h}/cs-view
+exe=$dir/target/release/cs
 [[ -x $exe ]] || { print -u2 "cs: build the release as described in README.md"; exit 1; }
-CS_HELPERS=$dir exec "$exe" "$@"
+CS_HELPERS=$dir/helpers exec "$exe" "$@"

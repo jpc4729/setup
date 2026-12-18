@@ -90,7 +90,7 @@ cd setup
 - Merges settings for Claude Code, Codex and Grok. Repo values win for managed keys. Codex retains personal skill rules in order and puts managed rules last. Machine-specific values such as Codex's `notify` command stay in the live file. The installer removes retired keys such as `personality` and the name-keyed `apps.figma` and `apps.google_drive` in Codex, and `permission.deny` in Grok.
 - Keeps Codex's context small: the bundled system skills are off, and each ChatGPT app connector is off except GitHub, Search Service, Hotline and the desktop app's Automations.
 - Copies the skills into `~/.agents/skills`, and links them into `~/.claude/skills`.
-- Builds the [Rust `cs` command and `cs-view` renderer](cs-view/) with Cargo and the locked dependencies before replacing any installed file. Copies both binaries, `bin/quiet`, `bin/scratch`, `bin/agent-stats`, `bin/codex-reserve`, `bin/cs-data.zsh`, the `bin/cs-*.py` helpers and `bin/agent-browser` into `~/.local/bin`. On macOS it installs `fonts/HerdrTools.ttf` in `~/Library/Fonts` and adds the three logo characters from [ghostty/config](ghostty/config) to the macOS Ghostty settings.
+- Builds the [Rust `cs` command and `cs-view` renderer](cs-view/) with Cargo and the locked dependencies before replacing any installed file. Copies both binaries, the [Zsh and Python helpers](cs-view/helpers/), `bin/quiet`, `bin/scratch`, `bin/agent-stats`, `bin/codex-reserve` and `bin/agent-browser` into `~/.local/bin`. On macOS it installs `cs-view/assets/HerdrTools.ttf` in `~/Library/Fonts` and adds the three logo characters from [ghostty/config](ghostty/config) to the macOS Ghostty settings.
 - Copies `src/AGENTS.md` into `~/.local/src`, and merges `worktrunk/config.toml` into `~/.config/worktrunk/config.toml`.
 - Merges `herdr/config.toml` into `~/.config/herdr/config.toml`, and copies `herdr/status.sh` beside it. Run `herdr server reload-config` to load it in a running herdr. Copies the `repo-label` plugin into `~/.config/herdr/plugins` and links it: each workspace in `~/.local/src/<owner>/<repo>/<folder>` gets the label `<repo>`, not herdr's `main` or branch folder. When the workspace leaves `~/.local/src`, it gets herdr's label for its folder again. A name you give a workspace stays. The plugin also lists the agent sessions of each workspace under its branch in the spaces list, one row each with its state symbol and the title that the agent sets, such as the Claude Code session title, and up to 4 rows, the last `+N more`. It puts each title in the top border of its pane, and the config frames a lone pane too so that it has one; a name you give a pane with `herdr pane rename` stays. It keeps the workspaces of one repo together in the list, and one you drag out of its block goes back. A title changes when its session changes state, such as at the end of a turn, because herdr runs no plugin hook when only a title changes. herdr groups only the workspaces that `herdr worktree` opens, so the plugin does this in place of collapsible groups. `herdr plugin disable local.repo-label` turns it off.
 - Installs [agy detection rules](herdr/agent-detection/agy.toml) for compact approval prompts. The local manifest replaces the upstream one. After an update, run `herdr server reload-agent-manifests`. See [Herdr issue 6141](https://github.com/herdrdev/herdr/issues/6141).
@@ -116,15 +116,14 @@ bin/agent-stats    → ~/.local/bin/         Claude Code agent runs, minutes, ef
 bin/codex-reserve  → ~/.local/bin/         run Codex with the second account
 cs-view/           → ~/.local/bin/cs       choose a checkout or a Claude Code, Codex or agy session
 cs-view/           → ~/.local/bin/cs-view  render the rows for cs and cs --here
-bin/cs-data.zsh    → ~/.local/bin/         supply picker data and handle fzf callbacks
-bin/cs-*.py        → ~/.local/bin/         read recent sessions and cache account usage for cs and Herdr
+cs-view/helpers/   → ~/.local/bin/         supply picker data, handle fzf callbacks and cache usage for cs and Herdr
 bin/agent-browser  → ~/.local/bin/         runs the real agent-browser: at most 3 sessions, none when memory is low, nice 10, 10-minute idle stop
 src/AGENTS.md      → ~/.local/src/         rules for agents: layout, branch names and worktrees
 worktrunk/         → ~/.config/worktrunk   the worktree path for that layout, merged
 herdr/             → ~/.config/herdr       theme, tab bar, host vitals, repo labels and session titles for herdr, config merged
 herdr-app/         → ~/.config/herdr-app   desktop session tree, launcher and system usage
 herdr-core/        → ~/.config/herdr-core  worker and reviewer templates for Herd
-docs/                                      the cs demo, its VHS tape, and local-src.md, the ~/.local/src notes for people
+docs/local-src.md                          the ~/.local/src notes for people
 AGENTS.md                                  rules for an agent that edits this repo
 .githooks/commit-msg                       Conventional Commits subject, 72 characters at most
 ```
@@ -182,7 +181,7 @@ The Spaces tree groups sessions by repo and checkout. A closed folder shows how 
 - `cs --list sessions` prints the saved sessions in this folder, newest first. The tab-separated fields are kind, target, tool, owner, age, folder and title. `cs --here --session <target>` resumes a listed session. Use `--config <home>` to continue a Claude session under another profile, or `--codex` or `--codex-reserve` to select the owner of a shared Codex thread.
 - `cs --list profiles` prints tab-separated profile IDs, labels, tools, cached usage, reset times and the preselection flag. `cs --list repos` prints the owner and repository, name, checkout path and pin flag. It includes `~/.dotfiles` when it has an origin.
 
-![The picker shows example usage, expands a repo and checkout, finds a login session and opens its folder in a shell.](docs/cs.gif)
+![The picker shows example usage, expands a repo and checkout, finds a login session and opens its folder in a shell.](cs-view/demo.gif)
 
 `cs` checks Git and session history in parallel. It lists up to 30 recent sessions each for Claude, primary Codex, reserve Codex and agy. Each Codex account has its own thread index and usage row. For agy, the picker checks idle IDs from `agy conversations list` against one local checkout in the read-only summaries database. Each Codex and agy reader has a two-second budget, so results can be partial.
 
@@ -199,10 +198,10 @@ To test the checkout, run these commands from the repo root. The checkout wrappe
 
 ```sh
 (cd cs-view && env -u CARGO_BUILD_TARGET cargo build --locked --release --target-dir target)
-python3 -I tests/cs.py
+python3 -I cs-view/tests/cs.py
 ```
 
-To make the demo again after the build, run `vhs docs/cs.tape` from the repo root. It needs [VHS](https://github.com/charmbracelet/vhs), and `docs/cs-demo.sh` builds the example repos, sessions and profiles in a disposable scratch directory.
+To make the demo again after the build, run `vhs cs-view/demo.tape` from the repo root. It needs [VHS](https://github.com/charmbracelet/vhs), and `cs-view/demo.sh` builds the example repos, sessions and profiles in a disposable scratch directory.
 
 ### Herdr startup
 

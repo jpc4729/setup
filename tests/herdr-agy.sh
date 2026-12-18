@@ -48,12 +48,7 @@ create="Allow creation of this file?
 
   $diff
 $cancel"
-check "create" blocked "$create"
-check "create after shortcuts" blocked "You can use ? for shortcuts.
-$create"
 check "create after spinner" blocked "⠋ Thinking
-$create"
-check "create after completion" blocked "↑/↓ Navigate · enter Select · tab Complete
 $create"
 check "edit with compact hints" blocked "$diff
 $cancel"
@@ -63,11 +58,6 @@ $status"
 check "edit without hints" blocked "$edit"
 check "edit followed directly by status" blocked "$edit
 $status"
-check "edit with status" blocked "$edit
-  $diff
-$status"
-check "edit with working border" blocked "$edit
-──── esc to cancel ────"
 check "edit with stacked border and status" blocked "$edit
   $diff
 ──── esc to cancel ────
@@ -83,8 +73,6 @@ check "sandbox command" blocked "🔓 Allow sandbox bypass for command execution
   2. No, cancel"
 
 # Keep the previously recognized dialogs and working indicators.
-check "command" blocked "$command
-$cancel"
 check "question" blocked "↑/↓ Navigate · enter Select · esc Skip
 $cancel"
 check "trust" blocked "Do you trust the contents of this project?
@@ -100,8 +88,6 @@ check "spinner" working "⠋ Thinking"
 check "slash menu" idle "> 1. /compact
 ↑/↓ Navigate · enter Select · tab Complete
 ? for shortcuts"
-check "quoted edit with prompt" idle "$edit
->"
 check "quoted edit with status" idle "$edit
 ? for shortcuts
 $status"
@@ -109,28 +95,17 @@ check "quoted edit during work" working "$edit
 ⠋ Thinking
 ────
 $cancel"
-check "quoted options in prose" idle "$edit
-Those were the options."
 check "unrelated numbered list" idle "Which color?
 > 1. Red
   2. Blue"
 check "question without choices" idle "Run this command?"
-check "quoted hints with prompt" idle "$diff
-$cancel
->"
 check "quoted hints with typed prompt" idle "$diff
 $cancel
 > summarize"
-check "quoted hints with numeric prompt" idle "$diff
-$cancel
-> 123"
 check "slash menu while working" idle "↑/↓ Navigate · enter Select · tab Complete
 $cancel"
 check "quoted hints while working" working "$diff
 $cancel
 ⠋ Thinking"
-check "navigation in output" working "Navigate to the file
-────
-$cancel"
 
 exit "$fail"

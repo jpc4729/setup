@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prints a scratch directory with the fake HOME and commands for docs/cs.tape.
+# Prints a scratch directory with the fake HOME and commands for cs-view/demo.tape.
 # It holds example Git repos, Claude Code profiles and transcripts, one saved
 # Codex thread, agy usage and two open Herdr sessions. Needs git, jq,
 # Python 3.9 or later, macOS date and release builds of cs and cs-view.
@@ -150,7 +150,7 @@ printf '%s\n' '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{
 EOF
 chmod +x "$D/bin/herdr" "$D/bin/codex" "$D/bin/agy"
 ln -s /usr/bin/false "$D/bin/claude"
-cp "$repo_root"/bin/{cs-data.zsh,cs-*.py} "$repo_root"/cs-view/target/release/{cs,cs-view} "$D/bin/"
+cp "$repo_root"/cs-view/helpers/{cs-data.zsh,cs-*.py} "$repo_root"/cs-view/target/release/{cs,cs-view} "$D/bin/"
 for tool in codex agy; do
   env -i HOME="$HOME" PATH="$D/bin:$PATH" python3 -I "$D/bin/cs-limits.py" refresh "$tool"
 done

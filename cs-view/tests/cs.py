@@ -18,7 +18,8 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-REPO = Path(__file__).resolve().parents[1]
+REPO = Path(__file__).resolve().parents[2]
+HELPERS = REPO / "cs-view/helpers"
 RENDERER = REPO / "cs-view/target/release/cs-view"
 THREAD = "01234567-89ab-7def-8123-456789abcdef"
 CONVERSATION = "12345678-89ab-4def-8123-456789abcdef"
@@ -277,7 +278,7 @@ def test(root):
                 prelude + 'CS_STANDALONE=1; source "$1"; src=$HOME/.local/src;'
                 ' _cs_rows $src flat "" "" $src/*/*/*(N/)',
                 "zsh",
-                REPO / "bin/cs-data.zsh",
+                HELPERS / "cs-data.zsh",
             ],
             env=env,
             capture_output=True,
@@ -393,7 +394,7 @@ def test(root):
     copy = root / "scripts/installed"
     copy.mkdir()
     for name in ("cs-data.zsh", "cs-codex.py", "cs-agy.py", "cs-limits.py"):
-        shutil.copy(REPO / "bin" / name, copy / name)
+        shutil.copy(HELPERS / name, copy / name)
     installed = copy / "cs"
     shutil.copy(RENDERER.with_name("cs"), installed)
     renderer = copy / "cs-view"
@@ -778,7 +779,7 @@ def test(root):
             "-c",
             'CS_STANDALONE=1; source "$1"; _cs_key "$2" codex c',
             "zsh",
-            REPO / "bin/cs-data.zsh",
+            HELPERS / "cs-data.zsh",
             tmp,
         ],
         env=env,

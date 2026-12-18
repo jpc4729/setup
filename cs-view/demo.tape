@@ -1,5 +1,5 @@
-# Makes docs/cs.gif. Run `vhs docs/cs.tape` from the repo root.
-Output docs/cs.gif
+# Makes cs-view/demo.gif. Run `vhs cs-view/demo.tape` from the repo root.
+Output cs-view/demo.gif
 Set Shell zsh
 Set FontSize 16
 Set Width 1240
@@ -11,7 +11,7 @@ Set TypingSpeed 90ms
 Env ZDOTDIR "/dev/null"
 
 Hide
-Type@5ms `D=$(env -i PATH="$PATH" /bin/bash docs/cs-demo.sh) || exit 1; trap 'rm -rf -- "$D"' EXIT; cd "$D/home" && env -i HOME="$D/home" PATH="$D/bin:$PATH" TMPDIR="$D/tmp" SHELL=/bin/zsh TERM="$TERM" LANG=en_US.UTF-8 /bin/zsh`
+Type@5ms `D=$(env -i PATH="$PATH" /bin/bash cs-view/demo.sh) || exit 1; trap 'rm -rf -- "$D"' EXIT; cd "$D/home" && env -i HOME="$D/home" PATH="$D/bin:$PATH" TMPDIR="$D/tmp" SHELL=/bin/zsh TERM="$TERM" LANG=en_US.UTF-8 /bin/zsh`
 Enter
 Sleep 5s
 Type@5ms "cd ~ && clear"

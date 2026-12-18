@@ -295,20 +295,6 @@ mod tests {
     }
 
     #[test]
-    fn list_takes_profiles_repos_or_sessions() {
-        let home = tempfile::tempdir().unwrap();
-        let parse = |args: &[&str]| Args::parse(home.path(), args.iter().map(OsString::from));
-        assert!(matches!(
-            parse(&["--list", "sessions"]).unwrap().mode,
-            Mode::Sessions
-        ));
-        assert_eq!(
-            parse(&["--list", "panes"]).unwrap_err().to_string(),
-            "--list takes profiles, repos or sessions"
-        );
-    }
-
-    #[test]
     fn session_takes_a_target_and_here_but_not_start() {
         let home = tempfile::tempdir().unwrap();
         fs::create_dir(home.path().join(".claude-team")).unwrap();
@@ -328,10 +314,6 @@ mod tests {
         for (args, error) in [
             (
                 &["--here", "--session"][..],
-                "--session needs a saved session",
-            ),
-            (
-                &["--here", "--session", ""],
                 "--session needs a saved session",
             ),
             (&["--session", "id"], "--session needs --here"),

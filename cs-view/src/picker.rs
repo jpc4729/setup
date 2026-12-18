@@ -125,9 +125,7 @@ fn run(
     // With an initial query, --select-1 needs the complete list.
     let discover = layout != "here" && query.is_empty() && io::stdin().is_terminal();
     let mut prepare = command("zsh");
-    if (dir.ends_with("dot_zshrc.d") || dir.ends_with("bin"))
-        && dir.join("../cs-view/Cargo.toml").is_file()
-    {
+    if dir.ends_with("cs-view/helpers") && dir.join("../Cargo.toml").is_file() {
         prepare.env("CS_RENDERER", env::current_exe()?.with_file_name("cs-view"));
     }
     prepare

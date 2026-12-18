@@ -1490,7 +1490,7 @@ _cs_hint() {
 _cs_renderer() {
   local dir=${functions_source[_cs_renderer]:a:h}
   local renderer=${CS_RENDERER:-$dir/cs-view}
-  [[ -z ${CS_RENDERER-} && ${dir:t} == dot_zshrc.d ]] && renderer=${dir:h}/cs-view/target/release/cs-view
+  [[ -z ${CS_RENDERER-} && $dir == */cs-view/helpers ]] && renderer=${dir:h}/target/release/cs-view
   # Both installers replace the executable. Keep the old inode so macOS
   # need not check a new copy on every open. TMPDIR can be on another volume.
   if [[ -x $renderer ]]; then

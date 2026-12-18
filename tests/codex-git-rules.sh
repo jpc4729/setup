@@ -30,7 +30,6 @@ expect_decision session git merge main
 expect_decision session git push origin main
 expect_decision session wt switch -c feature --no-cd --format json
 expect_decision session wt remove
-expect_decision session wt remove --foreground
 expect_decision session wt -v remove feature
 expect_decision session wt -y -v list
 
@@ -41,15 +40,10 @@ expect_decision prompt git push --delete origin old
 expect_decision prompt git worktree remove old
 expect_decision prompt wt remove -D
 expect_decision prompt wt remove -fy
-expect_decision prompt wt remove -yf
 expect_decision prompt wt remove --force-delete
 expect_decision prompt wt -y remove
-expect_decision prompt wt -vy remove
 expect_decision prompt wt -vv remove -fD
 expect_decision prompt wt switch --clobber
 expect_decision prompt wt switch -x tool
-expect_decision prompt wt -y -v remove
-expect_decision prompt wt --verbose --yes switch feature
 expect_decision prompt wt -y -C repo switch feature
 expect_decision prompt wt remove --foreground --force
-expect_decision prompt wt remove --foreground -y

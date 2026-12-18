@@ -29,15 +29,15 @@ prefix_rule(
     pattern = ["shellcheck"],
     decision = "allow",
     justification = "Static shell checking.",
-    match = ["shellcheck scripts/bootstrap"],
+    match = ["shellcheck scripts/setup/bootstrap"],
 )
 
 prefix_rule(
     pattern = ["shfmt", "-d"],
     decision = "allow",
     justification = "Show formatter differences without writing files.",
-    match = ["shfmt -d scripts/bootstrap"],
-    not_match = ["shfmt -w scripts/bootstrap"],
+    match = ["shfmt -d scripts/setup/bootstrap"],
+    not_match = ["shfmt -w scripts/setup/bootstrap"],
 )
 
 prefix_rule(

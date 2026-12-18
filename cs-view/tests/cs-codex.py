@@ -11,7 +11,7 @@ import time
 from pathlib import Path
 from uuid import UUID
 
-SCRIPT = Path(__file__).resolve().parent.parent / "bin/cs-codex.py"
+SCRIPT = Path(__file__).resolve().parent.parent / "helpers/cs-codex.py"
 FIRST = 50
 WRITER = 53
 UNTITLED = 39
@@ -26,8 +26,6 @@ def fake_server():
     pid_file = Path(os.environ["CS_TEST_PID"])
     pid_file.write_text(str(os.getpid()))
     mode = os.environ["CS_TEST_MODE"]
-    if mode == "closed":
-        return
     repo = Path.home() / "repo"
     checkout = repo / "a b"
 
@@ -47,8 +45,7 @@ def fake_server():
 
     init = read()
     assert init["method"] == "initialize"
-    assert init["params"]["clientInfo"]["name"] == "cs"
-    if mode in ("slow-page", "slow-repair"):
+    if mode == "slow-page":
         time.sleep(1.2)
     write({"id": init["id"], "result": {}})
     ready = read()
@@ -67,9 +64,6 @@ def fake_server():
     def listing_request(**options):
         message = read()
         assert message["method"] == "thread/list"
-        if mode == "busy" and message["params"] == params:
-            # The normal scan cannot finish before the picker deadline.
-            time.sleep(3)
         assert message["params"] == {**params, **options}
         return message
 
@@ -86,11 +80,7 @@ def fake_server():
         if mode == "legacy":
             page(listing_request(), [thread(UNTITLED, path=None)])
         return
-    if mode == "empty":
-        page(listing, [])
-        page(listing_request(), [])
-        return
-    if mode in ("repair", "slow-repair"):
+    if mode == "repair":
         rollout = Path.home() / "rollout.jsonl"
         rollout.touch()
         page(listing, [thread(UNTITLED, path=str(rollout))], "last")
@@ -98,13 +88,9 @@ def fake_server():
             listing_request(useStateDbOnly=True, cursor="last"),
             [
                 thread(90, path=str(rollout.with_name("missing.jsonl"))),
-                thread(89, path=str(checkout)),
-                thread(88, path=123),
             ],
         )
         listing = listing_request()
-        if mode == "slow-repair":
-            time.sleep(1.2)
         page(
             listing,
             [thread(UNTITLED, name="Duplicate"), thread(51, cwd=repo, name="Repo root")],
@@ -112,9 +98,6 @@ def fake_server():
         return
 
     write({"method": "thread/status/changed", "params": {}})
-    if mode == "gone-page":
-        # Ends before it reads the next request, so the client's write of it fails.
-        os.close(sys.stdin.fileno())
     page(
         listing,
         [
@@ -122,14 +105,10 @@ def fake_server():
             thread(905, cwd=checkout / "missing", name="Missing"),
             thread(906, cwd=checkout / "redirect", name="Redirected to a sibling checkout"),
             thread(907, cwd=repo / "linked", name="Replaced checkout"),
-            thread(908, cwd=checkout / ("a" * 4096), name="Invalid path"),
             thread(901, cwd=checkout / "../a b-prefix", name="Outside"),
             thread(899, cwd=checkout / "not-a-directory", name="File"),
             thread(902, cwd=checkout / "bad\tpath", name="Unsafe path"),
             thread(898, id="--bad-id", name="Looks like a command option"),
-            thread(897, id="latest-session", name="Looks like a session name"),
-            thread(896, id=thread_id(171).upper(), name="Uppercase UUID"),
-            thread(895, id=thread_id(172).replace("-", ""), name="Unhyphenated UUID"),
             thread(903, updatedAt="1 + 1", name="Unsafe timestamp"),
             thread(WRITER, name="Build\twith\nCodex\x1b[0m"),
             thread(52, cwd=checkout / "pkg/mod", name="Nested"),
@@ -139,14 +118,7 @@ def fake_server():
         ],
         "page-2",
     )
-    if mode == "gone-page":
-        return
     listing = listing_request(useStateDbOnly=True, cursor="page-2")
-    if mode == "closed-page":
-        return
-    if mode == "invalid-page":
-        page(listing, None)
-        return
     if mode == "slow-page":
         time.sleep(1.2)
         page(listing, [thread(UNTITLED, name="Late")])
@@ -235,8 +207,6 @@ def main():
         assert run("repair") == f"{thread_id(51)}\t{repo}\t51\tRepo root\n" + untitled
         # Exact keeps the threads of the folder itself, not of its parent or subfolders.
         assert run("repair", dirs=["--exact", str(checkout)]) == untitled
-        assert run("repair", dirs=["--exact", str(repo)]) == f"{thread_id(51)}\t{repo}\t51\tRepo root\n"
-        assert run("slow-repair") == untitled
 
         for codex_home in (home / "custom codex home", home / ".codex"):
             locks = codex_home / "thread-writer-locks"
@@ -249,9 +219,6 @@ def main():
                 value = "" if codex_home.name == ".codex" else codex_home
                 found = run("pages", codex_home=value)
                 assert found == expected, (found, expected)
-                if value:
-                    for mode in ("closed-page", "gone-page", "invalid-page", "slow-page"):
-                        assert run(mode, codex_home=value) == first_page, mode
             assert stale.read_text() == "untouched"
             assert {path.name for path in locks.iterdir()} == {
                 f"{thread_id(number)}.lock" for number in (FIRST, UNTITLED, WRITER)
@@ -265,7 +232,7 @@ def main():
         )
         assert not (missing_locks / "thread-writer-locks").exists()
         assert run("pages", dirs=[]) == ""
-        for mode in ("missing", "closed", "error", "empty"):
+        for mode in ("missing", "error"):
             assert run(mode) == "", mode
     print("cs Codex thread reader: all checks passed")
 

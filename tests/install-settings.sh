@@ -14,10 +14,11 @@ reserve="$fixture_home/.codex-reserve"
 herdr="$fixture_home/.config/herdr"
 log="$tmp/logs/install"
 mkdir -p "$tmp/logs" "$fake_bin" "$fixture_home"
-mkdir -p "$fixture"/{bin,claude,codex,grok,src,worktrunk,herdr/plugins/repo-label,herdr-app,skills/{vendored,my-skills}/fixture}
+mkdir -p "$fixture"/{bin,cs-view,claude,codex,grok,src,worktrunk,herdr/plugins/repo-label,herdr-app,skills/{vendored,my-skills}/fixture}
 cp "$repo/install.sh" "$fixture/"
-cp -R "$repo/fonts" "$repo/ghostty" "$fixture/"
-cp "$repo"/bin/{quiet,scratch,agent-stats,cs-data.zsh,cs-*.py,codex-reserve,agent-browser} "$fixture/bin/"
+cp -R "$repo/ghostty" "$fixture/"
+cp "$repo"/bin/{quiet,scratch,agent-stats,codex-reserve,agent-browser} "$fixture/bin/"
+ln -s "$repo"/cs-view/{helpers,assets} "$fixture/cs-view/"
 cp -R "$repo/herdr/agent-detection" "$fixture/herdr/"
 mkdir -p "$fixture/herdr-core/templates"
 printf '%s\n' 'worker template' > "$fixture/herdr-core/templates/claude-worker.md"
@@ -146,7 +147,7 @@ grep -Fq "merge codex/config.toml into $reserve/config.toml" "$log" || fail 'dry
 grep -Fq "$reserve/hooks.json" "$log" || fail 'dry run omitted reserve links'
 grep -Fq "$installed_bin/cs-view" "$log" || fail 'dry run omitted cs-view'
 
-mkdir -p "$installed_bin" "$fixture/cs-view"
+mkdir -p "$installed_bin"
 printf 'old cs\n' > "$installed_bin/cs"
 printf 'old renderer\n' > "$installed_bin/cs-view"
 for failure in build-fail no-renderer; do
@@ -154,19 +155,20 @@ for failure in build-fail no-renderer; do
   [[ ! -e "$primary" && "$(< "$installed_bin/cs")" == 'old cs' && "$(< "$installed_bin/cs-view")" == 'old renderer' ]] ||
     fail "cs-view failure changed the previous installation ($failure)"
 done
+rm "$fixture"/cs-view/{helpers,assets}
 rmdir "$fixture/cs-view"
 ln -s "$repo/cs-view" "$fixture/cs-view"
 apply normal || fail 'initial install failed'
 if [[ "$(uname -s)" == Darwin ]]; then
-  cmp "$repo/fonts/HerdrTools.ttf" "$fixture_home/Library/Fonts/HerdrTools.ttf" || fail 'tool logos were not installed'
+  cmp "$repo/cs-view/assets/HerdrTools.ttf" "$fixture_home/Library/Fonts/HerdrTools.ttf" || fail 'tool logos were not installed'
 fi
 cmp "$repo/cs-view/target/release/cs-view" "$installed_bin/cs-view" || fail 'release renderer was not installed'
 [[ -x "$installed_bin/cs-view" && "$(< "$installed_bin/cs-view.bak")" == 'old renderer' ]] || fail 'missing executable or backup'
 cmp "$repo/herdr/agent-detection/agy.toml" "$herdr/agent-detection/agy.toml" || fail 'agy detection was not installed'
 cmp "$repo/cs-view/target/release/cs" "$installed_bin/cs" || fail 'native cs was not installed'
 [[ "$(< "$installed_bin/cs.bak")" == 'old cs' ]] || fail 'missing cs backup'
-for helper in cs-data.zsh cs-agy.py cs-codex.py cs-limits.py codex-reserve; do
-  cmp "$repo/bin/$helper" "$fixture_home/.local/bin/$helper" || fail "$helper was not installed"
+for helper in "$repo"/cs-view/helpers/{cs-data.zsh,cs-agy.py,cs-codex.py,cs-limits.py} "$repo/bin/codex-reserve"; do
+  cmp "$helper" "$installed_bin/${helper##*/}" || fail "$helper was not installed"
 done
 [[ "$(state "$live")" == *:600 && ! -e "$live.bak" ]] || fail 'first file was not private or got a backup'
 [[ "$(state "$reserve")" == *:700 && "$(state "$reserve/config.toml")" == *:600 &&

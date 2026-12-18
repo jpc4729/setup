@@ -338,11 +338,12 @@ copy src "$HOME/.local/src"
 # Every tool's rules run checks through quiet, so it must be on PATH.
 [[ -n "$dry" ]] || mkdir -p "$HOME/.local/bin"
 rsync -a ${dry:+"$dry"} --checksum --backup --suffix=.bak \
-  "$repo"/bin/{quiet,scratch,agent-stats,cs-data.zsh,cs-agy.py,cs-codex.py,cs-limits.py,codex-reserve,agent-browser} \
+  "$repo"/bin/{quiet,scratch,agent-stats,codex-reserve,agent-browser} \
+  "$repo"/cs-view/helpers/{cs-data.zsh,cs-agy.py,cs-codex.py,cs-limits.py} \
   ${release:+"$release/cs" "$release/cs-view"} "$HOME/.local/bin/"
 if [[ "$(uname -s)" == Darwin ]]; then
   [[ -n "$dry" ]] || mkdir -p "$HOME/Library/Fonts"
-  rsync -a ${dry:+"$dry"} --checksum --backup --suffix=.bak "$repo/fonts/HerdrTools.ttf" "$HOME/Library/Fonts/"
+  rsync -a ${dry:+"$dry"} --checksum --backup --suffix=.bak "$repo/cs-view/assets/HerdrTools.ttf" "$HOME/Library/Fonts/"
   ghostty="$HOME/Library/Application Support/com.mitchellh.ghostty/config"
   [[ ! -e "$ghostty.ghostty" ]] || ghostty="$ghostty.ghostty"
   merge ghostty/config "$ghostty"

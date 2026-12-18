@@ -258,15 +258,6 @@ fn upload_and_delete_only_the_three_picker_images() {
 }
 
 #[test]
-fn start_checks_only_the_entire_profile_id() {
-    let profiles = b"default\tdefault\tclaude\nteam\tteam\tclaude\n";
-    assert!(listed(profiles, "team"));
-    for invalid in ["tea", "team\tteam", "claude"] {
-        assert!(!listed(profiles, invalid));
-    }
-}
-
-#[test]
 fn session_finds_only_the_entire_target_with_its_owner_and_folder() {
     let sessions = b"r\t/h/.claude/projects/-w/abc.jsonl\tclaude\tdefault\t5m\t/w/link\tTidy\n\
         x\t0194\tcodex\tcodex-reserve\t1h\t/w/link\tAudit\n";

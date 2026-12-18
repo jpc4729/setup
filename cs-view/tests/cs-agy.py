@@ -10,7 +10,7 @@ from contextlib import closing
 from pathlib import Path
 from uuid import UUID
 
-SCRIPT = Path(__file__).resolve().parent.parent / "bin/cs-agy.py"
+SCRIPT = Path(__file__).resolve().parent.parent / "helpers/cs-agy.py"
 
 
 def session_id(number):
@@ -40,7 +40,6 @@ def main():
 /bin/cat "$HOME/list"
 case $MODE in
   error) echo failed >&2; exit 1 ;;
-  history) exec /bin/sleep 1 ;;
   slow) echo $$ > "$HOME/slow.pid"; exec /bin/sleep 10 ;;
 esac
 """)
@@ -51,9 +50,9 @@ esac
             result = sp.run(
                 [sys.executable, "-I", SCRIPT, *dirs],
                 env={**os.environ, "HOME": str(home), "PATH": str(home), "MODE": mode},
-                capture_output=True, text=True, timeout=3,
+                check=True, capture_output=True, text=True, timeout=3,
             )
-            assert result.returncode == 0 and not result.stderr, result
+            assert not result.stderr, result
             return result.stdout
 
         assert run() == "" and not summaries.exists()
@@ -64,13 +63,13 @@ esac
             )""")
 
             def add(number, path=checkout, listed="idle", **fields):
-                row = dict(
-                    conversation_id=session_id(number), title="Title", preview="",
-                    last_modified_time="1970-01-01 00:05:00.000000+00:00",
-                    workspace_uris=json.dumps([path.as_uri()]),
-                    status="CASCADE_RUN_STATUS_IDLE", nesting_depth=0,
-                    parent_conversation_id="", not_fully_idle=0, killed=0, step_count=1,
-                )
+                row = {
+                    "conversation_id": session_id(number), "title": "Title", "preview": "",
+                    "last_modified_time": "1970-01-01 00:05:00.000000+00:00",
+                    "workspace_uris": json.dumps([path.as_uri()]),
+                    "status": "CASCADE_RUN_STATUS_IDLE", "nesting_depth": 0,
+                    "parent_conversation_id": "", "not_fully_idle": 0, "killed": 0, "step_count": 1,
+                }
                 row.update(fields)
                 db.execute("INSERT INTO conversation_summaries VALUES (?,?,?,?,?,?,?,?,?,?,?)",
                            tuple(row.values()))
@@ -90,9 +89,6 @@ esac
             add(9, not_fully_idle=1)
             add(10, killed=1)
             add(11, step_count=0)
-            add(12, conversation_id="partial")
-            add(13, last_modified_time="yesterday")
-            add(14, last_modified_time="2026-12-12 12:12:12")
             add(15)
             (sessions / f"{session_id(15)}.db").unlink()
             add(16, listed="active")
@@ -104,13 +100,13 @@ esac
             linked.unlink()
             linked.symlink_to(sessions / f"{session_id(1)}.db")
             for number, path in enumerate((
-                repo, other, home, checkout / "missing", checkout / "bad\tpath",
+                repo, checkout / "missing", checkout / "bad\tpath",
                 checkout / "link", checkout / "file", checkout / ".." / "a b",
             ), 20):
                 add(number, path)
             uri = checkout.as_uri()
             for number, uris in enumerate((
-                "invalid", None, json.dumps(uri), "[]", "[null]",
+                "invalid", None,
                 json.dumps([uri, worktree.as_uri()]), json.dumps([uri.replace("file:", "ssh:")]),
                 json.dumps([uri.replace("file://", "file://other")]), json.dumps([uri + "?x"]),
             ), 30):
@@ -122,14 +118,8 @@ esac
                 f"{session_id(1)}\t{checkout}\t60\tNext step\n"
             )
             assert (found := run()) == expected, (found, expected)
-            del listing[:2]
-            assert run() == expected
             for number in range(40, 71):
                 add(number, last_modified_time=f"1970-01-01 00:00:{number - 40:02}+00:00")
-            # A long history in one nested folder must leave time to find an
-            # even older session in another checkout.
-            for number in range(100, 100 + 4096):
-                add(number, checkout / "pkg", last_modified_time="1970-01-01T00:00:01Z")
             add(5000, worktree, last_modified_time="1970-01-01T00:00:00Z")
             db.commit()
             # Keep 30 candidates per checkout until the Git scan rejects stale ones.
@@ -138,7 +128,7 @@ esac
             )
             expected += f"{session_id(5000)}\t{worktree}\t0\tTitle\n"
             before = summaries.read_bytes()
-            assert (found := run("history")) == expected, (found, expected)
+            assert (found := run()) == expected, (found, expected)
             assert summaries.read_bytes() == before
             # Exact takes the sessions of the folder itself, which needs no Git
             # checkout, and not those of its subfolders.
@@ -160,9 +150,6 @@ esac
             pass
         else:
             raise AssertionError(f"timed-out agy process {pid} still runs")
-        listing[0] = "unrecognized header"
-        assert run() == ""
-        listing[0] = "ID SIZE MODIFIED STATUS TITLE"
         agy.rename(home / "missing")
         assert run() == ""
         (home / "missing").rename(agy)

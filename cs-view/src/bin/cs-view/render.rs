@@ -55,6 +55,17 @@ fn spaces(out: &mut String, n: usize) {
     out.extend(std::iter::repeat_n(' ', n));
 }
 
+fn colored(out: &mut String, color: &str, text: &str) {
+    out.push_str(color);
+    out.push_str(text);
+    out.push_str(RESET);
+}
+
+fn term(search: &mut String, word: &str) {
+    search.push(' ');
+    search.push_str(word);
+}
+
 // Measure plain text, then color only the part that fits. Segmentation is
 // necessary only for the span crossed by the cut.
 fn cell(out: &mut String, spans: &[(&str, &str)], width: usize) -> bool {
@@ -93,51 +104,61 @@ fn cell(out: &mut String, spans: &[(&str, &str)], width: usize) -> bool {
 }
 
 #[derive(Default)]
-pub struct State {
+struct State {
     text: String,
     width: usize,
-    glyph: String,
+    glyph_end: usize,
 }
 
 impl State {
-    fn add(&mut self, color: &str, glyph: &str, suffix: &str, gap: &str) {
-        if self.width == 0 {
-            self.glyph = format!("{color}{glyph}{RESET}");
-        } else {
+    fn add(&mut self, color: &str, glyph: &str, space: &str, suffix: &str, gap: &str) {
+        if self.width != 0 {
             self.text.push_str(gap);
             self.width += gap.len();
         }
-        self.text
-            .push_str(&format!("{color}{glyph}{suffix}{RESET}"));
-        self.width += 1 + suffix.width();
+        self.text.push_str(color);
+        self.text.push_str(glyph);
+        if self.width == 0 {
+            self.glyph_end = self.text.len();
+        }
+        self.text.push_str(space);
+        self.text.push_str(suffix);
+        self.text.push_str(RESET);
+        self.width += 1 + space.len() + suffix.width();
     }
 
-    fn summary(counts: &[usize], space: &str, gap: &str) -> Self {
-        let mut state = Self::default();
+    fn summary(&mut self, counts: &[usize], space: &str, gap: &str) {
         for ((_, glyph, color), &n) in LIVE.iter().zip(counts) {
             if n != 0 {
-                state.add(color, glyph, &format!("{space}{n}"), gap);
+                self.add(color, glyph, space, &n.to_string(), gap);
             }
         }
-        state
     }
 
-    pub fn for_row(row: &Row, groups: &Groups) -> Self {
-        let mut state = Self::default();
+    fn for_row(&mut self, row: &Row, groups: &Groups) {
+        self.text.clear();
+        self.width = 0;
         if row.expanded || row.style == "s" {
-            return state;
+            return;
         }
         if let Some(counts) = groups.folded.get(row.id) {
-            return Self::summary(counts, "", " ");
+            return self.summary(counts, "", " ");
         }
         let (word, glyph, color) = match row.kind {
             "c" if row.status == "+ new" => ("new", "+", ACCENT),
-            _ if row.status.is_empty() => return state,
+            _ if row.status.is_empty() => return,
             _ => live_icon(row.status),
         };
-        state.add(color, glyph, &format!(" {word}"), "");
-        state
+        self.add(color, glyph, " ", word, "");
     }
+}
+
+#[derive(Default)]
+pub struct Buffers {
+    out: String,
+    search: String,
+    indent: String,
+    state: State,
 }
 
 #[derive(Default)]
@@ -216,16 +237,18 @@ fn git_note(out: &mut String, note: &str, width: usize) {
             Some('↓') => RED,
             _ => DIM,
         };
-        out.push_str(&format!("{color}{word}{RESET}"));
+        colored(out, color, word);
         used += word.width();
     }
     spaces(out, width.saturating_sub(used));
 }
 
 impl Layout {
-    pub fn new(rows: &[(&Row, State)], width: usize) -> Self {
+    pub fn new(rows: &[&mut Row], groups: &Groups, width: usize) -> Self {
         let mut cols = Self::default();
-        for (r, state) in rows {
+        let mut state = State::default();
+        for r in rows {
+            state.for_row(r, groups);
             cols.state = cols.state.max(state.width);
             cols.git = cols.git.max(clean(r.git).width());
             cols.age = cols.age.max(r.age.width());
@@ -264,7 +287,8 @@ impl Layout {
         let label = "Spaces";
         let mut used = self.name.min(label.len());
         out.push_str(&label[..used]);
-        let waiting = State::summary(&groups.waiting[..2], " ", "  ");
+        let mut waiting = State::default();
+        waiting.summary(&groups.waiting[..2], " ", "  ");
         if waiting.width != 0 && used + 3 + waiting.width <= self.name {
             out.push_str("   ");
             out.push_str(RESET);
@@ -310,9 +334,9 @@ impl Layout {
             "x" | "a" | "r" => ("saved resume", "↺", SAVED),
             _ => live_icon(r.status),
         };
-        search.push_str(&format!(" {words}"));
+        term(search, words);
         if words == "unknown" && !r.status.is_empty() {
-            search.push_str(&format!(" {}", clean(r.status)));
+            term(search, &clean(r.status));
         }
 
         // Keep the state and logo in view before spending cells on indentation.
@@ -324,11 +348,11 @@ impl Layout {
         let logo_cell = width.saturating_sub(2).min(logo_width + 1);
         cell(out, &[(brand, logo)], logo_cell);
         if cell(out, &[(MUTED, title)], width.saturating_sub(3 + logo_width)) {
-            search.push_str(&format!(" {title}"));
+            term(search, title);
         }
     }
 
-    fn folder_name(&self, r: &Row, groups: &Groups, out: &mut String, search: &mut String) {
+    fn folder_name(&self, r: &Row, groups: &Groups, buffers: &mut Buffers) {
         let label = clean(if r.style == "r" && groups.duplicates.contains(r.name) {
             r.repo
         } else {
@@ -353,48 +377,55 @@ impl Layout {
             ""
         };
         let separator = if branch.is_empty() { "" } else { " · " };
-        let indent = "  ".repeat(r.depth);
+        buffers.indent.clear();
+        spaces(&mut buffers.indent, 2 * r.depth);
         let spans = [
-            (DIM, indent.as_str()),
+            (DIM, buffers.indent.as_str()),
             (DIM, mark),
             (tone, &label),
             (GOLD, star),
             (DIM, separator),
             (MUTED, &branch),
         ];
-        if cell(out, &spans, self.name) {
-            search.push_str(&format!(" {label} {branch}"));
+        if cell(&mut buffers.out, &spans, self.name) {
+            term(&mut buffers.search, &label);
+            term(&mut buffers.search, &branch);
         }
     }
 
-    pub fn display(&self, r: &Row, state: &State, groups: &Groups) -> String {
-        let mut out = String::with_capacity(self.name + 256);
-        let mut search = String::new();
+    pub fn display<'a>(&self, r: &Row, groups: &Groups, buffers: &'a mut Buffers) -> &'a str {
+        buffers.out.clear();
+        buffers.search.clear();
         if r.style == "s" {
-            self.session_name(r, &mut out, &mut search);
+            self.session_name(r, &mut buffers.out, &mut buffers.search);
         } else {
-            self.folder_name(r, groups, &mut out, &mut search);
+            self.folder_name(r, groups, buffers);
             if !r.expanded && (self.state <= 1 || groups.folded.contains_key(r.id)) {
-                search.push_str(&format!(" {}", clean(r.status)));
+                term(&mut buffers.search, &clean(r.status));
             }
         }
+        let Buffers {
+            out, search, state, ..
+        } = buffers;
         if self.state != 0 {
+            state.for_row(r, groups);
             out.push_str("  ");
             if self.state == 1 && state.width != 0 {
-                out.push_str(&state.glyph);
+                out.push_str(&state.text[..state.glyph_end]);
+                out.push_str(RESET);
             } else {
                 out.push_str(&state.text);
-                spaces(&mut out, self.state - state.width);
+                spaces(out, self.state - state.width);
             }
         }
         if self.git != 0 {
             out.push_str("  ");
-            git_note(&mut out, r.git, self.git);
+            git_note(out, r.git, self.git);
         }
         if self.age != 0 {
             let age = clean(r.age);
-            spaces(&mut out, self.age.saturating_sub(age.width()) + 2);
-            out.push_str(&format!("{DIM}{age}{RESET}"));
+            spaces(out, self.age.saturating_sub(age.width()) + 2);
+            colored(out, DIM, &age);
         }
         for (width, value, tone) in [
             (self.account, r.account, MUTED),
@@ -403,17 +434,18 @@ impl Layout {
         ] {
             if width != 0 {
                 out.push_str("  ");
-                cell(&mut out, &[(tone, &clean(value))], width);
+                cell(out, &[(tone, &clean(value))], width);
             }
         }
         if self.account < r.account.width() {
-            search.push_str(&format!(" {}", clean(r.account)));
+            term(search, &clean(r.account));
         }
         if self.path == 0 {
-            search.push_str(&format!(" {}", clean(r.path)));
+            term(search, &clean(r.path));
         }
         // fzf searches the display field. Leave a margin past the list edge.
-        out.push_str(&format!("        {DIM}{search}{RESET}"));
+        out.push_str("        ");
+        colored(out, DIM, search);
         out
     }
 }

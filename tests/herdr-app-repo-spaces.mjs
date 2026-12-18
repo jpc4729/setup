@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { build, moves, counts, nextWaiting, paletteHint, savedSessions, savedDue, resumeArgs, ownerHint } from "../herdr-app/mods/repo-spaces/model.js";
+import { build, reorder, moves, counts, nextWaiting, paletteHint, freshProfiles, savedSessions, liveSessionKey, savedDue, resumeArgs, ownerHint } from "../herdr-app/mods/repo-spaces/model.js";
 
 const home = "/Users/me";
 const src = `${home}/.local/src/`;
@@ -30,7 +30,7 @@ function agent(id, cwd, { branch = "main", status = null, ...props } = {}) {
   return space(id, [[{ cwd, branch, status, title: id, agent: true }]], props);
 }
 
-const sidebar = (list, ts = []) => build(list.map((x) => x.s), list.flatMap((x) => x.ps), ts, home);
+const sidebar = (list, ts = [], order) => build(list.map((x) => x.s), list.flatMap((x) => x.ps), ts, home, order);
 const run = (list, ts) => sidebar(list, ts).items;
 const titles = (items) => items.flatMap(({ group, place }) =>
   (group?.places ?? [place]).map((x) => [group?.label ?? null, x.label, x.entries.map((e) => e.title)]));
@@ -75,6 +75,34 @@ test("sessions share checkouts in first-seen order and space.move uses one-based
   ]);
   assert.deepEqual(order, ["A", "D", "C", "B"]);
   assert.deepEqual(moves(["A", "B", "C", "D"], order), [{ id: "D", index: 2 }, { id: "C", index: 3 }]);
+});
+
+test("dragging siblings keeps children together and restores the order after space.move", () => {
+  const split = space("AB", [[{ cwd: main, title: "A", status: "blocked" }], [{ cwd: "/tmp", title: "B", agent: true }]]);
+  const feature = agent("C", `${atlas}/feat`), lead = agent("D", main, { status: "blocked" });
+  const remote = agent("Remote", main, { machine: "box" });
+  const list = [feature, split, lead, remote];
+  const ts = [{ address: "kid", parent: "D-t0", state: "live", name: "Child" }];
+  const drag = (from, to, saved) => reorder(sidebar(list, ts, saved).siblings, from, to);
+  assert.equal(drag("repo-jpc/atlas", "place-id:Remote"), null);
+  assert.equal(drag("session-D-p0", "session-C-p0"), null);
+  let order = drag("repo-jpc/atlas", "place-dir:/tmp:");
+  order = drag("place-repo:jpc/atlas/main", "place-repo:jpc/atlas/feat", order);
+  order = drag("session-D-p0", "session-AB-p0", order);
+  const view = sidebar(list, ts, order);
+  assert.deepEqual(view.rows.map((row) => row.title), ["B", "D", "Child", "A", "C", "Remote"]);
+  assert.equal(nextWaiting(view).row.title, "D");
+  assert.deepEqual(view.order, ["AB", "D", "C", "Remote"]);
+  assert.deepEqual(sidebar([split, lead, feature, remote], ts, order).order, view.order);
+});
+
+test("a local drop preserves the pane order of an unavailable machine", () => {
+  const box = space("box/remote", [[{ agent: true, title: "A" }, { agent: true, title: "B" }]], { machine: "box" });
+  const local = [agent("one", main), agent("two", setup)];
+  const all = [...local, box];
+  const saved = reorder(sidebar(all).siblings, "session-box/remote-p1", "session-box/remote-p0");
+  const order = reorder(sidebar(local).siblings, "repo-jpc/setup", "repo-jpc/atlas", saved);
+  assert.deepEqual(sidebar(all, [], order).rows.map((r) => r.title), ["two", "one", "B", "A"]);
 });
 
 test("a split shows agent titles and the focused agent takes precedence", () => {
@@ -128,6 +156,16 @@ test("a kept worker follows its parent in space order and uses its pane's status
   assert.deepEqual(order, ["Lead", "Worker", "Other"]);
   assert.deepEqual(titles(items), [["atlas", "main", ["Lead"]], ["setup", "main", ["Other"]]]);
   assert.deepEqual([shown.space, shown.pane, shown.status], ["Worker", "Worker-p0", "done"]);
+});
+
+test("dragging a repo keeps a remote worker nested without moving its space", () => {
+  const list = [agent("A", main), agent("B", setup), agent("Other", main, { machine: "box" })];
+  const ts = [{ address: "Other-t0", parent: "B-t0", state: "live" }];
+  const saved = reorder(sidebar(list, ts).siblings, "repo-jpc/setup", "repo-jpc/atlas");
+  const { rows, order } = sidebar(list, ts, saved);
+  assert.equal(rows[0].kids[0].space, "Other");
+  assert.deepEqual(order, ["B", "A", "Other"]);
+  assert.deepEqual(moves(["A", "B", "Other"], order), [{ id: "B", index: 1 }]);
 });
 
 test("folded counts, selection and waiting follow a kept worker when its parent exits", () => {
@@ -281,15 +319,28 @@ test("the ten newest valid saved sessions keep cs order, including untitled sess
   assert.deepEqual(saved.map((s) => s.target), ["t1", "t2", "t3", "t4", "t5", "t6", "t7", "t8", "t9", "t10"]);
 });
 
+test("the popup gets the original profile list only while it is fresh", () => {
+  const tsv = "team\tTeam\tclaude\t12%\t34%\t1h\t1\n";
+  const cached = { tsv, at: 1_000 };
+  assert.equal(freshProfiles(null, 0), null);
+  assert.equal(freshProfiles(cached, 999), null);
+  assert.equal(freshProfiles(cached, 30_999), tsv);
+  assert.equal(freshProfiles(cached, 31_000), null);
+});
+
 test("saved sessions reload on live changes or 30 seconds after the last load finishes", () => {
-  assert.equal(savedDue(null, "p1", 0), true, "the eye turned on");
-  const loading = { live: "p1", loading: true, at: 0 };
-  assert.equal(savedDue(loading, "p1", 60_000), false, "one load per place in flight");
-  assert.equal(savedDue(loading, "p1 p2", 1), true, "a new live session starts a newer load");
-  const loaded = { live: "p1", loading: false, at: 1_000 };
-  assert.equal(savedDue(loaded, "p1", 30_999), false);
-  assert.equal(savedDue(loaded, "p1", 31_000), true);
-  assert.equal(savedDue(loaded, "p2", 1_001), true);
+  const session = agent("Claude", main);
+  const key = () => liveSessionKey(sidebar([session]).rows);
+  const live = key();
+  assert.equal(savedDue(null, live, 0), true, "the eye turned on");
+  const loading = { live, loading: true, at: 0 };
+  assert.equal(savedDue(loading, key(), 60_000), false, "one load per place in flight");
+  const loaded = { live, loading: false, at: 1_000 };
+  assert.equal(savedDue(loaded, key(), 30_999), false);
+  assert.equal(savedDue(loaded, key(), 31_000), true);
+  session.ps[0].title = "Another session";
+  assert.equal(savedDue(loading, key(), 1), false, "a title change waits for the current scan");
+  assert.equal(savedDue(loaded, key(), 1_001), true, "the latest title triggers the next scan");
 });
 
 console.log(`herdr-app repo-spaces: ${cases} cases passed`);

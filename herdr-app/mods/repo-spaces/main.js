@@ -30,8 +30,8 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, terminals, run, exec, openOverlay, theme, layout, home, checking, nextCommand, keys, window, shared, setShared, knownAgents } from "herdr";
-import { build, moves, counts, nextWaiting, paletteHint, savedSessions, savedDue, savedDeadline, resumeArgs, ownerHint } from "./model.js";
+import { spaces, machines, panes, terminals, run, exec, openOverlay, theme, layout, home, checking, nextCommand, keys, window, shared, setShared, knownAgents } from "herdr";
+import { build, reorder, moves, counts, nextWaiting, paletteHint, freshProfiles, savedSessions, liveSessionKey, savedDue, savedDeadline, resumeArgs, ownerHint } from "./model.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -89,7 +89,7 @@ const terminalIn = (path) => run("space.new", { folder: path, machine: "" });
 // The repo-start popup, with `props` as its header comment gives them: { open }
 // at the repos; { open, repo, path, step? } at the checkouts of `repo`
 // (owner/repo), which git lists from `path`, any checkout of it, or at a new
-// worktree's branch name with `step` "branch"; { repo?, folder, label }
+// worktree's branch name with `step` "branch"; { repo?, folder, label, profileTsv, agents }
 // at the profiles of `folder`; and { step: "continue", folder, session } at the
 // Claude profiles to continue a saved session in. `open` is the folders with
 // sessions, which it marks.
@@ -144,7 +144,17 @@ const TRIES = 3;
 function stored(name) {
   try { return new Set(JSON.parse(localStorage.getItem(name) ?? "[]")); } catch { return new Set(); }
 }
-const store = (name, set) => localStorage.setItem(name, JSON.stringify([...set]));
+
+// Other windows share storage. Change only the key the user clicked.
+function toggleStored(name, key, wasSet) {
+  const current = stored(name);
+  if (wasSet) current.delete(key);
+  else current.add(key);
+  localStorage.setItem(name, JSON.stringify([...current]));
+  return current;
+}
+
+const sidebar = (sp) => build(sp, panes(), terminals(), home(), stored("repos.order"));
 
 export default class RepoSpaces extends View {
   init(_props, cx) {
@@ -157,6 +167,7 @@ export default class RepoSpaces extends View {
     this.asked = null; // the last batch of moves: { key, at, tries }
     this.jump = null; // the last jump to a waiting row, as nextWaiting gives it
     if (checking()) return;
+    this.preloadProfiles(cx);
     // A batch that lost a sync race is tried again once the app settles.
     cx.timer.every(SETTLE, (cx) => { if (this.asked && this.asked.tries < TRIES && Date.now() - this.asked.at >= SETTLE) cx.notify(); });
     // A render loads the shown lists of saved sessions that are due.
@@ -179,11 +190,27 @@ export default class RepoSpaces extends View {
     });
   }
 
+  // Profiles are the same in every local folder. Only the popup parses them.
+  // On a failed preload the popup retries and shows any error there.
+  preloadProfiles(cx) {
+    if (this.loadingProfiles || freshProfiles(this.profileCache, Date.now())) return;
+    this.loadingProfiles = true;
+    cx.spawn(async () => {
+      try {
+        const r = await exec(`${home()}/.local/bin/cs`, ["--list", "profiles"]);
+        if (r.code === 0 && r.stdout.trim()) this.profileCache = { tsv: r.stdout, at: Date.now() };
+      } catch {
+        this.profileCache = null;
+      } finally {
+        this.loadingProfiles = false;
+      }
+    });
+  }
+
   // Moves the spaces of each repo next to each other in the app's order. The list
   // already shows them that way; this makes space.next and space.prev agree.
-  // Groups are local only and remote spaces keep their place, so each move stays
-  // inside its machine's block. A move can lose a sync race: the timer in init
-  // tries again after SETTLE, at most TRIES times for the same order.
+  // Each move stays inside its machine's block. A move can lose a sync race:
+  // the timer in init tries again after SETTLE, at most TRIES times for the same order.
   follow(order, target) {
     if (order.every((id, i) => id === target[i])) { this.asked = null; return; }
     const key = JSON.stringify([order, target]);
@@ -195,22 +222,20 @@ export default class RepoSpaces extends View {
 
   // Shows the next waiting session or sub-agent, from the app's state now.
   showNextWaiting() {
-    const next = nextWaiting(build(spaces(), panes(), terminals(), home()), this.jump);
+    const next = nextWaiting(sidebar(spaces()), this.jump);
     this.jump = next.jump;
     if (next.row) show(next.row);
   }
 
   fold(key, cx) {
-    this.folded.has(key) ? this.folded.delete(key) : this.folded.add(key);
-    store("repos.folded", this.folded);
+    this.folded = toggleStored("repos.folded", key, this.folded.has(key));
     cx.notify();
   }
 
   // The eye of the place `key`: turned on, its list loads anew.
   toggleSaved(key, cx) {
-    this.eyes.has(key) ? this.eyes.delete(key) : this.eyes.add(key);
+    this.eyes = toggleStored("repos.saved", key, this.eyes.has(key));
     this.saved.delete(key);
-    store("repos.saved", this.eyes);
     cx.notify();
   }
 
@@ -223,7 +248,7 @@ export default class RepoSpaces extends View {
   // Starts a load of the saved sessions of the place `x` when savedDue says so,
   // never in `herdr-app check`; a later load of the place wins over this one.
   loadSaved(x, cx) {
-    const live = x.entries.map((e) => `${e.key}:${e.program?.agent || Boolean(e.status)}`).sort().join(" ");
+    const live = liveSessionKey(x.entries);
     const last = this.saved.get(x.key) ?? null;
     if (!checking() && savedDue(last, live, Date.now())) {
       const state = { list: last?.list ?? null, error: last?.error ?? null, at: last?.at ?? 0, live, loading: true };
@@ -278,7 +303,8 @@ export default class RepoSpaces extends View {
 
   // A repo, checkout or folder row: a click folds it. Folded, it is marked when
   // the shown session is in it.
-  foldRow(id, row, tip, buttons, depth, t) {
+  foldRow(row, tip, buttons, depth, t) {
+    const id = row.id;
     const folded = this.folded.has(row.key);
     const selected = row.selected;
     return h_flex().id(id).h(depth === 0 ? 28 : 26).flex_none().pl(pad(depth)).pr(8).gap(7).items_center().rounded(8).cursor_pointer()
@@ -310,7 +336,7 @@ export default class RepoSpaces extends View {
   }
 
   sessionRow(e, depth, t) {
-    return this.leafRow(`session-${e.key}`, e, depth, false, () => show(e), t)
+    return this.leafRow(e.id, e, depth, false, () => show(e), t)
       .on_mouse_down("right", () => openOverlay({ mod: "menu", kind: "popup", width: 200, height: 260, props: { tab: "space", target: { id: e.space } } }))
       .children(herd(e.kids, t));
   }
@@ -343,45 +369,93 @@ export default class RepoSpaces extends View {
   // `repo` is the key of the place's repo group, if any.
   placeButtons(x, repo) {
     if (!x.path) return [];
-    if (x.machine) return [{ name: "new", icon: chromeIcon("plus"), tip: `New or saved session in ${x.path}`, start: () => startHere(x.path, x.machine) }];
+    const label = x.branch || x.label;
+    if (x.machine) return [{ name: "new", icon: chromeIcon("plus"), tip: `New or saved session in ${label}`, start: () => startHere(x.path, x.machine) }];
     const on = this.eyes.has(x.key);
     return [
       { name: "saved", icon: "mods/repo-spaces/eye.svg", on, tip: on ? "Hide saved sessions" : "Show saved sessions", start: (cx) => this.toggleSaved(x.key, cx) },
-      { name: "terminal", icon: chromeIcon("terminal"), tip: `Terminal in ${x.path}`, start: () => terminalIn(x.path) },
-      { name: "new", icon: chromeIcon("plus"), tip: `Start a session in ${x.path}`, start: () => openStart({ ...(repo ? { repo } : {}), folder: x.path, label: x.branch ?? x.label }) },
+      { name: "terminal", icon: chromeIcon("terminal"), tip: `Terminal in ${label}`, start: () => terminalIn(x.path) },
+      { name: "new", icon: chromeIcon("plus"), tip: `Start a session in ${label}`, start: () => openStart({
+        repo, folder: x.path, label, agents: this.agents, profileTsv: freshProfiles(this.profileCache, Date.now()),
+      }) },
     ];
+  }
+
+  cancelDrag(cx) {
+    if (!this.pressed) return;
+    this.pressed = this.over = null;
+    cx.notify();
+  }
+
+  draggable(row, id, peers) {
+    return row
+      .when(this.pressed === id && !!this.over, (el) => el.opacity(0.5))
+      .on_mouse_down("left", () => { this.pressed = id; })
+      .on_mouse_move((e, cx) => {
+        if (!this.pressed || e.pressed_button !== "left") return;
+        const over = this.pressed !== id && peers.includes(this.pressed) ? id : null;
+        if (this.over !== over) { this.over = over; cx.notify(); }
+      })
+      .on_hover((hovered, cx) => {
+        if (!hovered && this.over === id) { this.over = null; cx.notify(); }
+      })
+      .on_mouse_up("left", (_e, cx) => {
+        if (this.over !== id) return;
+        // Another window can reorder or close a row during the drag.
+        // Missing rows can belong to a machine whose layout is offline.
+        const keep = machines().some((m) => m.layout !== "ready") ? stored("repos.order") : [];
+        const order = reorder(sidebar(spaces()).siblings, this.pressed, id, keep);
+        if (order) {
+          localStorage.setItem("repos.order", JSON.stringify(order));
+          this.asked = null;
+        }
+        this.cancelDrag(cx);
+      });
   }
 
   // The rows, and where the shown session's row, or the folded row over it, is
   // among them (the list scrolls by its children).
-  rows(items, open, cx, t) {
+  rows(items, siblings, open, cx, t) {
     const out = [];
     let activeAt = -1;
+    const add = ({ id, selected }, row, children) => {
+      const start = out.length;
+      if (selected) activeAt = start;
+      const peers = siblings.get(id);
+      out.push(this.draggable(row, id, peers));
+      children();
+      // A downward drop lands below the whole subtree, even when expanded.
+      if (this.over !== id || !peers.includes(this.pressed)) return;
+      const after = peers.indexOf(this.pressed) < peers.indexOf(id);
+      const at = after ? out.length - 1 : start;
+      const line = div().absolute().left(0).right(0).h(2).bg(t.accent);
+      out[at] = out[at].relative().child(after ? line.bottom(0) : line.top(0));
+    };
     const addPlace = (x, depth, repo = null) => {
-      if (x.selected) activeAt = out.length;
-      out.push(this.foldRow(`place-${x.key}`, x, x.path ?? x.label, this.placeButtons(x, repo), depth, t));
-      if (this.folded.has(x.key)) return;
-      for (const e of x.entries) {
-        if (e.selected) activeAt = out.length;
-        out.push(this.sessionRow(e, depth + 1, t));
-        for (const k of e.kids) {
-          if (k.selected) activeAt = out.length;
-          out.push(this.kidRow(k, depth + 2, t));
+      add(x, this.foldRow(x, x.path ?? x.label, this.placeButtons(x, repo), depth, t), () => {
+        if (this.folded.has(x.key)) return;
+        for (const e of x.entries) {
+          add(e, this.sessionRow(e, depth + 1, t), () => {
+            for (const k of e.kids) {
+              if (k.selected) activeAt = out.length;
+              out.push(this.kidRow(k, depth + 2, t));
+            }
+          });
         }
-      }
-      if (x.path && !x.machine && this.eyes.has(x.key)) out.push(...this.savedRows(x, depth + 1, cx, t));
+        if (x.path && !x.machine && this.eyes.has(x.key)) out.push(...this.savedRows(x, depth + 1, cx, t));
+      });
     };
     for (const item of items) {
       if (!item.group) { addPlace(item.place, 0); continue; }
       const g = item.group;
-      if (g.selected) activeAt = out.length;
       // Repo groups are local only, so a remote row never gets these.
       const buttons = [
         { name: "worktree", icon: chromeIcon("branch"), tip: `New worktree in ${g.key}`, start: () => openStart({ open, repo: g.key, path: g.path, step: "branch" }) },
         { name: "new", icon: chromeIcon("plus"), tip: "Start a session in a checkout of this repo", start: () => openStart({ open, repo: g.key, path: g.path }) },
       ];
-      out.push(this.foldRow(`repo-${g.key}`, g, g.key, buttons, 0, t));
-      if (!this.folded.has(g.key)) for (const x of g.places) addPlace(x, 1, g.key);
+      add(g, this.foldRow(g, g.key, buttons, 0, t), () => {
+        if (!this.folded.has(g.key)) for (const x of g.places) addPlace(x, 1, g.key);
+      });
     }
     return { out, activeAt };
   }
@@ -409,15 +483,21 @@ export default class RepoSpaces extends View {
     const key = checking() ? null : keys().find((k) => k.section === "global" && k.action === "app.palette");
     const hint = paletteHint(window(), width, key?.keys);
     const sp = spaces();
-    const { items, order, open, active, shown, waiting, byId } = build(sp, panes(), terminals(), home());
+    const { items, siblings, order, open, active, shown, waiting, byId } = sidebar(sp);
     this.follow(sp.map((s) => s.id), order);
     this.staleAt = Infinity;
-    const { out, activeAt } = collapsed ? { out: this.compact(order, byId, t), activeAt: -1 } : this.rows(items, open, cx, t);
+    const { out, activeAt } = collapsed ? { out: this.compact(order, byId, t), activeAt: -1 } : this.rows(items, siblings, open, cx, t);
     // Loading saved rows above the active pane must not steal the user's scroll.
     const selected = activeAt < 0 ? null : shown?.terminal ?? active;
     if (selected != null && selected !== this.revealed) this.scroll.scroll_to_item(activeAt);
     this.revealed = selected;
-    return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
+    return v_flex().id("repo-spaces").size_full().min_h(0).bg(t.chrome).text_size(13)
+      .on_hover((over, cx) => { if (over && !collapsed) this.preloadProfiles(cx); })
+      .on_window_mouse_move((e, cx) => { if (e.pressed_button !== "left") this.cancelDrag(cx); })
+      .on_window_mouse_up("left", ({ local_position: p, bounds: b }, cx) => {
+        if (!p || !b || p.x < 0 || p.y < 0 || p.x >= b.width || p.y >= b.height) this.cancelDrag(cx);
+      })
+      .on_mouse_up("left", (_e, cx) => this.cancelDrag(cx))
       .when(hint !== null, (el) => el.child(search(t, hint)))
       .child(h_flex().h(31).pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
         .when(collapsed, (el) => el.pl(0).pr(0).justify_center())

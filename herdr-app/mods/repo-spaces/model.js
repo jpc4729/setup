@@ -106,11 +106,13 @@ function kidsOf(address, children, paneOf, spaceOf) {
   return rows;
 }
 
+const isAgent = (p) => p.program?.agent || Boolean(p.status);
+
 // The rows of a space: one per agent, or with no agent its first terminal, or
 // with no terminal the space itself, so a click always reaches it. A shell
 // beside an agent gets no row.
 function entriesOf(s, own, roots, home) {
-  const agents = own.filter((p) => p.terminal && (p.program?.agent || p.status));
+  const agents = own.filter((p) => p.terminal && isAgent(p));
   const first = own.find((p) => p.terminal) ?? null;
   const root = s.machine || s.named ? null : rootOf(first?.cwd || s.folder, s.name, home);
   if (root && root !== home) roots.add(root);
@@ -153,7 +155,7 @@ function placeOf(e, s, { src, home, roots }) {
 // start on `machine` ("" for this computer), null for none; and `selected` when
 // the shown session is in it. A group's `path` is its main or master checkout,
 // else its first; its "+" lists the repo's checkouts from there.
-export function build(sp, ps, ts, home) {
+export function build(sp, ps, ts, home, saved = []) {
   const src = `${home}/.local/src/`;
   const spaceOf = new Map(), byId = new Map(), mine = new Map(), paneOf = new Map();
   for (const s of sp) {
@@ -185,20 +187,23 @@ export function build(sp, ps, ts, home) {
     first ??= row;
     if (pane?.focused) focused = row;
   };
-  const items = [], groups = new Map(), places = new Map(), names = new Map();
+  const machines = new Map(), groups = new Map(), places = new Map(), names = new Map();
   for (const e of entries) {
     if (nested.has(e.terminal)) continue;
+    e.id = `session-${e.key}`;
     e.kids = kidsOf(e.terminal, children, paneOf, spaceOf);
     consider(e);
     for (const k of e.kids) consider(k);
     const at = placeOf(e, byId.get(e.space), { src, home, roots });
     let place = places.get(at.key);
     if (!place) {
-      place = { key: at.key, label: at.label, branch: null, path: at.path, machine: at.machine, entries: [] };
+      if (!machines.has(at.machine)) machines.set(at.machine, []);
+      const items = machines.get(at.machine);
+      place = { id: `place-${at.key}`, key: at.key, label: at.label, branch: null, path: at.path, machine: at.machine, entries: [] };
       places.set(at.key, place);
       let group = at.repo && groups.get(at.repo);
       if (at.repo && !group) {
-        group = { key: at.repo, name: at.name, places: [], count: 0, status: null, selected: false };
+        group = { id: `repo-${at.repo}`, key: at.repo, name: at.name, places: [], count: 0, status: null, selected: false };
         groups.set(at.repo, group);
         items.push({ group });
         names.set(at.name, (names.get(at.name) ?? 0) + 1);
@@ -211,22 +216,46 @@ export function build(sp, ps, ts, home) {
   }
   const shown = focused ?? first;
   if (shown) shown.selected = true;
+  // Each sibling list stays together in the map. New rows follow in first-seen order.
+  const rank = new Map(Array.from(saved, (id, i) => [id, i]));
+  const siblings = new Map();
+  const arrange = (list, row = (x) => x) => {
+    const index = (x) => rank.get(row(x).id) ?? rank.size;
+    if (rank.size) list.sort((a, b) => index(a) - index(b));
+    const ids = list.map((x) => row(x).id);
+    for (const id of ids) siblings.set(id, ids);
+  };
+  for (const list of machines.values()) arrange(list, (x) => x.group ?? x.place);
+  for (const x of places.values()) arrange(x.entries);
   for (const g of groups.values()) {
+    arrange(g.places);
     // Two owners with the same repo name show as owner/repo.
     g.label = names.get(g.name) > 1 ? g.key : g.name;
     g.path = (g.places.find((x) => x.label === "main" || x.label === "master") ?? g.places[0]).path;
   }
-  return { items, shown, active: active?.id, byId, ...summarize(items, sp) };
+  const items = [...machines.values()].flat();
+  return { items, siblings, shown, active: active?.id, byId, ...summarize(items, byId) };
+}
+
+// Save all sibling lists on a drop. One space can span folders, so following
+// the new space order must not change which folder or checkout comes first.
+export function reorder(siblings, from, to, keep = []) {
+  if (from === to || !siblings.has(from) || siblings.get(from) !== siblings.get(to)) return null;
+  const ids = [...siblings.keys()];
+  const at = ids.indexOf(to);
+  ids.splice(at, 0, ids.splice(ids.indexOf(from), 1)[0]);
+  for (const id of keep) if (!siblings.has(id)) ids.push(id);
+  return ids;
 }
 
 // One pass in display order gives the folded summaries, the popup's open
 // folders, space order and waiting rows. Only sessions count towards a fold.
-function summarize(items, sp) {
-  const order = new Set(), open = [], rows = [];
+function summarize(items, byId) {
+  const visible = new Set(), open = [], rows = [];
   const waiting = { blocked: 0, done: 0 };
   const visit = (row, place) => {
     rows.push(row);
-    if (row.space != null) order.add(row.space);
+    if (row.space != null && (byId.get(row.space).machine ?? "") === place.machine) visible.add(row.space);
     if (Object.hasOwn(waiting, row.status)) waiting[row.status]++;
     place.status = urgent(place.status, row.status);
     place.selected ||= row.selected;
@@ -248,8 +277,10 @@ function summarize(items, sp) {
       }
     }
   }
-  for (const s of sp) order.add(s.id);
-  return { rows, open, order: [...order], waiting: nonzero(waiting) };
+  // A worker under a parent on another machine keeps its native space position.
+  const ordered = visible.values();
+  const order = Array.from(byId.keys(), (id) => visible.has(id) ? ordered.next().value : id);
+  return { rows, open, order, waiting: nonzero(waiting) };
 }
 
 // A session or sub-agent row's id: its terminal, else its key (a space with no terminal).
@@ -275,6 +306,11 @@ export function nextWaiting({ rows, shown }, jump = null) {
   }
   // pane.focus makes a row with a pane the shown one.
   return { row, jump: row && { shown: row.pane ? idOf(row) : shownId, row: idOf(row) } };
+}
+
+// Usage and cs's suggested profile can change while the sidebar stays open.
+export function freshProfiles(cache, now) {
+  return cache && now >= cache.at && now - cache.at < 30_000 ? cache.tsv : null;
 }
 
 // A place shows at most this many saved sessions, the newest.
@@ -305,16 +341,23 @@ export const resumeArgs = (s, cs = "cs") => [cs, "--here", "--session", s.target
 // session continued in another profile is listed once for each owner.
 export const ownerHint = (profile, tool) => profile === (tool === "claude" ? "default" : tool) ? "" : profile.split("/").pop();
 
+// A resume can change the title in the same pane. Reordering panes changes nothing.
+export function liveSessionKey(entries) {
+  return entries.map((e) => JSON.stringify([
+    e.key, e.terminal, e.program?.key, isAgent(e) ? e.title : null,
+  ])).sort().join("\n");
+}
+
 export const savedDeadline = (state) => state.loading ? Infinity : state.at + SAVED_EVERY;
 
 // Whether a place's saved sessions load now. `state` is the place's last load,
 // { live, loading, at }, null before the first: `live` the key of its live
 // session rows then, `loading` true while that load is in flight, and `at`
-// when the last load ended. A change of `live` starts a load that wins over
-// one in flight; else one at a time, SAVED_EVERY after the last.
+// when the last load ended. Completion redraws the list, so any changes
+// during the scan trigger one follow-up with the latest session key.
 export function savedDue(state, live, now) {
-  if (!state || state.live !== live) return true;
-  return now >= savedDeadline(state);
+  if (state?.loading) return false;
+  return !state || state.live !== live || now >= savedDeadline(state);
 }
 
 // The space.move calls, in order, that turn `order` into `target`: each one

@@ -339,7 +339,7 @@ copy src "$HOME/.local/src"
 [[ -n "$dry" ]] || mkdir -p "$HOME/.local/bin"
 rsync -a ${dry:+"$dry"} --checksum --backup --suffix=.bak \
   "$repo"/bin/{quiet,scratch,agent-stats,codex-reserve,agent-browser} \
-  "$repo"/cs-view/helpers/{cs-data.zsh,cs-agy.py,cs-codex.py,cs-limits.py} \
+  "$repo"/cs-view/helpers/{cs-data.zsh,cs-discovery.zsh,cs-agy.py,cs-codex.py,cs-limits.py} \
   ${release:+"$release/cs" "$release/cs-view"} "$HOME/.local/bin/"
 if [[ "$(uname -s)" == Darwin ]]; then
   [[ -n "$dry" ]] || mkdir -p "$HOME/Library/Fonts"

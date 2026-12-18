@@ -92,10 +92,12 @@ impl Args {
             chosen = account(home, &config_path(path)?)?;
         }
         let mut query = String::new();
-        let mode = if let Some(mode) = list {
-            mode
-        } else if let Some(target) = session {
+        let mode = if let Some(target) = session {
             ensure!(here, "--session needs --here");
+            ensure!(
+                list.is_none(),
+                "--session and --list cannot be used together"
+            );
             ensure!(
                 start.is_none(),
                 "--session and --start cannot be used together"
@@ -103,7 +105,10 @@ impl Args {
             Mode::Session(target)
         } else if let Some(id) = start {
             ensure!(here, "--start needs --here");
+            ensure!(list.is_none(), "--start and --list cannot be used together");
             Mode::Start(id)
+        } else if let Some(mode) = list {
+            mode
         } else if here {
             Mode::Here
         } else {
@@ -295,7 +300,7 @@ mod tests {
     }
 
     #[test]
-    fn session_takes_a_target_and_here_but_not_start() {
+    fn direct_launch_requires_here_and_excludes_other_modes() {
         let home = tempfile::tempdir().unwrap();
         fs::create_dir(home.path().join(".claude-team")).unwrap();
         let parse = |args: &[&str]| Args::parse(home.path(), args.iter().map(OsString::from));
@@ -317,6 +322,14 @@ mod tests {
                 "--session needs a saved session",
             ),
             (&["--session", "id"], "--session needs --here"),
+            (
+                &["--here", "--start", "team", "--list", "repos"],
+                "--start and --list cannot be used together",
+            ),
+            (
+                &["--list", "repos", "--here", "--session", "id"],
+                "--session and --list cannot be used together",
+            ),
             (
                 &["--here", "--session", "id", "--start", "team"],
                 "--session and --start cannot be used together",

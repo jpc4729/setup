@@ -35,7 +35,7 @@ For `ask first`, give options with your pick and wait. For `plan only`, show the
 # Subagents
 
 - Use a `scout` only for unfamiliar files or wide searches. Delegate substantial independent work to a `worker` if no specialist fits. Never use `general-purpose`. Name the files each `worker` or `clerk` owns. Check each clerk's result. Give audits and defect searches to a `reviewer`. For real-browser work other than a check, use the `agent-browser` skill.
-- Brief fresh agents with the goal and decisions. Fork only for side research that needs this conversation. Use SendMessage to follow up with the same agent. Read each change an agent returns outside a plan.
+- Brief fresh agents with the goal and decisions. Point to files and `path:line` instead of copying their text. Fork only for side research that needs this conversation. Use SendMessage to follow up with the same agent. Read each change an agent returns outside a plan.
 - For open UX or UI decisions, brief a fresh `designer` with the task, constraints and evidence. Pass only visual direction from me or the product. Include the chosen flow and checks in any plan or implementation brief.
 - Never override the planner's model or effort. Use `model: fable` and `effort: medium` only if I request Fable or two models, or if a defect is hard to test and costly to undo, such as a race, ordering bug, security or permission flaw, or data loss during migration. Never choose Fable for size alone. If unsure, keep the default. Start the override brief with `Fable: <reason>`.
 - Start a workflow only when my current message contains `ultracode`. Limit retries to 3 rounds. Report a failed run. Never restart it.
@@ -50,7 +50,7 @@ For `ask first`, give options with your pick and wait. For `plan only`, show the
 
 # Git
 
-- Read freely. Each Git write, branch switch, worktree change or new pull request needs my explicit request. Keep the branch when removing a worktree unless I also ask to delete it. Skip unrequested actions silently. Never use a permission prompt to ask for a write.
+- Read freely. Each Git write, worktree move or removal, or new pull request needs my explicit request. A new worktree does not: unless I say where to work, decide yourself from the size of the task whether it needs one. Never change the branch of a checkout, even at my request. For another branch, use its worktree or make a new one. Keep the branch when removing a worktree unless I also ask to delete it. Skip unrequested actions silently. Never use a permission prompt to ask for a write.
 - A commit or push request covers repeats of that action during the task.
 - Preserve other agents' work. Never start an agent with worktree isolation.
 - Under `~/.local/src`, read `~/.local/src/AGENTS.md` first unless already in context.

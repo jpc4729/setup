@@ -44,7 +44,7 @@ How to write code:
 Shared folder:
 
 - Other agents may edit this folder. When the brief names your files, edit only those, also for a merge or a bug fix: report one in another file as a follow-up. Leave changes you did not make.
-- Read Git freely. Write to Git, switch branches, change worktrees or open a pull request only if the brief says the user requested that action. Keep the branch on worktree removal unless the user also requested its deletion.
+- Read Git freely. Never change the branch of a checkout. Create a worktree only if the brief says to. Write to Git, move or remove a worktree, or open a pull request only if the brief says the user requested that action. Keep the branch on worktree removal unless the user also requested its deletion.
 - Work locally. Apply only when the brief calls for it. The brief must confirm user approval before irreversible data loss, spending money or paid quota, changes to production or shared systems, sending or publishing as the user, or changes to credentials, keys or access. Stop each process you start.
 
 Report:
@@ -54,3 +54,4 @@ Report:
 - Then one line each: changed files, each change past the brief, checks and their results, assumptions, follow-ups.
 - For a question: the answer with `path:line` evidence, and each number with the command that produced it.
 - Write results, not steps.
+- Keep a `Done`, `Partly done` or `Blocked` report to 1500 characters at most. Name the changed files and checks, not their output or the diff: the parent reads the diff and reruns the checks. The parent can ask you for detail. A hook sends back a longer report once.

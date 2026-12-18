@@ -162,7 +162,7 @@ fn pins(file: Option<&Path>) -> io::Result<HashMap<String, usize>> {
 // ancestors before counting visible rows keeps fzf's one-based position valid.
 fn reveal<'a>(
     dir: &Path,
-    rows: &[Row<'a>],
+    rows: &[&mut Row<'a>],
     current: &str,
     expanded: &str,
     open: &mut HashSet<&'a str>,
@@ -207,7 +207,7 @@ fn main() -> Result<()> {
     let all = dir.join("all").try_exists()?;
     let snapshot = fs::read_to_string(dir.join("rows"))?;
     let mut groups = Groups::default();
-    let mut rows = Vec::new();
+    let mut parsed = Vec::new();
     for record in snapshot.split('\0').filter(|r| !r.is_empty()) {
         let mut row = Row::parse(record)?;
         groups.observe(&row);
@@ -220,8 +220,10 @@ fn main() -> Result<()> {
         if row.depth > 0 || row.style == "r" {
             row.rank = pins.get(row.repo).copied().unwrap_or(usize::MAX);
         }
-        rows.push(row);
+        parsed.push(row);
     }
+    // Stable sorting and folding move only pointers, even for large snapshots.
+    let mut rows: Vec<_> = parsed.iter_mut().collect();
     if !pins.is_empty() {
         rows.sort_by_key(|r| r.rank);
     }
@@ -240,19 +242,16 @@ fn main() -> Result<()> {
         fs::write(dir.join("next"), position)?;
     }
 
-    let visible: Vec<_> = rows
-        .iter()
-        .map(|row| (row, render::State::for_row(row, &groups)))
-        .collect();
-    let layout = render::Layout::new(&visible, usize::from(width));
+    let layout = render::Layout::new(&rows, &groups, usize::from(width));
     fs::write(dir.join("title"), layout.title(&groups))?;
     let mut positions = Vec::new();
     let mut out = BufWriter::new(io::stdout().lock());
-    for (i, (row, state)) in visible.into_iter().enumerate() {
+    let mut buffers = render::Buffers::default();
+    for (i, row) in rows.into_iter().enumerate() {
         if row.expanded && !all {
             write!(positions, "{}\0{}\0", row.id, i + 1)?;
         }
-        row.write(&mut out, &layout.display(row, &state, &groups))?;
+        row.write(&mut out, layout.display(row, &groups, &mut buffers))?;
     }
     if !positions.is_empty() {
         fs::write(dir.join("positions"), positions)?;

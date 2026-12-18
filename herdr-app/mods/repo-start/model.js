@@ -1,8 +1,7 @@
 // The data of the repo-start popup, with no UI and no herdr import, so that
 // node can test it. The popup goes from repos to the checkouts of one repo to
-// the cs profiles, or opens at the profiles of one folder, or at the other
-// Claude profiles to continue a saved session in. cs gives the lists, so this
-// only reads its output.
+// the cs profiles, or takes a folder path straight to profiles, or opens at the other
+// Claude profiles to continue a saved session in. Git and cs give the lists.
 
 // The step the popup opens at, from its props: with a `folder`, its profiles,
 // or the Claude profiles to continue a session in for `step: "continue"`;
@@ -38,6 +37,58 @@ export function checkouts(porcelain, openPaths = []) {
 
 // The rows of a tab-separated list, with blank lines dropped.
 const lines = (tsv) => (tsv ?? "").split("\n").filter((l) => l.trim()).map((l) => l.split("\t"));
+
+// Git cannot store both "release" and "release/v2" as local branches.
+function branchPrefixes(branch) {
+  const prefixes = [];
+  for (let i = branch.indexOf("/"); i >= 0; i = branch.indexOf("/", i + 1)) {
+    prefixes.push(branch.slice(0, i));
+  }
+  return prefixes;
+}
+
+// A remote name can contain slashes. Match the longest configured prefix.
+// A local branch must track this exact ref. A local branch or tag named
+// like the qualified base would make --base ambiguous.
+export function remoteBranches(local, refs, names, repoDir, ignoreCase = false) {
+  const remotes = names.split("\n").filter(Boolean).sort((a, b) => b.length - a.length);
+  // Loose refs and worktree folders can collide on a case-insensitive volume.
+  const pathKey = (path) => ignoreCase ? path?.toLowerCase() : path;
+  const checkedOut = new Set(local.map((c) => pathKey(c.branch)));
+  const occupied = new Set(local.map((c) => pathKey(c.path)));
+  const localBranches = new Map();
+  const localPrefixes = new Set();
+  const unavailable = new Set();
+  const rows = lines(refs);
+  for (const [ref, , upstream] of rows) {
+    if (ref.startsWith("refs/heads/")) {
+      const branch = ref.slice("refs/heads/".length);
+      const key = pathKey(branch);
+      localBranches.set(key, { branch, upstream });
+      for (const prefix of branchPrefixes(key)) localPrefixes.add(prefix);
+      if (checkedOut.has(key)) unavailable.add(pathKey(upstream));
+    }
+    if (ref.startsWith("refs/tags/")) unavailable.add(pathKey(`refs/remotes/${ref.slice("refs/tags/".length)}`));
+  }
+  const result = [];
+  for (const [ref, symref] of rows) {
+    if (!ref.startsWith("refs/remotes/") || symref || unavailable.has(pathKey(ref))) continue;
+    const base = ref.slice("refs/remotes/".length);
+    const name = remotes.find((r) => base.startsWith(`${r}/`));
+    if (!name || localBranches.has(pathKey(base))) continue;
+    const branch = base.slice(name.length + 1);
+    const key = pathKey(branch);
+    // Git allows names that wt interprets as options, shortcuts or templates.
+    if (!branch || checkedOut.has(key) || branch === "HEAD" || branch === "@"
+        || branch.startsWith("-") || /^-|[{}:]/.test(base)) continue;
+    if (occupied.has(pathKey(worktreeFolder(repoDir, branch)))) continue;
+    if (localPrefixes.has(key) || branchPrefixes(key).some((prefix) => localBranches.has(prefix))) continue;
+    const existing = localBranches.get(key);
+    if (!existing) result.push({ branch, base });
+    else if (existing.branch === branch && existing.upstream === ref) result.push({ branch, base, existing: true });
+  }
+  return result;
+}
 
 // A usage percent, null when the column is empty or not a number.
 const percent = (s) => (s && Number.isFinite(parseFloat(s)) ? parseFloat(s) : null);
@@ -86,6 +137,18 @@ export const repos = (tsv) => lines(tsv)
   .filter(([key]) => key)
   .map(([key, label = key, path = "", pinned]) => ({ key, label, path, pinned: pinned === "1" }));
 
+// cs returns all the pins in order. Keep discovery order for the rest.
+export function withPins(rows, pins) {
+  const order = new Map(pins.split("\n").map((key, i) => [key, i]));
+  return rows.map((r) => ({ ...r, pinned: order.has(r.key) }))
+    .sort((a, b) => (order.get(a.key) ?? order.size) - (order.get(b.key) ?? order.size));
+}
+
+export function expandHome(path, homeDir) {
+  if (path === "~" || path === "~/" || path === "~/.") return homeDir;
+  return path.startsWith("~/") ? homeDir + path.slice(1) : path;
+}
+
 // True when the letters of `term` appear in `text` in order, as in fzf.
 function subsequence(term, text) {
   let at = 0;
@@ -97,14 +160,14 @@ function subsequence(term, text) {
   return true;
 }
 
-// The rows whose label or key holds each space-separated term of `query` as a
-// subsequence, ignoring case. The input order stays, as cs already sorts it.
+// Match each term against the repo label or key, or the branch (including
+// the remote) or detached folder. Keep the original order.
 export function filter(rows, query) {
   const terms = (query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
   if (!terms.length) return rows;
   return rows.filter((r) => {
     const label = (r.label ?? "").toLowerCase();
-    const key = (r.key ?? "").toLowerCase();
+    const key = (r.key ?? r.base ?? r.branch ?? r.folder ?? "").toLowerCase();
     return terms.every((term) => subsequence(term, label) || subsequence(term, key));
   });
 }
@@ -113,13 +176,15 @@ export function filter(rows, query) {
 // usage pools never take a cursor position.
 export function choices(step, list, query, target) {
   if (step === "repos") {
+    if (query === "~" || query?.startsWith("~/") || query?.startsWith("/")) return [{ folder: query }];
     const rows = filter(list ?? [], query).map((repo) => ({ repo }));
     rows.push({ action: "empty" });
     return rows;
   }
   if (step === "checkouts" && list) {
-    const rows = list.map((checkout) => ({ checkout }));
-    rows.push({ action: "branch" });
+    const rows = filter(list.local, query).map((checkout) => ({ checkout }));
+    if (!query?.trim()) rows.push({ action: "branch" });
+    for (const remote of filter(list.remote, query)) rows.push({ remote });
     return rows;
   }
   if (step === "profiles" || step === "continue") {
@@ -148,17 +213,18 @@ export function branchError(name) {
   return null;
 }
 
-// Where wt's worktree-path template puts a new worktree of `branch`, for the
-// popup's hint only: <src><owner>/<repo>/<folder>, with each "/" of the branch
-// as "-" in the folder. `src` ends in "/".
-export const worktreeFolder = (src, repoKey, branch) => `${src}${repoKey}/${branch.replaceAll("/", "-")}`;
+// Worktrunk maps feat/login and feat-login to the same checkout folder.
+export const worktreeFolder = (repoDir, branch) => `${repoDir}/${branch.replaceAll("/", "-")}`;
 
 // wt asks for hook approval in the primary clone, then -x runs zsh in the new
 // worktree. wt expands templates in each argument after --. Keep the profile
 // id in the environment until zsh can pass it to the installed cs script as data.
-export function newWorktreeArgs(branch, id) {
+export function newWorktreeArgs({ branch, base, existing }, id) {
+  const args = existing ? [branch] : ["-c", branch];
+  if (base && !existing) args.push("--base", base);
   return [
-    "env", `HERDR_CS_PROFILE=${id}`, "wt", "switch", "-c", branch, "--no-cd", "-x", "zsh", "--", "-c",
+    "env", `HERDR_CS_PROFILE=${id}`, "wt", "switch", ...args,
+    "--no-cd", "-x", "zsh", "--", "-c",
     'set -- "$HERDR_CS_PROFILE"; unset HERDR_CS_PROFILE; "$HOME/.local/bin/cs" --here --start "$1"; exec zsh -i',
   ];
 }

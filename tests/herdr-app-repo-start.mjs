@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { firstStep, enterAt, checkouts, profiles, otherClaudeProfiles, claudeHome, repos, choices, branchError, newWorktreeArgs } from "../herdr-app/mods/repo-start/model.js";
+import { firstStep, enterAt, checkouts, remoteBranches, profiles, otherClaudeProfiles, claudeHome, repos, withPins, expandHome, choices, branchError, newWorktreeArgs } from "../herdr-app/mods/repo-start/model.js";
 
 const src = "/Users/me/.local/src/";
 let cases = 0;
@@ -31,6 +31,44 @@ test("git checkouts keep their order and open state, skipping prunable worktrees
     { path: `${src}jpc/atlas/feat-x`, branch: "feat/x", folder: "feat-x", primary: false, open: true },
     { path: `${src}jpc/atlas/review`, branch: null, folder: "review", primary: false, open: false },
   ]);
+});
+
+test("branch search keeps checkouts first and distinguishes remotes with the same branch", () => {
+  const checkout = { path: `${src}jpc/atlas/feat-login`, branch: "feat/login" };
+  const local = [checkout];
+  const refs = [
+    "refs/heads/feat/login\t\trefs/remotes/origin/trunk", "refs/heads/parked", "refs/heads/origin/shadow",
+    "refs/heads/release", "refs/heads/web/v2", "refs/heads/fix/a/c",
+    "refs/remotes/origin/release/v2", "refs/remotes/origin/web",
+    "refs/remotes/origin/symbol\trefs/remotes/origin/main", "refs/remotes/origin/HEAD", "refs/tags/origin/ambiguous",
+    ...["feat/login", "feat-login", "trunk", "parked", "shadow", "ambiguous", "-y", "@", "{{branch}}", "fix/a/b"].map((b) => `refs/remotes/origin/${b}`),
+    "refs/remotes/team/fork/fix/a/b",
+  ].join("\n");
+  const remote = remoteBranches(local, refs, "origin\nteam\nteam/fork\n", `${src}jpc/atlas`);
+  const byCase = (ignoreCase) => remoteBranches(local, "refs/remotes/origin/feat-Login", "origin", `${src}jpc/atlas`, ignoreCase);
+  assert.deepEqual(byCase(true), []);
+  assert.deepEqual(byCase(false), [{ branch: "feat-Login", base: "origin/feat-Login" }]);
+  const origin = { remote: { branch: "fix/a/b", base: "origin/fix/a/b" } };
+  const fork = { remote: { branch: "fix/a/b", base: "team/fork/fix/a/b" } };
+  const list = { local, remote };
+  assert.deepEqual(choices("checkouts", list), [{ checkout }, { action: "branch" }, origin, fork]);
+  assert.deepEqual(choices("checkouts", list, "LOGIN"), [{ checkout }]);
+  assert.deepEqual(choices("checkouts", list, "fork fab"), [fork]);
+  assert.deepEqual(choices("checkouts", list, "missing"), []);
+  assert.deepEqual(choices("checkouts", { local, remote: [], warning: "git failed" }), [{ checkout }, { action: "branch" }]);
+});
+
+test("reuse a local branch without a checkout only for its exact upstream", () => {
+  const refs = [
+    "refs/heads/topic\t\trefs/remotes/other/topic",
+    "refs/remotes/origin/topic", "refs/remotes/other/topic",
+  ].join("\n");
+  const [target, ...rest] = remoteBranches([], refs, "origin\nother\n", `${src}jpc/atlas`);
+  assert.deepEqual(target, { branch: "topic", base: "other/topic", existing: true });
+  assert.deepEqual(rest, []);
+  const differentCase = refs.replace("refs/heads/topic", "refs/heads/Topic");
+  assert.deepEqual(remoteBranches([], differentCase, "origin\nother", `${src}jpc/atlas`, true), []);
+  assert.deepEqual(newWorktreeArgs(target, "work").slice(2, 7), ["wt", "switch", "topic", "--no-cd", "-x"]);
 });
 
 test("agy's second quota belongs to the selected profile", () => {
@@ -78,10 +116,30 @@ test("repo search matches terms across owner and label and preserves the pinned 
   assert.deepEqual(choices("repos", rows, ""), [{ repo: atlas }, { repo: api }, { action: "empty" }]);
 });
 
+test("pin changes follow all keys from cs, skip missing repos and keep unpinned order", () => {
+  const rows = repos("jpc/api\tapi\t/a\t1\nacme/api\tapi\t/b\t0\nacme/site\tsite\t/c\t0");
+  const pinned = withPins(rows, "acme/site\nother/site\njpc/api\n");
+  assert.deepEqual(pinned, [{ ...rows[2], pinned: true }, rows[0], rows[1]]);
+  assert.deepEqual(withPins(rows, "acme/api\n"), [{ ...rows[1], pinned: true }, { ...rows[0], pinned: false }, rows[2]]);
+  assert.deepEqual(withPins(rows, ""), [{ ...rows[0], pinned: false }, rows[1], rows[2]]);
+});
+
+test("a folder replaces the repo rows and Empty space even before discovery finishes", () => {
+  const rows = repos("acme/api\tBackend\t/tmp/b\t0");
+  for (const folder of ["~", "~/.", "~/.local/src", "/", "/api", "/tmp/a $(echo hi) "]) {
+    assert.deepEqual(choices("repos", null, folder), [{ folder }]);
+    assert.deepEqual(choices("repos", rows, folder), [{ folder }]);
+  }
+  assert.deepEqual(choices("repos", rows, "ac/ap"), [{ repo: rows[0] }, { action: "empty" }]);
+  assert.equal(expandHome("~", "/Users/me"), "/Users/me");
+  assert.equal(expandHome("~/", "/Users/me"), "/Users/me");
+  assert.equal(expandHome("~/.", "/Users/me"), "/Users/me");
+  assert.equal(expandHome("~/a $(echo hi) ", "/Users/me"), "/Users/me/a $(echo hi) ");
+  assert.equal(expandHome("/tmp/a b", "/Users/me"), "/tmp/a b");
+});
+
 test("only existing folders offer Terminal and Saved sessions", () => {
-  const checkout = { path: "/tmp/a", branch: "main" };
   const profile = { id: "work" };
-  assert.deepEqual(choices("checkouts", [checkout]), [{ checkout }, { action: "branch" }]);
   assert.deepEqual(choices("profiles", { rows: [profile] }, "", { folder: "/tmp/a" }), [{ profile }, { action: "terminal" }, { action: "saved" }]);
   assert.deepEqual(choices("profiles", { rows: [profile] }, "", { branch: "fix/bug-one" }), [{ profile }]);
 });
@@ -97,10 +155,18 @@ test("new worktrees require a known type and a short lowercase slug", () => {
 
 test("wt passes the profile as data outside its template and shell arguments", () => {
   const id = "/Users/me/.claude-{{ branch }}";
-  assert.deepEqual(newWorktreeArgs("feat/token-refresh", id), [
+  assert.deepEqual(newWorktreeArgs({ branch: "feat/token-refresh" }, id), [
     "env", `HERDR_CS_PROFILE=${id}`, "wt", "switch", "-c", "feat/token-refresh", "--no-cd", "-x", "zsh", "--", "-c",
     'set -- "$HERDR_CS_PROFILE"; unset HERDR_CS_PROFILE; "$HOME/.local/bin/cs" --here --start "$1"; exec zsh -i',
   ]);
+});
+
+test("wt creates a local branch from the chosen remote and keeps both names out of the shell", () => {
+  const args = newWorktreeArgs({ branch: "fix/a;$x", base: "fork/fix/a;$x" }, "work");
+  assert.deepEqual(args.slice(0, 11), [
+    "env", "HERDR_CS_PROFILE=work", "wt", "switch", "-c", "fix/a;$x", "--base", "fork/fix/a;$x", "--no-cd", "-x", "zsh",
+  ]);
+  assert.doesNotMatch(args.at(-1), /\$x/);
 });
 
 test("Enter waits for the list and requires an explicit selection after a search misses", () => {

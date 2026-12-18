@@ -393,7 +393,7 @@ def test(root):
     # An installed copy needs its sibling renderer only for the two pickers.
     copy = root / "scripts/installed"
     copy.mkdir()
-    for name in ("cs-data.zsh", "cs-codex.py", "cs-agy.py", "cs-limits.py"):
+    for name in ("cs-data.zsh", "cs-discovery.zsh", "cs-codex.py", "cs-agy.py", "cs-limits.py"):
         shutil.copy(HELPERS / name, copy / name)
     installed = copy / "cs"
     shutil.copy(RENDERER.with_name("cs"), installed)
@@ -405,13 +405,20 @@ def test(root):
     ], listed
     assert direct("--list", "profiles", "--high")[0][6] == "1"
     assert direct("--list", "repos") == []
-    pins = home / ".local/state/cs/pins"
-    pins.parent.mkdir(parents=True)
-    pins.write_text("acme/widgets\n")
+
+    def change(*args, **kwargs):
+        return direct("-f", copy / "cs-data.zsh", *args, env=env, command="zsh", **kwargs)
+
+    assert change("pin", "acme/widgets") == [["acme/widgets"]]
+    for _ in range(2):
+        assert change("pin", "other/repo") == [["acme/widgets"], ["other/repo"]]
+    change("pin", "../widgets", error="expected owner/repo")
     assert direct("--list", "repos", env=env, command=installed) == [
         ["acme/widgets", "widgets", str(checkout), "1"]
     ]
-    pins.unlink()
+    for _ in range(2):
+        assert change("unpin", "other/repo") == [["acme/widgets"]]
+    assert change("unpin", "acme/widgets") == []
     direct("--list", "other", error="--list takes profiles, repos or sessions")
     direct("--start", "low", error="--start needs --here")
     direct("--here", "--start", error="--start needs a profile")

@@ -167,7 +167,7 @@ cmp "$repo/cs-view/target/release/cs-view" "$installed_bin/cs-view" || fail 'rel
 cmp "$repo/herdr/agent-detection/agy.toml" "$herdr/agent-detection/agy.toml" || fail 'agy detection was not installed'
 cmp "$repo/cs-view/target/release/cs" "$installed_bin/cs" || fail 'native cs was not installed'
 [[ "$(< "$installed_bin/cs.bak")" == 'old cs' ]] || fail 'missing cs backup'
-for helper in "$repo"/cs-view/helpers/{cs-data.zsh,cs-agy.py,cs-codex.py,cs-limits.py} "$repo/bin/codex-reserve"; do
+for helper in "$repo"/cs-view/helpers/{cs-data.zsh,cs-discovery.zsh,cs-agy.py,cs-codex.py,cs-limits.py} "$repo/bin/codex-reserve"; do
   cmp "$helper" "$installed_bin/${helper##*/}" || fail "$helper was not installed"
 done
 [[ "$(state "$live")" == *:600 && ! -e "$live.bak" ]] || fail 'first file was not private or got a backup'

@@ -1,8 +1,5 @@
-#[path = "../cli.rs"]
 mod cli;
-#[path = "../launch.rs"]
 mod launch;
-#[path = "../picker.rs"]
 mod picker;
 
 use anyhow::{Context, Result, ensure};
@@ -60,9 +57,9 @@ static IMAGES: LazyLock<Option<Images>> = LazyLock::new(|| {
 fn image_commands(prefix: u32) -> (String, String) {
     // Herdr app icons, rendered with rsvg-convert -w 32 and encoded with base64.
     let pngs = [
-        include_str!("../../assets/claude.png.b64"),
-        include_str!("../../assets/codex.png.b64"),
-        include_str!("../../assets/antigravity.png.b64"),
+        include_str!("../../../assets/claude.png.b64"),
+        include_str!("../../../assets/codex.png.b64"),
+        include_str!("../../../assets/antigravity.png.b64"),
     ];
     let mut upload = String::new();
     let mut delete = String::new();
@@ -180,32 +177,32 @@ impl Cs {
         cmd
     }
 
+    fn read_list(&self, kind: &str, chosen: &str) -> io::Result<Option<Vec<u8>>> {
+        let output = self
+            .data(kind)
+            .arg(chosen)
+            .stderr(Stdio::inherit())
+            .output()?;
+        Ok(output.status.success().then_some(output.stdout))
+    }
+
     fn run(&self, args: Args) -> Result<ExitCode> {
         let (layout, info) = match args.mode {
             Mode::Profiles => return exec(self.data("profiles").arg(args.chosen)),
             Mode::Repos => return exec(&mut self.data("repos")),
-            Mode::Sessions => return exec(&mut self.data("sessions")),
+            Mode::Sessions => return exec(self.data("sessions").arg(args.chosen)),
             Mode::Start(id) => {
-                let profiles = self
-                    .data("profiles")
-                    .arg(args.chosen)
-                    .stderr(Stdio::inherit())
-                    .output()?;
-                if !profiles.status.success() {
+                let Some(profiles) = self.read_list("profiles", &args.chosen)? else {
                     return Ok(ExitCode::FAILURE);
-                }
-                ensure!(
-                    listed(&profiles.stdout, &id),
-                    "{id} is not a profile of cs --here"
-                );
+                };
+                ensure!(listed(&profiles, &id), "{id} is not a profile of cs --here");
                 return self.start(None, &id, &args.claude);
             }
             Mode::Session(target) => {
-                let sessions = self.data("sessions").stderr(Stdio::inherit()).output()?;
-                if !sessions.status.success() {
+                let Some(sessions) = self.read_list("sessions", &args.chosen)? else {
                     return Ok(ExitCode::FAILURE);
-                }
-                let row = saved(&sessions.stdout, &target, &args.chosen)
+                };
+                let row = saved(&sessions, &target, &args.chosen)
                     .with_context(|| format!("{target} is not a saved session of this folder"))?;
                 return self.open(row, &args.claude);
             }

@@ -1,6 +1,8 @@
 # Shell data providers and per-picker fzf callbacks for the Rust cs binary.
 # Source this file for individual probes or execute it with a command below.
 
+source "${${(%):-%N}:a:h}/cs-discovery.zsh" || return 1
+
 _cs_codex_reserve_ready() {
   [[ -z ${CS_STANDALONE-} || -n ${commands[codex-reserve]-} ]] || return 1
   local primary=$HOME/.codex reserve=$HOME/.codex-reserve name
@@ -20,7 +22,9 @@ _cs_feed() {
   local -a dirs limits records
   local callback=_cs_key
   if [[ $layout != here ]]; then
-    dirs=("$src"/*/*/*(N/))
+    # The discover callback will collect all checkouts once fzf is ready.
+    if [[ $async == 1 ]]; then dirs=("$src"/*/*/*(N/Y1))
+    else dirs=("$src"/*/*/*(N/)); fi
     (( $#dirs )) || { print -u2 "cs: no checkout in $src"; return 1; }
   else
     callback=_cs_here_key
@@ -330,469 +334,6 @@ _cs_python() {
   if [[ $version == 3.<9->.<-> && -x $root/versions/$version/bin/python3 ]]; then
     REPLY=$root/versions/$version/bin/python3
   fi
-}
-
-# Records for cs, after the folder, the layout, the extra branch data and a
-# config home that is not ~/.claude or ~/.claude-<name>, or an empty arg: kind,
-# target, empty display text, folder, account, then the fields that _cs_trow
-# lists, which _cs_view makes into the table. Kind c is a
-# checkout with its changed files and commits ahead and behind, the one with
-# the latest session first; s is a session open in herdr, the ones that
-# wait for you first; r, x and a are recent Claude, Codex and agy
-# sessions, in a muted color, so that they do not compete with them;
-# p, only in the tree layout, is a repo folder. The target is the checkout, the
-# herdr pane, the transcript, the Codex thread ID, the agy ID or the repo folder.
-# _cs_tree gives the tree order. The repos layout only needs that order
-# and the checkout paths. The layout here, for cs --here, takes any
-# folder as src and itself as the one checkout, and lists only the r, x and a
-# rows of sessions in that folder.
-# cs --list sessions: the saved sessions that cs --here lists for the current
-# folder, newest first, one line each with tab-separated fields: kind (r, x or
-# a), target, tool (claude, codex or agy), the profile that owns it as cs --list
-# profiles names it, age, folder and title.
-# Transcripts are an internal format: read only the folder, entrypoint, titles
-# and prompts, so a format change hides a row or a title but breaks no resume.
-_cs_rows() {
-  emulate -L zsh
-  # Control characters in a path could split a snapshot field or an open row ID.
-  set -- "$1" "$2" "$3" "$4" "${(@)${@[5,-1]}:#*[[:cntrl:]]*}"
-  (( $# > 4 )) || return 0
-  local -i codexfd=0 reservefd=0 agyfd=0 gitfd=0
-  {
-    # The bounded queries overlap the independent Claude and Git scans.
-    local REPLY
-    # The readers of here keep only the sessions of the folder itself, which
-    # need not be a Git checkout, before their limit of 30.
-    local -a exact
-    [[ $2 == (here|sessions) ]] && exact=(--exact)
-    _cs_python
-    if (( ${+commands[python3]} && ${+commands[codex]} )); then
-      local reader=${functions_source[_cs_rows]:a:h}/cs-codex.py
-      exec {codexfd}< <(command "$REPLY" -IS "$reader" $exact "${@[5,-1]}")
-      if _cs_codex_reserve_ready; then
-        exec {reservefd}< <(CODEX_HOME=$HOME/.codex-reserve command "$REPLY" -IS "$reader" $exact "${@[5,-1]}")
-      fi
-    fi
-    if (( ${+commands[python3]} && ${+commands[agy]} )); then
-      exec {agyfd}< <(command "$REPLY" -IS "${functions_source[_cs_rows]:a:h}/cs-agy.py" $exact "${@[5,-1]}")
-    fi
-    if [[ $2 == (tree|flat) ]]; then
-      exec {gitfd}< <(_cs_git "$3" "${@[5,-1]}")
-    fi
-    _cs_snapshot "$@"
-  } always {
-    (( gitfd )) && exec {gitfd}<&-
-    (( codexfd )) && exec {codexfd}<&-
-    (( reservefd )) && exec {reservefd}<&-
-    (( agyfd )) && exec {agyfd}<&-
-  }
-}
-
-# Bound each Git pass to 16 checkouts. Read status in blocks, since a dirty
-# checkout can fill its pipe. Only its summary has to wait for the other scans.
-_cs_git_scan() {
-  local query=$1 d
-  shift
-  local -a fds args st ab note
-  local -i i fd n=0
-  for (( i = 1; i <= $#; i++ )); do
-    while (( n < $# && n < i + 15 )); do
-      d=${@[++n]}
-      case $query in
-        status) args=(status --porcelain=v2 --branch) ;;
-        base) args=(symbolic-ref -q --short refs/remotes/origin/HEAD) ;;
-        compare) args=(rev-list --left-right --count "$base[${d:h}]...HEAD") ;;
-      esac
-      # A status refresh must not take index.lock from a concurrent commit.
-      exec {fd}< <(git --no-optional-locks -C "$d" "${args[@]}" 2>/dev/null)
-      fds[n]=$fd
-    done
-    d=${@[i]}
-    fd=$fds[i]
-    case $query in
-      status)
-        st=(${(f)"$(</dev/fd/$fd)"})
-        ab=(${=${${(M)st:#\# branch.ab *}#\# branch.ab }})
-        note=(${${st:#\#*}:+±${#${st:#\#*}}})
-        (( ${ab[1]#+} )) && note+=("↑${ab[1]#+}")
-        (( ${ab[2]#-} )) && note+=("↓${ab[2]#-}")
-        notes[$d]="$note"
-        heads[$d]=${${(M)st:#\# branch.head *}#\# branch.head }
-        if (( details )) && [[ -n $heads[$d] ]]; then
-          : ${repos[${d:h}]:=$d}
-          upstream[$d]=${${(M)st:#\# branch.upstream *}#\# branch.upstream }
-          (( $#ab )) && tracked[$d]=1
-        fi ;;
-      base) base[${d:h}]=$(</dev/fd/$fd) ;;
-      compare) counts[$d]=$(</dev/fd/$fd) ;;
-    esac
-    exec {fd}<&-
-  done
-}
-
-# This process owns all checkout pipes. Only its one output pipe reaches cs.
-_cs_git() {
-  local -a info=(${=1}) branches lr note
-  shift
-  local -i details=$(( ${info[(Ie)base]} + ${info[(Ie)merged]} ))
-  local -A heads notes repos base upstream tracked counts
-  local d k s up
-  _cs_git_scan status "$@"
-  if (( details )); then
-    # All worktrees of a repo share origin/HEAD. Query one live checkout.
-    _cs_git_scan base "${(@v)repos}"
-    for d; do
-      k=${d:h}
-      [[ -n $heads[$d] && -n $base[$k] && $heads[$d] != ${base[$k]#*/} ]] && branches+=("$d")
-    done
-    _cs_git_scan compare "${branches[@]}"
-    for d in $branches; do
-      k=${d:h}
-      # lr: the commits behind, then ahead of, the default branch.
-      lr=(${=counts[$d]})
-      note=()
-      if (( ${info[(Ie)base]} )); then
-        s=
-        (( lr[2] )) && s+=" +$lr[2]"
-        (( lr[1] )) && s+=" -$lr[1]"
-        [[ -n $s ]] && note+=("${base[$k]#*/}$s")
-      fi
-      # A new branch may track the default branch without ever being pushed.
-      up=$upstream[$d]
-      if (( ${info[(Ie)merged]} )) && [[ -n $up && $up != $base[$k] ]]; then
-        if (( $#lr == 2 && ! lr[2] && lr[1] )); then note+=(merged)
-        elif [[ -z $tracked[$d] ]]; then note+=(gone)
-        fi
-      fi
-      (( $#note )) && notes[$d]+="${notes[$d]:+ }$note"
-    done
-  fi
-  for d; printf '%s\t%s\n' "$heads[$d]" "$notes[$d]"
-}
-
-# The desktop window owns the tabs. Only hc knows each terminal's current
-# folder. Join by terminal address to exclude remote and detached sessions.
-_cs_live() {
-  local desktop
-  if [[ -n ${HC_TERMINAL_ID-} && -z ${HERDR_ENV-} ]]; then
-    (( ${+commands[hc]} && ${+commands[herdr-app]} )) || return 0
-    desktop=1
-  elif (( ! ${+commands[herdr]} )); then return 0; fi
-  {
-    if [[ -n $desktop ]]; then hc ls --json && herdr-app ls
-    else herdr agent list; fi
-  } 2>/dev/null | jq -sr --arg src "$1/" --arg self "${HC_TERMINAL_ID-}" '
-    def desktop:
-      INDEX(.[0].terminals[]? | select(.state == "live"); .address) as $live
-      | .[1].spaces[]? | select(.machine == null) | .tabs[]? as $tab
-      | $tab.terminals[]? | .terminal as $id | $live[$id] as $t
-      | select($t and $id != $self and ($id | test("^t[a-z0-9]+$")))
-      | select(.app or .status or $t.status)
-      | {pane_id: $id, cwd: $t.cwd, agent_status: (.status // $t.status),
-         terminal_title_stripped: (.name // $tab.name // $id), agent: (.app // $t.agent)};
-    [(if length == 2 then desktop else .[0].result.agents[]? end)
-      | select((.cwd // "") | startswith($src) and (test("[[:cntrl:]]") | not))]
-    | sort_by({blocked: 0, done: 1, working: 2, idle: 3}[.agent_status // ""] // 4)
-    | .[] | [.pane_id, (.cwd | ltrimstr($src)), .agent_status, .terminal_title_stripped,
-        ({claude:"Claude", "claude-code":"Claude", codex:"Codex", agy:"Agy", antigravity:"Agy"}[.agent // ""] // "")]
-      | map((. // "") | gsub("[[:cntrl:]]"; " ")) | join("\t")'
-}
-
-_cs_snapshot() {
-  # Slice Claude titles by character even in a shell with the C locale.
-  local LC_ALL=C.UTF-8
-  zmodload -F zsh/stat b:zstat
-  zmodload zsh/datetime
-  local src=$1 layout=$2 home=$4 r d t k title acct age tool kind saved head note REPLY
-  local output=$layout
-  [[ $layout == sessions ]] && layout=here
-  local -i i fd
-  shift 4
-  # The layout here, of cs --here, has only the saved sessions of the folder src
-  # itself, which can be anywhere, and no live pane: it runs without herdr.
-  local within=${(b)src}/'*'
-  [[ $layout == here ]] && within=${(b)src}
-  local -A folder entry custom ai asked checkouts used rank heads notes dot brand
-  local -a sessions files picked recent running records bodies kids f g mtime parts order
-  _cs_dots
-  if [[ $layout != here ]] && (( ${+commands[jq]} )); then
-    sessions=(${(f)"$(_cs_live "$src")"})
-  fi
-  if [[ $layout != repos ]] && (( ${+commands[jq]} )); then
-    # Each running session has a sessions/<pid>.json in its config home. jq parses
-    # each file alone, as it stops at the first of its input files that does not
-    # parse, and a file can be half written or gone.
-    records=($HOME/.claude(|-*)/sessions/*.json(N))
-    [[ -n $home ]] && records+=($home/sessions/*.json(N))
-    for r in $records; do bodies+=("$(<$r)"); done 2>/dev/null
-    (( $#bodies )) &&
-      for r in ${(f)"$(print -rN -- $bodies | jq -Rsr 'split("\u0000")[] | (fromjson | "\(.pid) \(.sessionId)")?' 2>/dev/null)"}; do
-        [[ ${r%% *} == <1-> ]] && kill -0 ${r%% *} 2>/dev/null && running+=(${r#* })
-      done
-  fi
-  # The 30 latest sessions over all config homes that do not run, as the /resume
-  # picker lists them: no claude -p or SDK session, none without a prompt. The
-  # title is your last name for it, else its last AI title, else its last prompt.
-  # Batch the headers to stay below the argument limit even with long paths.
-  # awk keeps only the match of each file and key that the loop uses, as a zsh
-  # loop over thousands of matches is slower than the rg. Claude Code names the
-  # folder of a project for its path with - for each character outside a-z, A-Z
-  # and 0-9, where [:alnum:] would keep a letter such as é.
-  local slug=${src//[^a-zA-Z0-9]/-} projects
-  # The projects of each folder under src, or of src alone for here.
-  projects=$slug-'*'
-  [[ $layout == here ]] && projects=$slug
-  files=($HOME/.claude(|-*)/projects/${~projects}/*.jsonl(N.om))
-  # A glob sorts only its own files, so sort again with those of the other home.
-  if [[ -n $home ]]; then
-    files+=($home/projects/${~projects}/*.jsonl(N.))
-    parts=()
-    for t in $files; do
-      zstat -A mtime +mtime -- $t 2>/dev/null || continue
-      parts+=("$mtime[1] $t")
-    done
-    files=(${(u)${${(On)parts}#* }})
-  fi
-  (( $#files && ${+commands[rg]} && ${+commands[jq]} )) || files=()
-  local -a matches=(-o --with-filename --no-line-number --field-match-separator $'\t') escaped
-  local json_string='"(\\.|[^"\\])*"'
-  for (( i = 1; i <= $#files; i += 128 )); do
-    for r in ${(f)"$(rg -m3 $matches '"(cwd|entrypoint)":'$json_string $files[i,i+127] |
-      awk -F '\t' '{ k = $1 FS substr($2, 2, 3) } !(k in seen) { seen[k]; print }')"}; do
-      t=${r%%$'\t'*}
-      r=${r#*$'\t'}
-      case $r in
-        \"cwd*\\*) escaped+=("$t"$'\t'"${r#*:}") ;;
-        \"cwd*) : ${folder[$t]:=${${r#*\":\"}%\"}} ;;
-        *) : ${entry[$t]:=${${r#*\":\"}%\"}} ;;
-      esac
-    done
-  done
-  # Decode escaped paths in one pass. Control characters would split a row.
-  if (( $#escaped )); then
-    for r in ${(f)"$(print -rl -- $escaped | jq -Rr '
-      split("\t") as [$file, $cwd] | $cwd | fromjson? |
-      select(test("[[:cntrl:]]") | not) | "\($file)\t\(.)"')"}; do
-      folder[${r%%$'\t'*}]=${r#*$'\t'}
-    done
-  fi
-  # The transcripts already descend by mtime, so stat only the newest
-  # transcript of each repo and checkout, whether or not it can resume.
-  for d; checkouts[$d]=1
-  for t in $files; do
-    [[ $folder[$t] == $src/* ]] || continue
-    parts=(${(s:/:)${folder[$t]#$src/}})
-    k=$src/${(j:/:)parts[1,2]}
-    d=$src/${(j:/:)parts[1,3]}
-    [[ -n $checkouts[$d] ]] || d=
-    [[ -n $used[$k] && ( -z $d || -n $used[$d] ) ]] && continue
-    zstat -A mtime +mtime -- $t 2>/dev/null || continue
-    [[ -n $d ]] && : ${used[$d]:=$mtime[1]}
-    : ${used[$k]:=$mtime[1]}
-  done
-  # Repo order depends on transcript dates, never on the text of a prompt.
-  [[ $layout == repos ]] && files=()
-  for t in $files; do
-    (( $#picked < 60 )) || break
-    (( ${running[(Ie)${t:t:r}]} )) && continue
-    [[ $entry[$t] != sdk* && $folder[$t] == ${~within} && -d $folder[$t] ]] && picked+=($t)
-  done
-  # Titles can be anywhere in a large transcript. Read the first 30, then
-  # small batches only if a file vanished or lacked a title and prompt.
-  local -a batch
-  local -i need
-  while (( $#picked && $#recent < 30 )); do
-    need=$(( 30 - $#recent ))
-    (( need < 8 )) && need=8
-    batch=($picked[1,need])
-    shift $#batch picked
-    for r in ${(f)"$(rg $matches '"(customTitle|aiTitle|lastPrompt)":'$json_string $batch |
-      awk -F '\t' '{ last[$1 FS substr($2, 2, 3)] = $0 } END { for (k in last) print last[k] }')"}; do
-      t=${r%%$'\t'*}
-      r=${r#*$'\t'}
-      case $r in
-        \"customTitle*) custom[$t]=${${r#*\":\"}%\"} ;;
-        \"aiTitle*) ai[$t]=${${r#*\":\"}%\"} ;;
-        *) asked[$t]=${${r#*\":\"}%\"} ;;
-      esac
-    done
-    for t in $batch; do
-      (( $#recent < 30 )) || break
-      title=${custom[$t]:-${ai[$t]:-$asked[$t]}}
-      [[ -n $title ]] || continue
-      title=${${title//\\n/ }//\\\"/\"}
-      _cs_acct ${t%/projects/*}
-      acct=$REPLY
-      zstat -A mtime +mtime -- $t 2>/dev/null || continue
-      recent+=("$mtime[1] r"$'\t'"$t"$'\t'"$folder[$t]"$'\t'"$acct"$'\t'"${title[1,100]}")
-    done
-  done
-  if (( gitfd )); then
-    for d; do
-      IFS=$'\t' read -ru $gitfd head note
-      heads[$d]=$head
-      notes[$d]=$note
-    done
-  fi
-
-  for kind fd acct in x $codexfd codex x $reservefd codex-reserve a $agyfd ""; do
-    (( fd )) || continue
-    # Read the whole pipe without asking zsh's read -d to change the
-    # terminal mode from fzf's background discovery process.
-    saved=$(</dev/fd/$fd)
-    i=0
-    for r in ${(f)saved}; do
-      f=("${(@ps:\t:)r}")
-      if [[ $layout == here ]]; then
-        # Its readers list only the folder itself (--exact), which can be any
-        # folder, so it has no worktree to check.
-        k=$src d=$src
-      else
-        parts=(${(s:/:)${f[2]#$src/}})
-        k=$src/${(j:/:)parts[1,2]}
-        d=$src/${(j:/:)parts[1,3]}
-        # A stale worktree can still have a .git file. The repo popup has no
-        # Git column, so check only folders with an agy session, once each.
-        if [[ $kind == a && $layout == repos && -z ${heads[$d]+x} ]]; then
-          heads[$d]=$(git --no-optional-locks -C "$d" rev-parse --show-toplevel 2>/dev/null)
-        fi
-        [[ $kind == a && -z $heads[$d] ]] && continue
-      fi
-      (( ++i <= 30 )) || break
-      [[ $layout == repos ]] || recent+=("$f[3] $kind"$'\t'"$f[1]"$'\t'"$f[2]"$'\t'"$acct"$'\t'"$f[4]")
-      if [[ -n $checkouts[$d] ]] && (( ! ${+used[$d]} || f[3] > used[$d] )); then
-        used[$d]=$f[3]
-      fi
-      (( ! ${+used[$k]} || f[3] > used[$k] )) && used[$k]=$f[3]
-    done
-  done
-  # Rank distinct timestamps, so the path breaks ties and waiting repos can
-  # still take rank 0.
-  i=0
-  for t in ${(On-u)${(v)used}}; rank[$t]=$(( ++i ))
-  for d in ${(k)used}; used[$d]=$rank[$used[$d]]
-  for d; order+=("${used[$d]:-999999} $d")
-  set -- ${${(on)order}#* }
-  # One row for each session: kind, target, status, path under
-  # ~/.local/src, title, folder, account, age.
-  for r in $sessions; do
-    f=("${(@ps:\t:)r}")
-    title=$f[4]
-    [[ -n $f[5] ]] && title=$dot[$f[5]]$title
-    g=(s "$f[1]" "$f[3]" "$f[2]" "$title" "$src/$f[2]" "")
-    kids+=("${(pj:\t:)g}")
-  done
-  for r in ${(On)recent}; do
-    f=("${(@ps:\t:)${r#* }}")
-    case $f[1] in
-      r) tool=Claude ;;
-      x) tool=Codex ;;
-      a) tool=Agy ;;
-    esac
-    (( age = EPOCHSECONDS - ${r%% *} ))
-    if (( age < 3600 )); then age="$(( age / 60 ))m"
-    elif (( age < 86400 )); then age="$(( age / 3600 ))h"
-    else age="$(( age / 86400 ))d"; fi
-    if [[ $output == sessions ]]; then
-      acct=${f[4]:-default}
-      [[ $f[1] == a ]] && acct=agy
-      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$f[1]" "$f[2]" "${(L)tool}" "$acct" "$age" "$f[3]" "$f[5]"
-      continue
-    fi
-    # The path is empty for a session of here, which is in src itself.
-    g=("$f[1]" "$f[2]" "resume" "${${f[3]#$src}#/}" "$dot[$tool]$f[5]" "$f[3]" "$f[4]" "$age")
-    kids+=("${(pj:\t:)g}")
-  done
-
-  [[ $layout == (tree|repos) ]] && { _cs_tree "$@"; return; }
-  # The flat layout: each checkout, then each session, none with parents. Here
-  # has only the sessions.
-  if [[ $layout != here ]]; then
-    for d; printf '%s\t%s\t\t%s\t\t\t\t\t0\tr\t%s\t%s\t+ new\t\t%s\t\t\t%s\0' c "$d" "$d" \
-      "${d:h:t}" "${heads[$d]:-${d:t}}" "$notes[$d]" "${d#$src/}"
-  fi
-  for r in $kids; _cs_srow "" 0 "${(@ps:\t:)r}"
-}
-
-# The tree layout of the snapshot, after its checkouts. It reads src, kids,
-# heads and notes and updates used in its caller. It writes records, and
-# _cs_view makes the table from them. Each repo comes in order: first the repos
-# with a session that waits for you (blocked or done), then the one with the
-# latest session, then by name; _cs_view puts the pinned repos above them all.
-# Under it, the sessions in its folder, then each checkout, the primary clone
-# first, with the sessions in it. A repo with one
-# checkout and no session of its own is one row. A checkout shows its branch,
-# and ⚠ with the folder when the branch does not match the folder name. A repo
-# opens to its checkouts and its own sessions, and a checkout to its sessions.
-_cs_tree() {
-  emulate -L zsh
-  local d k c r repo
-  local -A names branches groups waits
-  local -a repos order ds f parts
-  # Group checkouts and sessions once, using the same NUL separator as the snapshot.
-  for d; do
-    k=${${d:h}#$src/}
-    names[$d]=${heads[$d]:-${d:t}}
-    [[ ${names[$d]//\//-} == ${d:t} ]] || names[$d]+=" ⚠ ${d:t}"
-    if [[ -d $d/.git ]]; then branches[$k]=$d$'\0'$branches[$k]
-    else branches[$k]+=$d$'\0'; fi
-    repos+=($k)
-  done
-  for r in $kids; do
-    f=("${(@ps:\t:)r}")
-    parts=(${(s:/:)f[4]})
-    repo=${(j:/:)parts[1,2]}
-    k=${(j:/:)parts[1,3]}
-    [[ -n $names[$src/$k] ]] || k=$repo
-    groups[$k]+=$r$'\0'
-    repos+=($repo)
-    [[ $f[1] == s && $f[3] == (blocked|done) ]] || continue
-    used[$src/$repo]=0
-    for c in $k $repo; do
-      [[ $waits[$c] == blocked ]] || waits[$c]=$f[3]
-    done
-  done
-  for k in ${(u)repos}; order+=("${used[$src/$k]:-999999} $k")
-  for k in ${${(on)order}#* }; do
-    ds=(${(0)branches[$k]})
-    if (( $#ds == 1 )) && [[ -z $groups[$k] ]]; then
-      d=$ds[1]
-      _cs_trow c "$d" r "${k:t}" "$names[$d]" "$notes[$d]" "${d#$src/}" "${d#$src/}" 0 ""
-      continue
-    fi
-    _cs_trow p "$src/$k" r "${k:t}" "" "" "$k" "$k" 0 ""
-    for d in $ds; _cs_trow c "$d" b "$names[$d]" "" "$notes[$d]" "${d#$src/}" "${d#$src/}" 1 "$k"
-  done
-}
-
-# The record of a repo or checkout row, then of the session rows of its group:
-# $1 kind, $2 folder, $3 style (r repo, b branch), $4 name, $5 branch after a
-# repo name, $6 note, $7 path, $8 id, which is also the group, $9 depth, $10 the
-# ids of its parents, joined by |. It reads groups and waits from
-# its callers. After the fields of _cs_rows, with an empty display field, come
-# the id, parents, 1 for a row with rows under it, depth, style, name, branch,
-# status, a reserved field, note, age, account and path. The status of a repo or
-# checkout is the most urgent session under it, which shows while it is closed.
-_cs_trow() {
-  emulate -L zsh
-  local r has w=$waits[$8]
-  local -a rows=(${(0)groups[$8]})
-  [[ $1 == p || $#rows -gt 0 ]] && has=1
-  printf '%s\t%s\t\t%s\t\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t\t%s\t\t\t%s\0' "$1" "$2" "$2" \
-    "$8" "${10}" "$has" "$9" "$3" "$4" "$5" "$w" "$6" "$7"
-  for r in $rows; _cs_srow "${10:+${10}|}$8" $(( $9 + 1 )) "${(@ps:\t:)r}"
-}
-
-# The record of a session row: $1 the ids of its parents, $2 its depth, then the
-# fields of a session row of _cs_rows.
-_cs_srow() {
-  emulate -L zsh
-  # The logo identifies Codex. Its main account shows as empty, as the
-  # default Claude home does, and codex-reserve as reserve.
-  local account=${(D)9}
-  [[ $3 == x ]] && account=${${9#codex}#-}
-  printf '%s\t%s\t\t%s\t%s\t\t%s\t\t%s\ts\t%s\t\t%s\t\t\t%s\t%s\t%s\0' "$3" "$4" "$8" "$9" \
-    "$1" "$2" "$7" "$5" "${10}" "$account" "$6"
 }
 
 # The same foregrounds as cs-view, for the limits and preview.
@@ -1160,8 +701,8 @@ _cs_pct() {
 # The rows in a preview of $2 lines, for row kind $3 and session owner $4, or
 # every row when $2 is all, as cs --here has no destination to show.
 # In compact mode the usage belongs to the tool and home Enter will use. The pane
-# and the preview must agree on their count or scrolling moves the wrong rows.
-# Only the preview splits out the second agy pool, with an empty selection id.
+# and the preview share limit_lines so scrolling keeps the whole table fixed.
+# The second agy pool has an empty selection id and stays with its first pool.
 _cs_limit_rows() {
   emulate -L zsh
   local -a last
@@ -1179,11 +720,16 @@ _cs_limit_rows() {
       x|a)
         if [[ $3 == x ]]; then REPLY=$4; else REPLY=agy; fi
         # A Claude profile with the same name has separate usage.
-        _cs_agent "$REPLY" || { limits=("${(C)REPLY}"); return; } ;;
+        _cs_agent "$REPLY" || { limits=("${(C)REPLY}"); limit_lines=2; return; } ;;
     esac
     limits=(${(M)limits:#"$REPLY"$'\t'*})
     [[ -n $REPLY && $#limits -gt 0 ]] || limits=("${REPLY:-Claude}")
     [[ $REPLY == agy && $2 -ge 7 ]] || other=
+  fi
+  if [[ $2 != all ]]; then
+    local -i gaps=$(( $#limits - 1 ))
+    limit_lines=$(( 1 + $#limits + (${#other} > 0) ))
+    (( limit_lines + gaps + 4 <= $2 )) && (( limit_lines += gaps ))
   fi
   [[ -z $other ]] || limits+=("$other")
 }
@@ -1218,6 +764,7 @@ _cs_limit_cells() {
 # finally the 5h column. Each row starts with two columns, which
 # hold ▸ on the selected profile when the row kind $2 starts a new session, or
 # when it resumes one and tab or a flag fixed the selection to a Claude profile.
+# Only a preview passes the height $3, including the heading and any gaps.
 _cs_limits_block() {
   emulate -L zsh
   zmodload zsh/datetime
@@ -1228,6 +775,7 @@ _cs_limits_block() {
   local -a f ids names tools session week resets ages
   local -A dot brand logo
   local -i W=${FZF_PREVIEW_COLUMNS:-80} sw=7 ww=9 tw=6 aw=3 nw=7 pw pm old i
+  local -i spaced=$(( ${3:-0} > $#limits + 1 ))
   (( $#limits )) || return 0
   _cs_dots
   local indent='  '
@@ -1274,6 +822,7 @@ _cs_limits_block() {
   (( aw )) && row+="  ${(l:aw:: :)${:-Age}}"
   print -r -- "$th$row$reset"
   for (( i = 1; i <= $#names; i++ )); do
+    if (( spaced && i > 1 )) && [[ -n $ids[i] ]]; then print; fi
     _cs_cell "$names[i]" $pw
     c='  '
     [[ -n $pick && $ids[i] == "$pick" ]] && c="$accent▸$reset "
@@ -1300,7 +849,7 @@ _cs_details() {
   local text dim bold accent th amber green rose reset
   _cs_palette
   _cs_dots
-  _cs_limits_block "$dir" "$kind"
+  _cs_limits_block "$dir" "$kind" "$limit_lines"
   # A title can be part of a private prompt. Keep it out of process arguments.
   if [[ $kind == [srxa] ]]; then
     for r in ${(0)"$(<$dir/rows)"}; do
@@ -1419,7 +968,7 @@ _cs_size() {
 # over its first line, so a preview with the block shows none.
 _cs_pane() {
   emulate -L zsh
-  local -i C H L side n
+  local -i C H L side n limit_lines
   local -a limits
   _cs_size $1
   if (( H < 18 )) || [[ -e $1/nopane ]]; then REPLY=hidden; return
@@ -1431,7 +980,7 @@ _cs_pane() {
     REPLY=nohidden,down,$n,border-top,wrap
   fi
   _cs_limit_rows $1 $n "$4" "$5"
-  (( $#limits )) && REPLY+=,noinfo,~$(( $#limits + 1 ))
+  (( limit_lines )) && REPLY+=,noinfo,~$limit_lines
   return 0
 }
 
@@ -1529,13 +1078,40 @@ _cs_fold() {
   print -r -- "${2}reload-sync(cat ${(q)1}/fold)"
 }
 
-# The file of pinned repos, in REPLY, and its repos, in reply: one <owner>/<repo>
-# of ~/.local/src a line, in the order they show. The file can be edited by
-# hand, so spaces and carriage returns go, and so do empty and repeated lines.
+# Read the pinned repos into reply, in display order. For a change, lock a
+# sibling file before reading. The pins file itself is replaced on each write.
 _cs_pins() {
   REPLY=${XDG_STATE_HOME:-$HOME/.local/state}/cs/pins
   reply=()
-  [[ -r $REPLY ]] && reply=(${(u)${${(f)"$(<$REPLY)"}//[[:space:]]/}:#})
+  if [[ $1 == lock ]]; then
+    mkdir -p -- ${REPLY:h} && : >> $REPLY.lock || return 1
+    zmodload zsh/system && zsystem flock -t 2 -i .01 $REPLY.lock || return 1
+  fi
+  [[ -e $REPLY || -L $REPLY ]] || return 0
+  [[ -f $REPLY && -r $REPLY ]] || return 1
+  # Ignore whitespace, blank lines and duplicates in hand-edited files.
+  reply=(${(u)${${(f)"$(<$REPLY)"}//[[:space:]]/}:#})
+}
+
+# Herdr sets an explicit state. Ctrl-S toggles the current state.
+_cs_change_pin() {
+  local REPLY tmp
+  [[ $# == 2 && $2 =~ '^[^/[:space:][:cntrl:]]+/[^/[:space:][:cntrl:]]+$' &&
+     $2 != (.|..)/* && $2 != */(.|..) ]] || { print -u2 'cs: expected owner/repo'; return 1; }
+  _cs_pins lock || return 1
+  local -i at=${reply[(Ie)$2]}
+  if (( at )); then
+    [[ $1 == pin ]] && return 0
+    reply[at]=()
+  else
+    [[ $1 == unpin ]] && return 0
+    reply+=("$2")
+  fi
+  tmp=$(mktemp "$REPLY.XXXXXX") || return 1
+  print -rC1 -- $reply > $tmp && command mv -f -- $tmp $REPLY || {
+    command rm -f -- $tmp
+    return 1
+  }
 }
 
 # Append the focused row's actions to _cs_key's list. The colon form of
@@ -1633,9 +1209,9 @@ _cs_key() {
     refreshed) _cs_pick $dir; _cs_prompt "$dir" "$3" "$4"; print -r -- "refresh-preview+change-prompt:$REPLY" ;;
     details)
       local -a limits
-      local -i room=${FZF_PREVIEW_LINES:-1}
+      local -i room=${FZF_PREVIEW_LINES:-1} limit_lines
       _cs_limit_rows $dir $room "$3" "$6"
-      (( $#limits )) && (( room -= $#limits + 1 ))
+      (( room -= limit_lines ))
       _cs_details "$dir" "${@:3}" ;;
     change)
       if [[ -n $FZF_QUERY && ! -e $dir/all ]]; then : > $dir/all; print -r -- "$reload+first"
@@ -1702,12 +1278,9 @@ _cs_key() {
       _cs_fold "$dir" "pos($positions[$target])+" ;;
     pin)
       [[ -n $3 ]] || return 0
-      _cs_pins
-      mkdir -p -- ${REPLY:h} || return 0
-      f=($reply)
-      if (( ${f[(Ie)$3]} )); then f=(${f:#${(b)3}}); else f+=("$3"); fi
-      print -rl -- $f > $REPLY.$$ && command mv -f -- $REPLY.$$ $REPLY || return 1
-      print -rl -- $f > $dir/pins || return 1
+      local -a reply
+      _cs_change_pin toggle "$3" || return 1
+      print -rC1 -- $reply > $dir/pins || return 1
       print -r -- "track-current+$reload" ;;
   esac
 }
@@ -1716,7 +1289,8 @@ if [[ $ZSH_EVAL_CONTEXT == toplevel ]]; then
   case $1 in
     profiles) _cs_list_profiles "$2" ;;
     repos) _cs_list_repos ;;
-    sessions) _cs_rows "$PWD" sessions "" "" "$PWD" < /dev/null ;;
+    pin|unpin) _cs_change_pin "$@" && print -rC1 -- $reply ;;
+    sessions) _cs_rows "$PWD" sessions "" "${(M)2:#/*}" "$PWD" < /dev/null ;;
     copy) _cs_copy "$2" "$3" ;;
     prepare) shift; _cs_feed "$@" ;;
     cleanup) _cs_stop "$2" ;;

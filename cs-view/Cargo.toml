@@ -1,0 +1,37 @@
+[package]
+edition = "2024"
+license = "MIT"
+name = "cs-view"
+publish = false
+rust-version = "1.88"
+version = "0.1.0"
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+signal-hook = { version = "0.4", default-features = false }
+tempfile = "3"
+unicode-segmentation = "1"
+unicode-width = "0.2"
+
+[lints.rust]
+missing_debug_implementations = "warn"
+unsafe_code = "warn"
+
+[lints.clippy]
+allow_attributes = "warn"
+allow_attributes_without_reason = "deny"
+await_holding_lock = "deny"
+cast_lossless = "warn"
+cast_possible_truncation = "warn"
+cast_precision_loss = "warn"
+cast_sign_loss = "warn"
+dbg_macro = "deny"
+expect_used = "deny"
+fn_params_excessive_bools = "deny"
+large_futures = "warn"
+panic = "deny"
+redundant_clone = "warn"
+todo = "warn"
+undocumented_unsafe_blocks = "deny"
+unwrap_used = "deny"

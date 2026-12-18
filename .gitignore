@@ -1,5 +1,6 @@
 .DS_Store
 *.bak
 __pycache__/
+/cs-view/target/
 # A personal skill of the dotfiles repo that this repo never takes.
 /skills/my-skills/tradingview/

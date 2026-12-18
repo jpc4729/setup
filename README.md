@@ -61,7 +61,7 @@ browser     Sonnet 5.5 · high     GPT-6.3 Astra · high    grok-4.7 · high
 
 ## Install
 
-You need bash, rsync, [jq](https://jqlang.org) and [yq](https://github.com/mikefarah/yq). The worktree layout also needs [Worktrunk](https://worktrunk.dev). The herdr config also needs [herdr](https://herdr.dev). `cs` also needs zsh, git, [fzf 0.71 or later](https://github.com/junegunn/fzf/releases/tag/v0.71.0) and [ripgrep](https://github.com/BurntSushi/ripgrep). Codex and agy history and usage need Python 3.9 or later and the corresponding CLI. The tests need Python 3.11 or later. Claude Code's `bash-reads.sh` hook also needs perl, which macOS has; without it the hook lets each command run.
+You need bash, rsync, [jq](https://jqlang.org), [yq](https://github.com/mikefarah/yq), Rust 1.88 or later and Cargo. The worktree layout also needs [Worktrunk](https://worktrunk.dev). The herdr config also needs [herdr](https://herdr.dev). `cs` needs zsh, git, [fzf 0.71 or later](https://github.com/junegunn/fzf/releases/tag/v0.71.0) and [ripgrep](https://github.com/BurntSushi/ripgrep). Codex and agy history and usage need Python 3.9 or later and the corresponding CLI. The tests need Python 3.11 or later. Claude Code's `bash-reads.sh` hook also needs perl, which macOS has. Without it the hook lets each command run.
 
 ```sh
 git clone https://github.com/jpc4729/setup.git
@@ -90,7 +90,7 @@ cd setup
 - Merges settings for Claude Code, Codex and Grok. Repo values win for managed keys. Codex retains personal skill rules in order and puts managed rules last. Machine-specific values such as Codex's `notify` command stay in the live file. The installer removes retired keys such as `personality` and the name-keyed `apps.figma` and `apps.google_drive` in Codex, and `permission.deny` in Grok.
 - Keeps Codex's context small: the bundled system skills are off, and each ChatGPT app connector is off except GitHub, Search Service, Hotline and the desktop app's Automations.
 - Copies the skills into `~/.agents/skills`, and links them into `~/.claude/skills`.
-- Copies `bin/quiet`, `bin/scratch`, `bin/agent-stats`, `bin/codex-reserve`, `bin/cs`, its `bin/cs-*.py` helpers and `bin/agent-browser` into `~/.local/bin`.
+- Builds the [Rust `cs` command and `cs-view` renderer](cs-view/) with Cargo and the locked dependencies before replacing any installed file. Copies both binaries, `bin/quiet`, `bin/scratch`, `bin/agent-stats`, `bin/codex-reserve`, `bin/cs-data.zsh`, the `bin/cs-*.py` helpers and `bin/agent-browser` into `~/.local/bin`. On macOS it installs `fonts/HerdrTools.ttf` in `~/Library/Fonts`.
 - Copies `src/AGENTS.md` into `~/.local/src`, and merges `worktrunk/config.toml` into `~/.config/worktrunk/config.toml`.
 - Merges `herdr/config.toml` into `~/.config/herdr/config.toml`, and copies `herdr/status.sh` beside it. Run `herdr server reload-config` to load it in a running herdr. Copies the `repo-label` plugin into `~/.config/herdr/plugins` and links it: each workspace in `~/.local/src/<owner>/<repo>/<folder>` gets the label `<repo>`, not herdr's `main` or branch folder. When the workspace leaves `~/.local/src`, it gets herdr's label for its folder again. A name you give a workspace stays. The plugin also lists the agent sessions of each workspace under its branch in the spaces list, one row each with its state symbol and the title that the agent sets, such as the Claude Code session title, and up to 4 rows, the last `+N more`. It puts each title in the top border of its pane, and the config frames a lone pane too so that it has one; a name you give a pane with `herdr pane rename` stays. It keeps the workspaces of one repo together in the list, and one you drag out of its block goes back. A title changes when its session changes state, such as at the end of a turn, because herdr runs no plugin hook when only a title changes. herdr groups only the workspaces that `herdr worktree` opens, so the plugin does this in place of collapsible groups. `herdr plugin disable local.repo-label` turns it off.
 - Installs [agy detection rules](herdr/agent-detection/agy.toml) for compact approval prompts. The local manifest replaces the upstream one. After an update, run `herdr server reload-agent-manifests`. See [Herdr issue 6141](https://github.com/herdrdev/herdr/issues/6141).
@@ -114,7 +114,9 @@ bin/quiet          → ~/.local/bin/quiet    one line on a pass, full output on 
 bin/scratch        → ~/.local/bin/         a new task folder in /tmp/agents/<owner>/<repo>/ for an agent's temp files
 bin/agent-stats    → ~/.local/bin/         Claude Code agent runs, minutes, efforts, list-price costs and quality guards
 bin/codex-reserve  → ~/.local/bin/         run Codex with the second account
-bin/cs             → ~/.local/bin/         choose a checkout or a Claude Code, Codex or agy session
+cs-view/           → ~/.local/bin/cs       choose a checkout or a Claude Code, Codex or agy session
+cs-view/           → ~/.local/bin/cs-view  render the rows for cs and cs --here
+bin/cs-data.zsh    → ~/.local/bin/         supply picker data and handle fzf callbacks
 bin/cs-*.py        → ~/.local/bin/         read recent sessions and cache account usage for cs and Herdr
 bin/agent-browser  → ~/.local/bin/         runs the real agent-browser: at most 3 sessions, none when memory is low, nice 10, 10-minute idle stop
 src/AGENTS.md      → ~/.local/src/         rules for agents: layout, branch names and worktrees
@@ -159,16 +161,21 @@ Git:
 
 ### cs
 
-Run `cs` from any folder to search by repo, branch, tool or title. You can type, change profiles, resize or press Esc while the list loads. Wait for the column headers to select a row. A single match for `cs <query>` opens directly.
+Run `cs` from any folder to search by repo, branch, tool or title. You can type, change profiles, resize or press Esc while the list loads. Enter, Ctrl-G and Ctrl-T work once the list is ready. A single match for `cs <query>` opens directly.
+
+On macOS, `cs` uses the Herdr Tools font for the Claude, Codex and Antigravity logos. Restart the terminal after the first install if you see empty boxes. SSH sessions and machines without the font use `✻`, `⬡` and `✦`. Set `CS_LOGOS=text` to use those symbols locally or `CS_LOGOS=font` to use the font over SSH.
+
+The Spaces tree groups sessions by repo and checkout. A closed folder shows how many agents are blocked (`×`), done (`✓`), working (`◐`) or idle (`○`). In a narrow window it shows the most urgent state. The `↺` symbol marks a saved session. Repos with the same name include the owner.
 
 - Enter starts the selected tool in a repo or checkout, resumes a saved session in its own account or focuses a live pane inside Herdr. Ctrl-G starts primary Codex in a folder. Ctrl-T opens a shell there. Run `exit` to return to your original shell.
+- Clear the search and press Ctrl-O to select the next waiting session. This opens its parent rows and visits blocked agents first, then finished agents. Press Enter to focus the selected pane. The Herdr desktop app lists local agent terminals in the current window using their current folders from `hc`. The TUI uses `herdr agent list`.
 - For both Codex accounts, `cs` passes `--ask-for-approval=on-request` on start and resume. This overrides a saved `never` policy. In the Herdr TUI and desktop app, `cs` also passes `--no-daemon` so each local Codex session keeps its own terminal identity. Focusing a live pane keeps its current settings.
 - Right expands a repo or checkout. Left closes it. Ctrl-S pins or unpins a repo. The order in `~/.local/state/cs/pins` comes first, then repos with blocked or completed sessions, then the most recently used repos.
 - Ctrl-/ toggles the preview. It shows usage and the selected repo's worktrees, checkout changes and commits, or session details. It sits beside the list at 150 columns, underneath in narrower windows and hides below 18 lines.
 - Tab and Shift-Tab cycle through Claude profiles, Codex accounts and agy when there are at least two choices. Choose directly with `cs --work` for `~/.claude-work`, `cs --config <existing folder>`, `cs --codex`, `cs --codex-reserve` or `cs --agy`. A Claude profile with the same name takes precedence, but `here`, `config`, `list` and `start` are reserved. Use `cs --config <path>` for a profile with one of those names. An unavailable `--codex-reserve` stops the picker. Other arguments go to Claude.
 - The initial choice is the Claude profile with the lowest peak usage across the five-hour and weekly windows. `default` means `~/.claude`. Tab or a flag fixes the choice. A saved Claude session keeps its profile unless you select a different Claude home. In that case `cs` copies its transcript, subagents and tool results to that home. The original stays. A newer copy stays in place and a conflicting copy stops the resume.
-- Each session title and profile name starts with a dot in the color of its tool: orange for Claude, light blue for Codex and blue for agy. A search for a tool or account name, such as `codex-reserve`, finds its sessions, and ACCT shows `reserve` for the second Codex account.
-- `cs --here` works in any folder. It lists the profiles and tools with their usage, with the cursor on the profile that `cs` would preselect or that a flag selects. Under them, SESSIONS lists the saved Claude, Codex and agy sessions of that folder itself, newest first, up to 30 of each tool, also when the folder is not a Git checkout. Usage refreshes while it is open, and the cursor follows the new preselection until you move it. Enter on a profile starts it in the current folder, with any other arguments for Claude. Enter on a session resumes it as `cs` does, and Tab picks the profile of a Claude session. Esc, or nothing to pick, starts nothing. Use `cs --here --start <id>` to launch a listed profile directly. An unknown ID starts nothing.
+- Each session title and profile name starts with a dot in the color of its tool. Claude is orange, Codex is light blue and agy is blue. A search for a tool or account name, such as `codex-reserve`, finds its sessions, and Acct shows `reserve` for the second Codex account.
+- `cs --here` works in any folder. It lists the profiles and tools with their usage, with the cursor on the profile that `cs` would preselect or that a flag selects. The Sessions section lists saved sessions in that folder, newest first, up to 30 each for Claude, primary Codex, reserve Codex and agy. Usage refreshes while it is open, and the cursor follows the new preselection until you move it. Enter on a profile starts it in the current folder, with any other arguments for Claude. Enter on a session resumes it as `cs` does, and Tab picks the profile of a Claude session. Esc, or nothing to pick, starts nothing. Use `cs --here --start <id>` to launch a listed profile directly. An unknown ID starts nothing.
 - `cs --list profiles` prints tab-separated profile IDs, labels, tools, cached usage, reset times and the preselection flag. `cs --list repos` prints the owner and repository, name, checkout path and pin flag. It includes `~/.dotfiles` when it has an origin.
 
 ![The picker shows example usage, expands a repo and checkout, finds a login session and opens its folder in a shell.](docs/cs.gif)
@@ -179,12 +186,19 @@ The usage rows show percent used. A dash means unavailable. The picker refreshes
 
 The Herdr tab bar reads the numeric cache in `${XDG_CACHE_HOME:-$HOME/.cache}/cs-limits` every 30 seconds. It shows the higher usage for each provider or pool and the age of readings older than 15 minutes. Expired windows and readings at least 24 hours old disappear. After switching accounts, old values can remain until the next successful refresh.
 
-Two settings control the layout and Git details. Export them in `~/.zshrc`, or set them before the command, such as `CS_LAYOUT=flat cs`: `cs` is a script, so a variable that is not exported does not reach it.
+Two settings control the layout and Git details. Export them in `~/.zshrc` or set them for one run with `CS_LAYOUT=flat cs`.
 
 - `CS_LAYOUT=tree` is the default. Typing searches all rows by exact text. `CS_LAYOUT=flat` shows the checkouts, then the sessions open in herdr, then the recent ones, in place of the tree.
 - `CS_BRANCH_INFO` adds branch data, none by default: `base` for the commits ahead and behind the default branch `origin/HEAD`, such as `main +4 -1`, `merged` for a pushed branch with no commit that the default branch lacks, or `gone` when its upstream is gone, and `pr` for its pull request in the preview under the profiles, from [gh](https://cli.github.com). For example, `export CS_BRANCH_INFO='base merged'`.
 
-To make the demo again after a change to `cs`, run `vhs docs/cs.tape` from the repo root. It needs [VHS](https://github.com/charmbracelet/vhs), and `docs/cs-demo.sh` builds the example repos, sessions and profiles in a disposable scratch directory.
+To test the checkout, run these commands from the repo root. The checkout wrapper `bin/cs` and the demo both run the Rust release build.
+
+```sh
+(cd cs-view && env -u CARGO_BUILD_TARGET cargo build --locked --release --target-dir target)
+python3 -I tests/cs.py
+```
+
+To make the demo again after the build, run `vhs docs/cs.tape` from the repo root. It needs [VHS](https://github.com/charmbracelet/vhs), and `docs/cs-demo.sh` builds the example repos, sessions and profiles in a disposable scratch directory.
 
 ### Herdr startup
 

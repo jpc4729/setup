@@ -26,7 +26,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, terminals, run, openOverlay, theme, layout, home, checking, nextCommand } from "herdr";
-import { build, listOrder, moves, urgent, counts, waiting, nextWaiting, openFolders } from "./model.js";
+import { build, moves, counts, nextWaiting } from "./model.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -81,19 +81,16 @@ function rowButton(id, { icon, tip, start }, t) {
 
 // What a folded row shows of its sessions: the most urgent state, sub-agents
 // included, and the count.
-function summary(places, t) {
-  const entries = places.flatMap((x) => x.entries);
-  if (entries.length === 0) return [];
-  const state = urgent(places.map((x) => x.status));
+function summary({ status, count }, t) {
   return [
-    div().flex_none().text_color(tone(t, state)).child(icon(state)),
-    div().flex_none().text_size(11.5).text_color(t.dim).child(String(entries.length)),
+    div().flex_none().text_color(tone(t, status)).child(icon(status)),
+    div().flex_none().text_size(11.5).text_color(t.dim).child(String(count)),
   ];
 }
 
 // A session's herd: how many of its sub-agents, at all depths, are in each
 // state, most urgent first.
-const herd = (kids, t) => counts(kids.map((k) => k.status))
+const herd = (kids, t) => counts(kids)
   .map(([s, n]) => div().flex_none().text_size(11).text_color(tone(t, s)).child(`${icon(s)}${n}`));
 
 // Shows a session or sub-agent row (a session row has `kids`). pane.focus also
@@ -154,14 +151,12 @@ export default class RepoSpaces extends View {
   }
 
   // A repo, checkout or folder row: a click folds it. Folded, it is marked when
-  // the shown session is in it. `row` has the fold `key`, a `label`, a `branch`
-  // or null, a `tip`, the `places` it holds, and its `buttons` at the right,
-  // each { name, icon, tip, start }.
-  foldRow(id, row, depth, t) {
+  // the shown session is in it.
+  foldRow(id, row, tip, buttons, depth, t) {
     const folded = this.folded.has(row.key);
-    const selected = row.places.some((x) => x.selected);
+    const selected = row.selected;
     return h_flex().id(id).h(depth === 0 ? 28 : 26).flex_none().pl(pad(depth)).pr(8).gap(7).items_center().rounded(8).cursor_pointer()
-      .tooltip(row.tip)
+      .tooltip(tip)
       .when(folded && selected, (el) => el.bg(t.selected))
       .when(!(folded && selected), (el) => el.hover((s) => s.bg(t.hover)))
       .on_click((_e, cx) => this.fold(row.key, cx))
@@ -170,8 +165,8 @@ export default class RepoSpaces extends View {
         .when(depth === 0, (el) => el.font_semibold())
         .text_color(depth === 0 || selected ? t.foreground : t.muted).child(row.label))
       .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(row.branch && row.branch !== row.label ? row.branch : ""))
-      .when(folded, (el) => el.children(summary(row.places, t)))
-      .children(row.buttons.map((b) => rowButton(`${b.name}-${id}`, b, t)));
+      .when(folded, (el) => el.children(summary(row, t)))
+      .children(buttons.map((b) => rowButton(`${b.name}-${id}`, b, t)));
   }
 
   // A session or sub-agent row: its state, its tool's logo and its title. `x`
@@ -201,8 +196,7 @@ export default class RepoSpaces extends View {
   // The waiting line: how many sessions and sub-agents are blocked or done, by
   // state; a click shows the next one. The rail shows the most urgent state and
   // the total. None while nothing waits.
-  waitingLine(items, collapsed, t) {
-    const n = waiting(items);
+  waitingLine(n, collapsed, t) {
     if (n.length === 0) return [];
     const tip = `${n.map(([s, c]) => `${c} ${s}`).join(", ")} waiting: show the next one`;
     const line = h_flex().id("waiting").h(24).flex_none().items_center().rounded(6).cursor_pointer().text_size(12)
@@ -220,14 +214,13 @@ export default class RepoSpaces extends View {
 
   // The rows, and where the shown session's row, or the folded row over it, is
   // among them (the list scrolls by its children).
-  rows(items, t) {
+  rows(items, open, t) {
     const out = [];
     let activeAt = -1;
-    const open = openFolders(items);
     const addPlace = (x, depth) => {
       if (x.selected) activeAt = out.length;
       const buttons = x.path ? [{ name: "new", icon: "plus", tip: `New or saved session in ${x.path}`, start: () => startHere(x.path, x.machine) }] : [];
-      out.push(this.foldRow(`place-${x.key}`, { ...x, tip: x.path ?? x.label, places: [x], buttons }, depth, t));
+      out.push(this.foldRow(`place-${x.key}`, x, x.path ?? x.label, buttons, depth, t));
       if (this.folded.has(x.key)) return;
       for (const e of x.entries) {
         if (e.selected) activeAt = out.length;
@@ -247,15 +240,14 @@ export default class RepoSpaces extends View {
         { name: "worktree", icon: "branch", tip: `New worktree in ${g.key}`, start: () => openStart({ open, repo: g.key, path: g.path, step: "branch" }) },
         { name: "new", icon: "plus", tip: "Start a session in a checkout of this repo", start: () => openStart({ open, repo: g.key, path: g.path }) },
       ];
-      out.push(this.foldRow(`repo-${g.key}`, { ...g, branch: null, tip: g.key, buttons }, 0, t));
+      out.push(this.foldRow(`repo-${g.key}`, g, g.key, buttons, 0, t));
       if (!this.folded.has(g.key)) for (const x of g.places) addPlace(x, 1);
     }
     return { out, activeAt };
   }
 
   // The rail: one number per space in list order, with its state.
-  compact(order, sp, t) {
-    const byId = new Map(sp.map((s) => [s.id, s]));
+  compact(order, byId, t) {
     return order.map((id, n) => {
       const s = byId.get(id);
       return h_flex().flex_none().justify_center().child(h_flex()
@@ -273,12 +265,10 @@ export default class RepoSpaces extends View {
     const t = theme();
     const collapsed = narrow();
     const sp = spaces();
-    const items = build(sp, panes(), terminals(), home());
-    const order = listOrder(items, sp);
+    const { items, order, open, active, waiting, byId } = build(sp, panes(), terminals(), home());
     this.follow(sp.map((s) => s.id), order);
-    const { out, activeAt } = collapsed ? { out: this.compact(order, sp, t), activeAt: -1 } : this.rows(items, t);
+    const { out, activeAt } = collapsed ? { out: this.compact(order, byId, t), activeAt: -1 } : this.rows(items, open, t);
     // Bring the shown session into view when it, or its place in the list, changes.
-    const active = sp.find((s) => s.active)?.id;
     if (active !== this.revealed || activeAt !== this.revealedAt) {
       this.revealed = active;
       this.revealedAt = activeAt;
@@ -290,8 +280,8 @@ export default class RepoSpaces extends View {
         .when(!collapsed, (el) => el.child("Spaces"))
         .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover((s) => s.bg(t.hover).text_color(t.foreground))
           .tooltip("Start a session in a repo, or an empty space")
-          .on_click(() => openStart({ open: openFolders(items) })).child(svg("mods/workspace-chrome/plus.svg").size(14))))
-      .children(this.waitingLine(items, collapsed, t))
+          .on_click(() => openStart({ open })).child(svg("mods/workspace-chrome/plus.svg").size(14))))
+      .children(this.waitingLine(waiting, collapsed, t))
       .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
         .children(out));
   }

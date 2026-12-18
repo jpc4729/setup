@@ -7,6 +7,7 @@ trap 'rm -rf "$tmp"' EXIT
 fixture="$tmp/scripts/setup"
 fixture_home="$tmp/downloads/home & team"
 fake_bin="$tmp/scripts/bin"
+installed_bin="$fixture_home/.local/bin"
 live="$fixture_home/.codex/config.toml"
 primary="$fixture_home/.codex"
 reserve="$fixture_home/.codex-reserve"
@@ -15,7 +16,8 @@ log="$tmp/logs/install"
 mkdir -p "$tmp/logs" "$fake_bin" "$fixture_home"
 mkdir -p "$fixture"/{bin,claude,codex,grok,src,worktrunk,herdr/plugins/repo-label,herdr-app,skills/{vendored,my-skills}/fixture}
 cp "$repo/install.sh" "$fixture/"
-cp "$repo"/bin/{quiet,scratch,agent-stats,cs,cs-*.py,codex-reserve,agent-browser} "$fixture/bin/"
+cp -R "$repo/fonts" "$fixture/"
+cp "$repo"/bin/{quiet,scratch,agent-stats,cs-data.zsh,cs-*.py,codex-reserve,agent-browser} "$fixture/bin/"
 cp -R "$repo/herdr/agent-detection" "$fixture/herdr/"
 mkdir -p "$fixture/herdr-core/templates"
 printf '%s\n' 'worker template' > "$fixture/herdr-core/templates/claude-worker.md"
@@ -42,6 +44,9 @@ cat > "$fake_bin/stub" << 'BASH'
 set -euo pipefail
 tool="${0##*/}"
 case "$tool:$WRITE_TEST" in
+  cargo:build-fail) exit 99 ;;
+  cargo:no-renderer) exit 0 ;;
+  cargo:*) [[ -z ${CARGO_BUILD_TARGET-} ]] || exit 98; umask 022 ;;
   defaults:* | herdr:*) exit 0 ;;
   date:*) echo 20261216T120000Z; exit 0 ;;
   curl:*) exit 99 ;;
@@ -107,7 +112,7 @@ PATH="$REAL_PATH"
 exec "$tool" "$@"
 BASH
 chmod +x "$fake_bin/stub"
-for tool in defaults herdr curl install link ln mv cat yq date; do
+for tool in cargo defaults herdr curl install link ln mv cat yq date; do
   ln -s stub "$fake_bin/$tool"
 done
 
@@ -116,8 +121,9 @@ apply() (
   local test="$1"
   shift
   export REAL_PATH="$PATH"
+  export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
   PATH="$fake_bin:$PATH" HOME="$fixture_home" XDG_CONFIG_HOME="$fixture_home/.config" TMPDIR="$tmp/logs" \
-    WRITE_TEST="$test" LIVE="$live" /bin/bash "$fixture/install.sh" "$@" > "$log" 2>&1
+    CARGO_BUILD_TARGET=other WRITE_TEST="$test" LIVE="$live" /bin/bash "$fixture/install.sh" "$@" > "$log" 2>&1
 )
 
 fail() {
@@ -130,13 +136,32 @@ state() {
   if [[ "$(uname -s)" == Darwin ]]; then stat -f '%i:%Lp' "$1"; else stat -c '%i:%a' "$1"; fi
 }
 
-apply normal -n || fail 'dry run failed'
-[[ ! -e "$primary" && ! -e "$reserve" && ! -e "$herdr" && ! -e "$fixture_home/.config/herdr-core" && ! -e "$fixture_home/.local/bin" ]] || fail 'dry run wrote files'
+apply build-fail -n || fail 'dry run failed'
+[[ ! -e "$primary" && ! -e "$reserve" && ! -e "$herdr" && ! -e "$fixture_home/.config/herdr-core" && ! -e "$fixture_home/.local/bin" && ! -e "$fixture_home/Library/Fonts" ]] || fail 'dry run wrote files'
 grep -Fq "merge codex/config.toml into $reserve/config.toml" "$log" || fail 'dry run omitted reserve settings'
 grep -Fq "$reserve/hooks.json" "$log" || fail 'dry run omitted reserve links'
+grep -Fq "$installed_bin/cs-view" "$log" || fail 'dry run omitted cs-view'
+
+mkdir -p "$installed_bin" "$fixture/cs-view"
+printf 'old cs\n' > "$installed_bin/cs"
+printf 'old renderer\n' > "$installed_bin/cs-view"
+for failure in build-fail no-renderer; do
+  if apply "$failure"; then fail "ignored cs-view failure ($failure)"; fi
+  [[ ! -e "$primary" && "$(< "$installed_bin/cs")" == 'old cs' && "$(< "$installed_bin/cs-view")" == 'old renderer' ]] ||
+    fail "cs-view failure changed the previous installation ($failure)"
+done
+rmdir "$fixture/cs-view"
+ln -s "$repo/cs-view" "$fixture/cs-view"
 apply normal || fail 'initial install failed'
+if [[ "$(uname -s)" == Darwin ]]; then
+  cmp "$repo/fonts/HerdrTools.ttf" "$fixture_home/Library/Fonts/HerdrTools.ttf" || fail 'tool logos were not installed'
+fi
+cmp "$repo/cs-view/target/release/cs-view" "$installed_bin/cs-view" || fail 'release renderer was not installed'
+[[ -x "$installed_bin/cs-view" && "$(< "$installed_bin/cs-view.bak")" == 'old renderer' ]] || fail 'missing executable or backup'
 cmp "$repo/herdr/agent-detection/agy.toml" "$herdr/agent-detection/agy.toml" || fail 'agy detection was not installed'
-for helper in cs cs-agy.py cs-codex.py cs-limits.py codex-reserve; do
+cmp "$repo/cs-view/target/release/cs" "$installed_bin/cs" || fail 'native cs was not installed'
+[[ "$(< "$installed_bin/cs.bak")" == 'old cs' ]] || fail 'missing cs backup'
+for helper in cs-data.zsh cs-agy.py cs-codex.py cs-limits.py codex-reserve; do
   cmp "$repo/bin/$helper" "$fixture_home/.local/bin/$helper" || fail "$helper was not installed"
 done
 [[ "$(state "$live")" == *:600 && ! -e "$live.bak" ]] || fail 'first file was not private or got a backup'
@@ -150,7 +175,10 @@ printf 'late hooks\n' > "$primary/hooks.json"
 [[ "$(< "$reserve/hooks.json")" == 'late hooks' ]] || fail 'late primary hooks did not reach reserve'
 initial="$(state "$live")"
 initial_reserve="$(state "$reserve/config.toml")"
+initial_view="$(state "$installed_bin/cs-view")"
 apply normal || fail 'first rerun failed'
+[[ "$(state "$installed_bin/cs-view")" == "$initial_view" && "$(< "$installed_bin/cs-view.bak")" == 'old renderer' ]] ||
+  fail 'first rerun replaced the renderer or its backup'
 [[ "$(state "$live")" == "$initial" && ! -e "$live.bak" ]] || fail 'first rerun replaced settings or made a backup'
 [[ "$(state "$reserve/config.toml")" == "$initial_reserve" && -z "$(find "$reserve" -name '*.bak*')" ]] ||
   fail 'first rerun changed reserve settings or backed up a correct link'
@@ -182,7 +210,6 @@ cat > "$fake_bin/codex" << 'BASH'
 printf '%s\n' "$CODEX_HOME" "$@" > "$HOME/launch"
 BASH
 chmod +x "$fake_bin/codex"
-installed_bin="$fixture_home/.local/bin"
 launch() {
   PATH="$installed_bin:$fake_bin:$PATH" HOME="$1" CODEX_HOME="$1/.codex" codex-reserve resume "two words"
 }

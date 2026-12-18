@@ -12,7 +12,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle } from "gpui-base";
 import { exec, run, props, closeOverlay, theme, home, knownAgents, checking } from "herdr";
-import { firstStep, enterAt, checkouts, profiles, repos, filter, branchError, worktreeFolder, newWorktreeArgs } from "./model.js";
+import { firstStep, enterAt, checkouts, profiles, repos, choices, branchError, worktreeFolder, newWorktreeArgs } from "./model.js";
 
 // Use the same installed script for the lists and the sessions it starts.
 const csPath = () => `${home()}/.local/bin/cs`;
@@ -57,11 +57,13 @@ export default class RepoStart extends View {
     this.agents = [];
     this.target = null;
     this.query = "";
+    this.updateChoices();
     this.scroll = ScrollHandle.new();
     this.handle = cx.focus_handle();
     this.filterInput = InputState.new({ placeholder: "Filter repos…" });
     this.filterInput.on("change", (_e, cx) => {
       this.query = this.filterInput.value();
+      this.updateChoices();
       this.at = 0;
       this.moved = false;
       cx.notify();
@@ -93,16 +95,23 @@ export default class RepoStart extends View {
     return list.find((c) => c.primary)?.path ?? this.repo.path;
   }
 
+  // Rebuild the pickable rows only when the step, its data or the search changes.
+  updateChoices() {
+    this.rows = choices(this.step, this.lists[this.step], this.query, this.target);
+  }
+
   // Fills the list of `step` from `fetch`; a later load wins over this one.
   load(step, fetch, cx) {
     const id = ++this.loads;
     this.lists[step] = null;
+    this.updateChoices();
     this.failed = null;
     cx.spawn(async (cx) => {
       let list = null, failed = null;
       try { list = await fetch(); } catch (e) { failed = String(e?.message ?? e); }
       if (id !== this.loads) return;
       this.lists[step] = list;
+      this.updateChoices();
       this.failed = failed;
       if (step === "profiles" && list) this.at = list.picked;
       cx.notify();
@@ -136,53 +145,20 @@ export default class RepoStart extends View {
     return this.agents.find((a) => a.key === tool || a.run?.[0] === tool);
   }
 
-  // What the step shows: a title and its rows, each one the cursor can pick,
-  // { choose, draw, tip?, pools? }, or a { note } that it skips.
-  view(t) {
-    const note = (failed, loading) => (failed
-      ? [{ note: h_flex().h(31).px(8).gap(9).items_center().text_color(t.blocked).child(icon("x")).child(div().flex_1().min_w(0).child(failed)) }]
-      : [{ note: h_flex().h(31).px(8).gap(9).items_center().text_color(t.dim).child(icon("spinner").spin(900)).child(loading) }]);
-    if (this.step === "branch") return { title: `${this.repo.key} · new worktree`, rows: [{ note: this.branchField(t) }] };
-    const list = this.lists[this.step];
-    if (this.step === "repos") {
-      const rows = list ? filter(list, this.query) : [];
-      return {
-        title: "Start in a repo",
-        rows: [
-          ...(list ? [] : note(this.failed, "Loading repos…")),
-          ...rows.map((r) => ({ choose: (cx) => this.pickRepo(r, cx), draw: [
-            icon("folder").text_color(t.muted), r.label, ...(r.pinned ? [icon("pin").size(11).text_color(t.dim)] : []), hint(r.key.split("/")[0], t),
-          ] })),
-          { choose: () => { this.close(); run("space.new"); }, draw: [icon("plus").text_color(t.muted), "Empty space"] },
-        ],
-      };
-    }
-    if (this.step === "checkouts") {
-      return {
-        title: this.repo.key,
-        rows: [
-          ...(list ? [] : note(this.failed, "Loading checkouts…")),
-          ...(list ?? []).map((c) => ({ choose: (cx) => this.pickCheckout(c, cx), draw: [
-            icon("branch").text_color(t.muted), c.branch ?? c.folder,
-            ...(c.open ? [div().flex_none().text_size(11).text_color(t.working).child("●")] : []),
-            hint([c.primary && "primary", c.branch ? null : "detached"].filter(Boolean).join(" · "), t),
-          ], tip: c.open ? `${c.path}: sessions run here` : c.path })),
-          ...(list ? [{ choose: () => this.go("branch"), draw: [icon("plus").text_color(t.muted), "New worktree…"] }] : []),
-        ],
-      };
-    }
-    const target = this.target;
-    return {
-      title: target.branch ? `${this.repo.key} · new ${target.branch}` : `${this.repo.key} · ${target.label}`,
-      columns: true,
-      rows: [
-        ...(list ? [] : note(this.failed, "Loading profiles…")),
-        ...(list?.rows ?? []).map((r) => ({ choose: () => this.pickProfile(r), draw: [
-          logo(this.agent(r.tool), t), r.label, usage(r.fiveHour, t), usage(r.week, t), resets(r.resets, t),
-        ], pools: r.pools })),
-        ...(target.branch ? [] : [{ choose: () => this.start(target.folder, [csPath(), "--here"]), draw: [icon("clock").text_color(t.muted), "Saved sessions", hint("cs --here", t)] }]),
-      ],
-    };
+  title() {
+    if (this.step === "repos") return "Start in a repo";
+    if (this.step === "checkouts") return this.repo.key;
+    if (this.step === "branch") return `${this.repo.key} · new worktree`;
+    return `${this.repo.key} · ${this.target.branch ? `new ${this.target.branch}` : this.target.label}`;
+  }
+
+  // An optional first line above the rows the cursor can pick.
+  note(t) {
+    if (this.step === "branch") return this.branchField(t);
+    if (this.lists[this.step]) return null;
+    const line = h_flex().h(31).px(8).gap(9).items_center();
+    if (this.failed) return line.text_color(t.blocked).child(icon("x")).child(div().flex_1().min_w(0).child(this.failed));
+    return line.text_color(t.dim).child(icon("spinner").spin(900)).child(`Loading ${this.step}…`);
   }
 
   pickRepo(r, cx) {
@@ -227,25 +203,31 @@ export default class RepoStart extends View {
     this.branchMessage = null;
     this.focus();
     if (fetch) this.load(step, fetch, cx);
+    else this.updateChoices();
   }
 
   // A click on the row `i` the cursor can pick.
   choose(i, cx) {
-    const row = this.view(theme()).rows.filter((r) => !r.note)[i];
+    const row = this.rows[i];
     if (!row) return;
-    row.choose(cx);
+    if (row.repo) this.pickRepo(row.repo, cx);
+    else if (row.checkout) this.pickCheckout(row.checkout, cx);
+    else if (row.profile) this.pickProfile(row.profile);
+    else if (row.action === "empty") { this.close(); run("space.new"); }
+    else if (row.action === "branch") this.go("branch");
+    else if (row.action === "saved") this.start(this.target.folder, [csPath(), "--here"]);
     cx.notify();
   }
 
   // Enter: the cursor's row, as enterAt allows it.
   enter(cx) {
-    const count = this.view(theme()).rows.filter((r) => !r.note).length;
+    const count = this.rows.length;
     const list = this.lists[this.step];
     const at = enterAt({
       at: this.at,
       count,
       loading: list === null && !this.failed,
-      unmatched: this.step === "repos" && Boolean(list) && this.query.trim() !== "" && filter(list, this.query).length === 0,
+      unmatched: this.step === "repos" && Boolean(list) && this.query.trim() !== "" && this.rows[0]?.action === "empty",
       moved: this.moved,
     });
     if (at !== null) this.choose(at, cx);
@@ -262,11 +244,13 @@ export default class RepoStart extends View {
     // A load still running for the step left is dropped.
     this.loads++;
     this.failed = null;
+    this.updateChoices();
     this.focus();
     cx.notify();
   }
 
-  onKey(e, count, cx) {
+  onKey(e, cx) {
+    const count = this.rows.length;
     if (e.key === "escape") this.escape(cx);
     else if (this.step === "branch") return;
     else if (e.key === "down" && count) [this.at, this.moved] = [(this.at + 1) % count, true];
@@ -277,14 +261,32 @@ export default class RepoStart extends View {
     cx.notify();
   }
 
+  draw({ repo, checkout, profile, action }, t) {
+    if (repo) return [
+      icon("folder").text_color(t.muted), repo.label, ...(repo.pinned ? [icon("pin").size(11).text_color(t.dim)] : []), hint(repo.key.split("/")[0], t),
+    ];
+    if (checkout) return [
+      icon("branch").text_color(t.muted), checkout.branch ?? checkout.folder,
+      ...(checkout.open ? [div().flex_none().text_size(11).text_color(t.working).child("●")] : []),
+      hint([checkout.primary && "primary", checkout.branch ? null : "detached"].filter(Boolean).join(" · "), t),
+    ];
+    if (profile) return [
+      logo(this.agent(profile.tool), t), profile.label, usage(profile.fiveHour, t), usage(profile.week, t), resets(profile.resets, t),
+    ];
+    if (action === "saved") return [icon("clock").text_color(t.muted), "Saved sessions", hint("cs --here", t)];
+    return [icon("plus").text_color(t.muted), action === "branch" ? "New worktree…" : "Empty space"];
+  }
+
   row(id, i, r, t) {
-    const [lead, label, ...rest] = r.draw;
+    const [lead, label, ...rest] = this.draw(r, t);
+    const c = r.checkout;
     return h_flex().id(id).h(31).flex_none().px(8).gap(9).rounded(7).items_center().cursor_pointer()
       .text_color(t.foreground)
       .when(i === this.at, (el) => el.bg(t.selected))
       .hover((s) => s.bg(t.hover))
-      .when(Boolean(r.tip), (el) => el.tooltip(r.tip))
-      .on_click((_e, cx) => this.choose(i, cx))
+      .when(Boolean(c), (el) => el.tooltip(c.open ? `${c.path}: sessions run here` : c.path))
+      // The list can finish loading or change under a queued click.
+      .on_click((_e, cx) => { if (this.rows[i] === r) this.choose(i, cx); })
       .child(lead)
       .child(div().flex_1().min_w(0).truncate().child(label))
       .children(rest);
@@ -312,28 +314,28 @@ export default class RepoStart extends View {
 
   render() {
     const t = theme();
-    const view = this.view(t);
-    const count = view.rows.filter((r) => !r.note).length;
+    const note = this.note(t);
+    const count = this.rows.length;
     this.at = Math.max(0, Math.min(this.at, count - 1));
-    let pick = -1;
-    const children = view.rows.map((r) => {
-      if (r.note) return r.note;
-      const i = ++pick;
+    const children = note ? [note] : [];
+    for (let i = 0; i < count; i++) {
+      const r = this.rows[i];
       const line = this.row(`rs-${this.step}-${i}`, i, r, t);
-      return r.pools?.length ? v_flex().flex_none().child(line).children(r.pools.map((p) => this.pool(p, t))) : line;
-    });
+      const pools = r.profile?.pools;
+      children.push(pools?.length ? v_flex().flex_none().child(line).children(pools.map((p) => this.pool(p, t))) : line);
+    }
     // Bring the cursor's row into view when it moves.
-    const at = view.rows.indexOf(view.rows.filter((r) => !r.note)[this.at]);
+    const at = count ? this.at + (note ? 1 : 0) : -1;
     const shown = `${this.step}:${at}`;
     if (shown !== this.shown) {
       this.shown = shown;
       if (at >= 0) this.scroll.scroll_to_item(at);
     }
     return v_flex().id("repo-start").track_focus(this.handle).size_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
-      .on_key_down((e, cx) => this.onKey(e, count, cx))
+      .on_key_down((e, cx) => this.onKey(e, cx))
       .child(h_flex().h(26).flex_none().px(8).gap(9).items_center().text_size(11.5).text_color(t.dim)
-        .child(div().flex_1().min_w(0).truncate().child(view.title))
-        .when(Boolean(view.columns), (el) => el.child(div().w(44).text_right().child("5h")).child(div().w(44).text_right().child("week")).child(div().w(52).text_right().child("resets"))))
+        .child(div().flex_1().min_w(0).truncate().child(this.title()))
+        .when(this.step === "profiles", (el) => el.child(div().w(44).text_right().child("5h")).child(div().w(44).text_right().child("week")).child(div().w(52).text_right().child("resets"))))
       .when(this.step === "repos", (el) => el.child(h_flex().h(31).flex_none().mx(3).mb(4).px(8).gap(9).items_center().rounded(7).border_1().border_color(t.accent).bg(t.background)
         .child(icon("search").text_color(t.dim))
         .child(Input.new(this.filterInput).flex_1().h_full().text_size(12.8).text_color(t.foreground))))

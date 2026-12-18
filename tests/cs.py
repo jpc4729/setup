@@ -19,6 +19,7 @@ from contextlib import closing
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
+RENDERER = REPO / "cs-view/target/release/cs-view"
 THREAD = "01234567-89ab-7def-8123-456789abcdef"
 CONVERSATION = "12345678-89ab-4def-8123-456789abcdef"
 CODEX_APPROVAL = "--ask-for-approval=on-request"
@@ -51,6 +52,19 @@ def transcript(path, cwd, prompt):
 
 
 def fake(tool, args):
+    if tool == "hc" and args == ["ls", "--json"]:
+        print(os.environ["CS_TEST_TERMINALS"])
+        return
+    if tool == "herdr-app" and args == ["ls"]:
+        print(os.environ["CS_TEST_WINDOW"])
+        return
+    if tool == "herdr":
+        if args == ["agent", "list"]:
+            print(os.environ["CS_TEST_AGENTS"])
+            return
+        if args[:2] == ["agent", "read"]:
+            return
+        assert args[:2] == ["agent", "focus"], args
     if tool == "claude" and args[:2] == ["-p", "/usage"]:
         # The limits refresh of cs: save new limits, as claude does.
         state = Path(os.environ["CLAUDE_CONFIG_DIR"]) / ".claude.json"
@@ -96,7 +110,7 @@ def fake(tool, args):
         return
     if tool == "shell" and args:
         os.execvp("zsh", ["zsh", "-f", *args])
-    assert tool in ("claude", "codex", "agy", "shell"), tool
+    assert tool in ("claude", "codex", "agy", "shell", "herdr", "herdr-app"), tool
     profile = os.environ.get("CLAUDE_CONFIG_DIR") if tool == "claude" else None
     if tool == "codex":
         profile = os.environ.get("CODEX_HOME")
@@ -113,9 +127,9 @@ def run_picker(
     expected_exit=0,
     cwd=None,
     pointer="▌",
+    follow_up=(),
 ):
-    """Runs cs in a terminal, in cwd if given, and types key once fzf shows its
-    pointer and ready(output) is true."""
+    """Send key when fzf is ready, then each follow-up key after its preview appears."""
     pid, tty = pty.fork()
     if not pid:
         fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 150, 0, 0))
@@ -130,6 +144,11 @@ def run_picker(
             if key and pointer.encode() in output and ready(output):
                 os.write(tty, key)
                 key = b""
+            elif not key and follow_up and follow_up[0][0] in output:
+                assert not Path(env["CS_TEST_LOG"]).exists(), "cs launched before Enter"
+                os.write(tty, follow_up[0][1])
+                follow_up = follow_up[1:]
+                output = b""
             if not select.select([tty], [], [], 0.05)[0]:
                 continue
             try:
@@ -147,7 +166,9 @@ def run_picker(
     finally:
         os.close(tty)
         _, status = os.waitpid(pid, 0)
-    assert not key and os.waitstatus_to_exitcode(status) == expected_exit, (
+    assert (
+        not key and not follow_up and os.waitstatus_to_exitcode(status) == expected_exit
+    ), (
         args,
         status,
         output[-600:].decode(errors="replace"),
@@ -169,6 +190,7 @@ def test(root):
     for tool in (
         "awk",
         "bash",
+        "cat",
         "chmod",
         "cp",
         "env",
@@ -180,6 +202,8 @@ def test(root):
         "mv",
         "rg",
         "rm",
+        "stty",
+        "tail",
         "touch",
         "zsh",
     ):
@@ -187,7 +211,7 @@ def test(root):
         assert command, f"{tool} is needed for this test"
         (bin_dir / tool).symlink_to(command)
     (bin_dir / "python3").symlink_to(sys.executable)
-    # Like the demo, cs may be symlinked without a second link for its helper.
+    # A link to the checkout's cs needs no second link for each helper.
     (bin_dir / "cs").symlink_to(REPO / "bin/cs")
     fake_tool = bin_dir / "claude"
     fake_tool.write_text(
@@ -220,11 +244,21 @@ def test(root):
         ready=lambda output: True,
         cwd=None,
         pointer="▌",
+        follow_up=(),
     ):
         def loaded(output):
             return not any(Path(env["TMPDIR"]).glob("*/loading")) and ready(output)
 
-        run_picker(command, env, args, key, loaded, cwd=cwd, pointer=pointer)
+        run_picker(
+            command,
+            env,
+            args,
+            key,
+            loaded,
+            cwd=cwd,
+            pointer=pointer,
+            follow_up=follow_up,
+        )
         got = (
             [json.loads(line) for line in log.read_text().splitlines()]
             if log.exists()
@@ -240,10 +274,10 @@ def test(root):
                 "zsh",
                 "-f",
                 "-c",
-                prelude + 'source "$1" --cs-key; src=$HOME/.local/src;'
+                prelude + 'CS_STANDALONE=1; source "$1"; src=$HOME/.local/src;'
                 ' _cs_rows $src flat "" "" $src/*/*/*(N/)',
                 "zsh",
-                bin_dir / "cs",
+                REPO / "bin/cs-data.zsh",
             ],
             env=env,
             capture_output=True,
@@ -340,21 +374,30 @@ def test(root):
     here_env = {**env, "HOME": str(here)}
 
     # The Herdr app reads these lists and starts a profile without a terminal.
-    def direct(*args, env=here_env, cwd=notes, error=None):
+    def direct(*args, env=here_env, cwd=notes, error=None, command=bin_dir / "cs"):
         run = subprocess.run(
-            [bin_dir / "cs", *args],
+            [command, *args],
             env=env,
             cwd=cwd,
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=10,
+            check=False,
         )
         assert run.returncode == (1 if error else 0), run
         assert run.stderr == (f"cs: {error}\n" if error else ""), run
         return [row.split("\t") for row in run.stdout.splitlines()]
 
-    listed = direct("--list", "profiles")
+    # An installed copy needs its sibling renderer only for the two pickers.
+    copy = root / "scripts/installed"
+    copy.mkdir()
+    for name in ("cs-data.zsh", "cs-codex.py", "cs-agy.py", "cs-limits.py"):
+        shutil.copy(REPO / "bin" / name, copy / name)
+    installed = copy / "cs"
+    shutil.copy(RENDERER.with_name("cs"), installed)
+    renderer = copy / "cs-view"
+    listed = direct("--list", "profiles", command=installed)
     assert [row[:5] + row[6:] for row in listed] == [
         ["high", "high", "claude", "60%", "60%", "0"],
         ["low", "low", "claude", "20%", "20%", "1"],
@@ -364,7 +407,7 @@ def test(root):
     pins = home / ".local/state/cs/pins"
     pins.parent.mkdir(parents=True)
     pins.write_text("acme/widgets\n")
-    assert direct("--list", "repos", env=env) == [
+    assert direct("--list", "repos", env=env, command=installed) == [
         ["acme/widgets", "widgets", str(checkout), "1"]
     ]
     pins.unlink()
@@ -373,16 +416,29 @@ def test(root):
     direct("--here", "--start", error="--start needs a profile")
     direct("--here", "--start", "missing", error="missing is not a profile of cs --here")
     assert not log.exists()
-    direct("--here", "--start", "high", "--verbose")
+    direct("--here", "--start", "high", "--verbose", command=installed)
     assert json.loads(log.read_text()) == [
         "claude", str(notes), str(here / ".claude-high"), "--verbose"
     ]
     log.unlink()
 
+    # A missing or failed renderer must not launch a partial selection.
+    def blocked_picker(error):
+        direct("partial", command=installed, env=env, error=error)
+        direct("--here", command=installed, error=error)
+        assert not log.exists()
+
+    blocked_picker(f"cannot use {renderer}. Run ./install.sh in the setup repo.")
+    renderer.write_text('#!/bin/sh\nprintf "c\\t.\\tpartial\\t.\\t\\0"\nexit 1\n')
+    renderer.chmod(0o755)
+    blocked_picker("cs-view failed to render the list")
+    renderer.unlink()
+    renderer.symlink_to(RENDERER)
+
     def on_low(output):
         """The session shows, and the pointer has moved from high to low."""
-        last = output[output.rfind("▸".encode()) :][:120]
-        return b"Tidy the notes" in output and b"low" in last
+        selected = output.rsplit("▸".encode(), 1)[-1].split(b"\r", 1)[0]
+        return b"Tidy the notes" in output and b"low" in selected
 
     case(
         ["claude", str(notes), str(here / ".claude-low"), "--verbose"],
@@ -393,7 +449,7 @@ def test(root):
         pointer="▸",
         ready=on_low,
     )
-    # Down from low passes the SESSIONS title, which Enter skips, to the session.
+    # Down from low passes the Sessions title, which Enter skips, to the session.
     case(
         ["claude", str(notes), str(here / ".claude-high"), "--resume", "here-id"],
         ("--here",),
@@ -451,7 +507,8 @@ def test(root):
     slow.mkdir()
     delayed = slow / "fzf"
     delayed.write_text(
-        '#!/bin/sh\nexport FZF_DEFAULT_COMMAND="$FZF_DEFAULT_COMMAND; exec /bin/sleep 3"\n'
+        '#!/bin/sh\ncase " $* " in *" --layout=reverse "*) ;; *) exit 42 ;; esac\n'
+        'export FZF_DEFAULT_COMMAND="$FZF_DEFAULT_COMMAND; exec /bin/sleep 3"\n'
         'exec "$CS_TEST_FZF" "$@"\n'
     )
     delayed.chmod(0o755)
@@ -553,6 +610,7 @@ def test(root):
             capture_output=True,
             text=True,
             timeout=10,
+            check=False,
         )
         assert blocked.returncode == 1 and "codex-reserve" in blocked.stderr, blocked
         assert not log.exists()
@@ -636,22 +694,81 @@ def test(root):
     shadow.mkdir()
     case(["claude", str(checkout), str(shadow)], ("--codex-reserve",), b"\r")
 
-    # An update that replaces cs while it shows leaves the keys of that cs as they were.
-    copy = root / "copy"
-    copy.mkdir()
-    for name in ("cs", "cs-codex.py", "cs-agy.py", "cs-limits.py"):
-        shutil.copy(REPO / "bin" / name, copy / name)
-
+    # An update leaves the open picker with its own keys and renderer.
     def update(output):
         (copy / "new").write_text("_cs_key() { print -r -- abort; }\n")
-        (copy / "new").replace(copy / "cs")
+        (copy / "new").replace(copy / "cs-data.zsh")
+        renderer.unlink()
         return True
 
-    case(start_codex, key=b"\x07", command=copy / "cs", ready=update)
     # The tree shows a separate repo row once it has two checkouts.
     (checkout.parent / "feature").mkdir()
     env["CS_LAYOUT"] = "tree"
     case(["codex", str(checkout.parent), None, CODEX_APPROVAL], key=b"\x07")
+
+    # Ctrl-O reveals blocked panes before finished ones. Only Enter focuses.
+    (bin_dir / "herdr").symlink_to(fake_tool)
+    agents = [
+        {
+            "pane_id": "w1:p1",
+            "cwd": str(checkout),
+            "agent_status": "done",
+            "terminal_title_stripped": "Finished work",
+        },
+        {
+            "pane_id": "w2:p1",
+            "cwd": str(nested),
+            "agent_status": "blocked",
+            "terminal_title_stripped": "Need approval",
+        },
+    ]
+    live = {
+        **env,
+        "HERDR_ENV": "1",
+        "CS_TEST_AGENTS": json.dumps({"result": {"agents": agents}}),
+    }
+    for layout in ("tree", "flat"):
+        case(
+            ["herdr", str(home), None, "agent", "focus", "w1:p1"],
+            env={**live, "CS_LAYOUT": layout},
+            cwd=home,
+            key=b"\x0f",
+            follow_up=((b"Focus w2:p1", b"\x0f"), (b"Focus w1:p1", b"\r")),
+        )
+    # Search still finds folded sessions after an update. Ctrl-O leaves the
+    # query in place, and Ctrl-T opens a shell in the selected session's folder.
+    case(
+        ["shell", str(checkout), None],
+        command=installed,
+        env=live,
+        ready=update,
+        key=b"Finished",
+        follow_up=((b"Focus w1:p1", b"\x0f\x14"),),
+    )
+
+    # A desktop search includes only other local agents in this window.
+    for tool in ("hc", "herdr-app"):
+        (bin_dir / tool).symlink_to(fake_tool)
+    targets = ("t1", "t2", "tremote", "tother")
+    terminals = [
+        {"address": t, "cwd": str(nested), "state": "live", "status": "blocked"}
+        for t in targets
+    ]
+    tabs = [
+        {"name": f"Desktop {t}", "terminals": [{"terminal": t, "app": "codex"}]}
+        for t in targets
+    ]
+    spaces = [{"tabs": tabs[:2]}, {"machine": "server", "tabs": [tabs[2]]}]
+    case(
+        ["herdr-app", str(home), None, "do", "pane.focus", "--terminal", "t2"],
+        ("Desktop",),
+        cwd=home,
+        env={
+            **desktop,
+            "CS_TEST_TERMINALS": json.dumps({"terminals": terminals}),
+            "CS_TEST_WINDOW": json.dumps({"spaces": spaces}),
+        },
+    )
 
     (tmp / "open").touch()
     action = subprocess.check_output(
@@ -659,9 +776,9 @@ def test(root):
             "zsh",
             "-f",
             "-c",
-            'source "$1" --cs-key; _cs_key "$2" codex c',
+            'CS_STANDALONE=1; source "$1"; _cs_key "$2" codex c',
             "zsh",
-            bin_dir / "cs",
+            REPO / "bin/cs-data.zsh",
             tmp,
         ],
         env=env,

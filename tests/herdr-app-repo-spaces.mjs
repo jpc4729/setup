@@ -8,7 +8,7 @@
 // `just herdr-app-check` also loads the mod with `herdr-app check` when the app
 // is installed.
 import assert from "node:assert/strict";
-import { build, listOrder, moves, urgent, counts, waiting, nextWaiting, openFolders, sessionTitle } from "../herdr-app/mods/repo-spaces/model.js";
+import { build, moves, counts, nextWaiting, sessionTitle } from "../herdr-app/mods/repo-spaces/model.js";
 
 const home = "/Users/me";
 const src = `${home}/.local/src/`;
@@ -42,7 +42,8 @@ function space(id, tabList, extra = {}) {
 }
 // One tab of agent sessions in `cwd`.
 const agents = (id, cwd, titles, extra = {}) => space(id, [titles.map((title) => ({ cwd, title, agent: true, branch: "branch" in extra ? extra.branch : "main" }))], extra);
-const run = (list, ts = []) => build(list.map((x) => x.s), list.flatMap((x) => x.ps), ts, home);
+const sidebar = (list, ts = []) => build(list.map((x) => x.s), list.flatMap((x) => x.ps), ts, home);
+const run = (list, ts) => sidebar(list, ts).items;
 const places = (items) => items.flatMap((i) => (i.group ? i.group.places.map((x) => [i.group.label, x]) : [[null, i.place]]));
 const titles = (items) => places(items).map(([g, x]) => [g, x.label, x.entries.map((e) => e.title)]);
 let cases = 0;
@@ -67,7 +68,7 @@ test("a session goes under the checkout of its own folder, not under its space's
 });
 
 test("repos and checkouts come in first-seen order; sessions of one folder share its row, whatever their spaces", () => {
-  const items = run([
+  const { items, order } = sidebar([
     agents("a", `${src}jpc/atlas/main`, ["One"]),
     agents("b", `${src}jpc/setup/main`, ["Two"]),
     agents("c", `${src}jpc/atlas/feat-x/sub/dir`, ["Three"], { branch: "feat/x" }),
@@ -78,7 +79,7 @@ test("repos and checkouts come in first-seen order; sessions of one folder share
     ["atlas", "feat-x", ["Three"]],
     ["setup", "main", ["Two"]],
   ]);
-  assert.deepEqual(listOrder(items, ["a", "b", "c", "d"].map((id) => ({ id }))), ["a", "d", "c", "b"]);
+  assert.deepEqual(order, ["a", "d", "c", "b"]);
 });
 
 test("a space with agents shows each agent, and a shell beside them gets no row", () => {
@@ -126,7 +127,7 @@ test("sub-agents: the live hc terminals a session started, depth first, with the
 });
 
 test("a sub-agent with a pane shows under its parent with its pane's state, not on a row of its own", () => {
-  const items = run([
+  const { items, order } = sidebar([
     space("a", [[{ cwd: `${src}jpc/atlas/main`, agent: true, title: "Lead", terminal: "t1", status: "idle" }]]),
     space("k", [[{ cwd: `${src}jpc/atlas/main`, agent: true, title: "Kept worker", terminal: "w1", status: "done" }]]),
   ], [{ address: "w1", parent: "t1", state: "live", name: "kept", status: "working" }]);
@@ -134,7 +135,44 @@ test("a sub-agent with a pane shows under its parent with its pane's state, not 
   assert.deepEqual(x.entries.map((e) => e.title), ["Lead"]);
   assert.deepEqual(x.entries[0].kids.map((k) => [k.title, k.status, k.pane]), [["kept", "done", "k-p0"]]);
   assert.equal(x.status, "done", "a row's state counts its sub-agents");
-  assert.deepEqual(listOrder(items, [{ id: "a" }, { id: "k" }]), ["a", "k"], "a space with no row of its own still has a place in the order");
+  assert.deepEqual(order, ["a", "k"], "a space with no row of its own still has a place in the order");
+});
+
+test("folded counts, selection and waiting follow a kept worker when its parent exits", () => {
+  const pane = space("k", [[{ cwd: `${src}jpc/atlas/main`, terminal: "w", title: "Worker", status: "blocked" }]], { active: true });
+  const lead = agents("lead", `${src}jpc/atlas/feat-x`, ["Lead"]);
+  const other = agents("other", `${src}jpc/atlas/main`, ["Other"]);
+  const ts = [{ address: "w", parent: "middle", state: "live" }, { address: "middle", parent: "lead-t0", state: "live" }];
+  const before = sidebar([pane, other, lead], ts);
+  const group = before.items[0].group;
+  assert.deepEqual([group.count, group.status, group.selected], [2, "blocked", true]);
+  assert.deepEqual(group.places.map((x) => [x.label, x.count, x.status, x.selected]), [["main", 1, null, false], ["feat-x", 1, "blocked", true]]);
+  assert.deepEqual(before.order, ["other", "lead", "k"]);
+  assert.deepEqual(before.waiting, [["blocked", 1]]);
+  ts[1].state = "finished";
+  pane.ps[0].status = "done";
+  const after = sidebar([pane, other, lead], ts);
+  const updated = after.items[0].group;
+  assert.deepEqual([updated.count, updated.status, updated.selected], [3, "done", true]);
+  assert.deepEqual(updated.places.map((x) => [x.label, x.count, x.status, x.selected]), [["main", 2, "done", true], ["feat-x", 1, null, false]]);
+  assert.deepEqual(after.order, ["k", "other", "lead"]);
+  assert.deepEqual(after.waiting, [["done", 1]]);
+  assert.equal(nextWaiting(after).row, null);
+});
+
+test("a deep chain keeps the last pane under the lead, even when that pane comes first", () => {
+  const last = space("last", [[{ cwd: home, terminal: "w4096", status: "blocked" }]], { active: true });
+  const lead = agents("lead", `${src}jpc/atlas/main`, ["Lead"]);
+  const chain = Array.from({ length: 4096 }, (_, i) => ({
+    address: `w${i + 1}`, parent: i ? `w${i}` : "lead-t0", state: "live", status: "working",
+  }));
+  const items = run([last, lead], chain);
+  assert.deepEqual(titles(items), [["atlas", "main", ["Lead"]]]);
+  const [entry] = items[0].group.places[0].entries;
+  assert.equal(entry.kids.length, 4096);
+  assert.equal(entry.kids.at(-1).depth, 4095);
+  assert.equal(entry.kids.at(-1).selected, true);
+  assert.equal(items[0].group.places[0].status, "blocked");
 });
 
 test("a row's state is the most urgent of its sessions and their sub-agents", () => {
@@ -269,8 +307,8 @@ test("a kept sub-agent in a space of its own: its space follows its parent's, an
     space("k", [[{ cwd: `${src}jpc/atlas/main`, agent: true, title: "Kept", terminal: "w1" }]], { active: true }),
     agents("b", `${src}jpc/setup/main`, ["Other"]),
   ];
-  const items = run([sp[0], sp[2], sp[1]], [{ address: "w1", parent: "t1", state: "live", name: "kept", status: "working" }]);
-  assert.deepEqual(listOrder(items, ["a", "b", "k"].map((id) => ({ id }))), ["a", "k", "b"]);
+  const { items, order } = sidebar([sp[0], sp[2], sp[1]], [{ address: "w1", parent: "t1", state: "live", name: "kept", status: "working" }]);
+  assert.deepEqual(order, ["a", "k", "b"]);
   const [lead] = items[0].group.places[0].entries;
   assert.deepEqual(lead.kids.map((k) => [k.title, k.space, k.selected]), [["kept", "k", true]]);
   assert.equal(lead.selected, false);
@@ -300,6 +338,7 @@ test("a title that names only a place or the terminal falls back to the program"
 });
 
 test("urgent: blocked > done > working > idle", () => {
+  const urgent = (states) => run([space("s", [states.map((status) => ({ cwd: home, agent: true, status }))])])[0].place.status;
   assert.equal(urgent(["idle", "working", "done"]), "done");
   assert.equal(urgent(["done", "blocked", "working"]), "blocked");
   assert.equal(urgent(["idle", null]), "idle");
@@ -308,8 +347,9 @@ test("urgent: blocked > done > working > idle", () => {
 });
 
 test("counts: each state's count, most urgent first, none for a state not there", () => {
-  assert.deepEqual(counts(["working", "done", null, "working", "idle", "blocked"]), [["blocked", 1], ["done", 1], ["working", 2], ["idle", 1]]);
-  assert.deepEqual(counts(["working", null]), [["working", 1]]);
+  const herd = (...statuses) => counts(statuses.map((status) => ({ status })));
+  assert.deepEqual(herd("working", "done", null, "working", "idle", "blocked"), [["blocked", 1], ["done", 1], ["working", 2], ["idle", 1]]);
+  assert.deepEqual(herd("working", null), [["working", 1]]);
   assert.deepEqual(counts([]), []);
 });
 
@@ -321,30 +361,30 @@ test("a session's herd: its sub-agents at all depths, by state", () => {
     { address: "w4", parent: "t1", state: "live", status: "done" },
   ]);
   const [lead] = items[0].group.places[0].entries;
-  assert.deepEqual(counts(lead.kids.map((k) => k.status)), [["blocked", 1], ["working", 2], ["idle", 1]]);
+  assert.deepEqual(counts(lead.kids), [["blocked", 1], ["working", 2], ["idle", 1]]);
 });
 
 // Sessions A (done) and B (blocked) in atlas, C (working) with a blocked
 // sub-agent K in setup, then D (done) in /tmp; `active` is the shown space.
-const waitingList = (active) => run([
+const waitingList = (active) => sidebar([
   space("a", [[{ cwd: `${src}jpc/atlas/main`, agent: true, title: "A", status: "done" }]], { active: active === "a" }),
   space("b", [[{ cwd: `${src}jpc/atlas/main`, agent: true, title: "B", status: "blocked" }]], { active: active === "b" }),
   space("c", [[{ cwd: `${src}jpc/setup/main`, agent: true, title: "C", status: "working", terminal: "tc" }]], { active: active === "c" }),
   space("d", [[{ cwd: "/tmp", agent: true, title: "D", status: "done" }]], { active: active === "d", name: "tmp" }),
 ], [{ address: "k", parent: "tc", state: "live", name: "K", status: "error" }]);
 
-test("openFolders: the local checkouts and folders with sessions, ~/.dotfiles too, never a remote one", () => {
-  const items = run([
+test("open folders: the local checkouts and folders with sessions, ~/.dotfiles too, never a remote one", () => {
+  const { open } = sidebar([
     agents("a", `${src}jpc/atlas/feat-x/web`, ["A"]),
     agents("d", `${home}/.dotfiles`, ["D"], { name: ".dotfiles" }),
     agents("r", `${src}jpc/atlas/main`, ["R"], { machine: "box", name: "atlas" }),
   ]);
-  assert.deepEqual(openFolders(items), [`${src}jpc/atlas/feat-x`, `${home}/.dotfiles`]);
+  assert.deepEqual(open, [`${src}jpc/atlas/feat-x`, `${home}/.dotfiles`]);
 });
 
 test("waiting: the blocked and the done sessions and sub-agents, blocked first", () => {
-  assert.deepEqual(waiting(waitingList(null)), [["blocked", 2], ["done", 2]]);
-  assert.deepEqual(waiting(run([agents("a", `${src}jpc/atlas/main`, ["A"])])), []);
+  assert.deepEqual(waitingList(null).waiting, [["blocked", 2], ["done", 2]]);
+  assert.deepEqual(sidebar([agents("a", `${src}jpc/atlas/main`, ["A"])]).waiting, []);
 });
 
 test("nextWaiting: the next blocked row after the shown one in list order, wrapping, sub-agents included", () => {
@@ -357,7 +397,7 @@ test("nextWaiting: the next blocked row after the shown one in list order, wrapp
 
 test("nextWaiting: terminal.peek keeps the shown session, so the next jump starts after the sub-agent it showed", () => {
   // B (blocked), then C (working) with blocked workers K1 and K2 that have no pane.
-  const list = (active) => run([
+  const list = (active) => sidebar([
     space("b", [[{ cwd: `${src}jpc/atlas/main`, agent: true, title: "B", status: "blocked" }]], { active: active === "b" }),
     space("c", [[{ cwd: `${src}jpc/setup/main`, agent: true, title: "C", status: "working", terminal: "tc" }]], { active: active === "c" }),
   ], [
@@ -379,7 +419,7 @@ test("nextWaiting: terminal.peek keeps the shown session, so the next jump start
 });
 
 test("nextWaiting: with no other blocked row, the next done one; null when only the shown one waits", () => {
-  const list = (active, statuses) => run(statuses.map((status, n) => space(`s${n}`, [[{ cwd: `${src}jpc/atlas/main`, agent: true, title: `S${n}`, status }]], { active: active === n })));
+  const list = (active, statuses) => sidebar(statuses.map((status, n) => space(`s${n}`, [[{ cwd: `${src}jpc/atlas/main`, agent: true, title: `S${n}`, status }]], { active: active === n })));
   const next = (active, statuses) => nextWaiting(list(active, statuses)).row?.title ?? null;
   assert.equal(next(0, ["done", "done", "working"]), "S1");
   assert.equal(next(1, ["done", "done", "working"]), "S0");

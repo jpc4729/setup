@@ -4,9 +4,10 @@
 // repo from git's porcelain list, the profiles and repos that cs lists as TSV,
 // the fzf-like filter, the branch name rule, the folder of a new worktree and
 // the command that makes it.
-// The UI part runs only in the app.
+// A small stand-in for the app also exercises the popup's click handler.
 import assert from "node:assert/strict";
-import { firstStep, enterAt, checkouts, profiles, repos, filter, branchError, worktreeFolder, newWorktreeArgs } from "../herdr-app/mods/repo-start/model.js";
+import { registerHooks } from "node:module";
+import { firstStep, enterAt, checkouts, profiles, repos, filter, choices, branchError, worktreeFolder, newWorktreeArgs } from "../herdr-app/mods/repo-start/model.js";
 
 const src = "/Users/me/.local/src/";
 let cases = 0;
@@ -90,14 +91,36 @@ test("filter: a case-insensitive subsequence of label or key, in the input order
     { key: "acme/api", label: "api" },
     { key: "jpc/dotfiles", label: "dotfiles" },
   ];
-  assert.deepEqual(filter(rows, ""), rows);
-  assert.deepEqual(filter(rows, "  "), rows);
+  assert.equal(filter(rows, ""), rows);
+  assert.equal(filter(rows, "  "), rows);
   assert.deepEqual(filter(rows, "AS").map((r) => r.key), ["jpc/atlas"]);
   assert.deepEqual(filter(rows, "a").map((r) => r.key), ["jpc/atlas", "acme/api"]);
   assert.deepEqual(filter(rows, "jpcdf").map((r) => r.key), ["jpc/dotfiles"]);
   assert.deepEqual(filter(rows, "jpc atl").map((r) => r.key), ["jpc/atlas"]);
   assert.deepEqual(filter(rows, "sa"), []);
+  const unicode = [{ key: "org/🚀-api", label: "🚀-api" }];
+  assert.deepEqual(filter(unicode, "🚀a"), unicode);
   assert.deepEqual(filter([{ id: "work", label: "Work" }], "wk").map((r) => r.id), ["work"]);
+});
+
+test("choices: a pending search uses the new list, and clearing it restores the original order", () => {
+  const rows = repos("jpc/atlas\tatlas\t/tmp/a\t1\nacme/api\tBackend\t/tmp/b\t0");
+  assert.deepEqual(choices("repos", null, "acme end"), [{ action: "empty" }]);
+  assert.deepEqual(choices("repos", rows, "acme end"), [{ repo: rows[1] }, { action: "empty" }]);
+  assert.deepEqual(choices("repos", rows, "atl"), [{ repo: rows[0] }, { action: "empty" }]);
+  assert.deepEqual(choices("repos", rows, ""), [{ repo: rows[0] }, { repo: rows[1] }, { action: "empty" }]);
+  assert.deepEqual(choices("repos", [], "atl"), [{ action: "empty" }]);
+});
+
+test("choices: the extra action follows the checkout or profile and never starts a saved session on a new branch", () => {
+  const checkout = { path: "/tmp/a", branch: "main" };
+  const profile = { id: "work", pools: [{ label: "Gemini" }] };
+  assert.deepEqual(choices("checkouts", null), []);
+  assert.deepEqual(choices("checkouts", [checkout]), [{ checkout }, { action: "branch" }]);
+  assert.deepEqual(choices("branch"), []);
+  assert.deepEqual(choices("profiles", null, "", { folder: "/tmp/a" }), [{ action: "saved" }]);
+  assert.deepEqual(choices("profiles", { rows: [profile] }, "", { folder: "/tmp/a" }), [{ profile }, { action: "saved" }]);
+  assert.deepEqual(choices("profiles", { rows: [profile] }, "", { branch: "fix/bug-one" }), [{ profile }]);
 });
 
 test("branchError: null for <type>/<slug> by the rule, else why not", () => {
@@ -145,6 +168,48 @@ test("enterAt: a filter that matches no repo picks nothing, unless the arrows ch
   assert.equal(enterAt({ at: 0, count: 1 }), 0);
   assert.equal(enterAt({ at: 0, count: 0 }), null);
   assert.equal(enterAt({ at: 3, count: 3 }), null);
+});
+
+// Capture the click handler and space.new calls without opening a window.
+const host = `data:text/javascript,${encodeURIComponent(`
+  export class View {}
+  export const calls = [], run = (...args) => calls.push(args);
+  export const props = () => ({}), closeOverlay = () => {};
+  export function div() {
+    return new Proxy({ on_click(fn) { this.click = fn; return this; } }, {
+      get: (node, key) => node[key] ?? function () { return this; },
+    });
+  }
+  export { div as h_flex, div as svg };
+  export const home = () => "/Users/me";
+  export let image, v_flex, InputState, Input, ScrollHandle, exec, theme, knownAgents, checking;
+`)}`;
+const hooks = registerHooks({
+  resolve(name, context, next) {
+    if (["gpui-kit", "gpui-base", "herdr"].includes(name)) return { url: host, shortCircuit: true };
+    return next(name, context);
+  },
+});
+const { default: RepoStart } = await import("../herdr-app/mods/repo-start/main.js");
+hooks.deregister();
+const { calls } = await import(host);
+
+test("a delayed click on Saved sessions cannot launch the profile that replaced it", () => {
+  const popup = new RepoStart();
+  popup.step = "profiles";
+  popup.target = { folder: "/tmp/a" };
+  popup.lists = { profiles: null };
+  popup.agents = [];
+  popup.updateChoices();
+  const first = () => popup.row("rs-profiles-0", 0, popup.rows[0], {});
+  const saved = first();
+  popup.lists.profiles = profiles("work\tWork\tclaude");
+  popup.updateChoices();
+  const cx = { notify() {} };
+  saved.click({}, cx);
+  assert.deepEqual(calls, []);
+  first().click({}, cx);
+  assert.deepEqual(calls, [["space.new", { folder: "/tmp/a", machine: "", argv: ["/Users/me/.local/bin/cs", "--here", "--start", "work"] }]]);
 });
 
 console.log(`herdr-app repo-start: ${cases} cases passed`);

@@ -32,7 +32,7 @@ wt merge                          # squash into the local default branch, then r
 ls -d ~/.local/src/*/*/*/         # each checkout on this Mac
 ```
 
-In [cs](../README.md#cs), select a repo to see its checkouts or a checkout to see its changes and recent commits. Ctrl-T opens a shell in the selected folder. Run `exit` to return to the shell that started `cs`.
+In [cs](../README.md#cs), select a repo to see its checkouts or a checkout to see its changes and recent commits. Clear the search and press Ctrl-O to select the next waiting session. In Herdr, press Enter to focus its pane. Ctrl-T opens a shell in the selected folder. Run `exit` to return to the shell that started `cs`.
 
 Agents skip cleanup unless you ask. After a merge, you can request a pull in the primary clone, removal of the worktree or both. Removal keeps the local branch unless you also ask to delete it. One request can cover all three actions.
 

@@ -65,18 +65,45 @@ export const repos = (tsv) => lines(tsv)
 // True when the letters of `term` appear in `text` in order, as in fzf.
 function subsequence(term, text) {
   let at = 0;
-  for (const c of text) if (c === term[at]) at++;
-  return at === term.length;
+  for (const c of term) {
+    at = text.indexOf(c, at);
+    if (at < 0) return false;
+    at += c.length;
+  }
+  return true;
 }
 
 // The rows whose label or key holds each space-separated term of `query` as a
 // subsequence, ignoring case. The input order stays, as cs already sorts it.
 export function filter(rows, query) {
   const terms = (query ?? "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (!terms.length) return rows;
   return rows.filter((r) => {
-    const texts = [r.label, r.key].filter(Boolean).map((t) => t.toLowerCase());
-    return terms.every((term) => texts.some((t) => subsequence(term, t)));
+    const label = (r.label ?? "").toLowerCase();
+    const key = (r.key ?? "").toLowerCase();
+    return terms.every((term) => subsequence(term, label) || subsequence(term, key));
   });
+}
+
+// Only rows the cursor can pick, in display order. Loading messages and extra
+// usage pools never take a cursor position.
+export function choices(step, list, query, target) {
+  if (step === "repos") {
+    const rows = filter(list ?? [], query).map((repo) => ({ repo }));
+    rows.push({ action: "empty" });
+    return rows;
+  }
+  if (step === "checkouts" && list) {
+    const rows = list.map((checkout) => ({ checkout }));
+    rows.push({ action: "branch" });
+    return rows;
+  }
+  if (step === "profiles") {
+    const rows = (list?.rows ?? []).map((profile) => ({ profile }));
+    if (!target.branch) rows.push({ action: "saved" });
+    return rows;
+  }
+  return [];
 }
 
 const TYPES = ["feat", "fix", "refactor", "perf", "docs", "test", "build", "ci", "chore", "exp"];

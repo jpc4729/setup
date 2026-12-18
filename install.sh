@@ -306,6 +306,21 @@ merge() (
   return 1
 )
 
+# Finish the build before replacing cs or any other installed file.
+release=""
+if [[ -n "$dry" ]]; then
+  echo "build and install $HOME/.local/bin/cs and $HOME/.local/bin/cs-view"
+else
+  (cd "$repo/cs-view" && PATH="$PATH${CARGO_HOME:+:$CARGO_HOME/bin}:$HOME/.cargo/bin:$HOME/.local/share/cargo/bin" env -u CARGO_BUILD_TARGET cargo build --locked --release --quiet --target-dir target)
+  release="$repo/cs-view/target/release"
+  for exe in "$release"/{cs,cs-view}; do
+    if [[ ! -f "$exe" || ! -x "$exe" ]]; then
+      echo "install.sh: missing executable $exe" >&2
+      exit 1
+    fi
+  done
+fi
+
 codex_reserve
 copy claude "$HOME/.claude"
 copy codex "$HOME/.codex"
@@ -314,8 +329,13 @@ copy src "$HOME/.local/src"
 
 # Every tool's rules run checks through quiet, so it must be on PATH.
 [[ -n "$dry" ]] || mkdir -p "$HOME/.local/bin"
-rsync -a ${dry:+"$dry"} --backup --suffix=.bak \
-  "$repo"/bin/{quiet,scratch,agent-stats,cs,cs-agy.py,cs-codex.py,cs-limits.py,codex-reserve,agent-browser} "$HOME/.local/bin/"
+rsync -a ${dry:+"$dry"} --checksum --backup --suffix=.bak \
+  "$repo"/bin/{quiet,scratch,agent-stats,cs-data.zsh,cs-agy.py,cs-codex.py,cs-limits.py,codex-reserve,agent-browser} \
+  ${release:+"$release/cs" "$release/cs-view"} "$HOME/.local/bin/"
+if [[ "$(uname -s)" == Darwin ]]; then
+  [[ -n "$dry" ]] || mkdir -p "$HOME/Library/Fonts"
+  rsync -a ${dry:+"$dry"} --checksum --backup --suffix=.bak "$repo/fonts/HerdrTools.ttf" "$HOME/Library/Fonts/"
+fi
 case ":$PATH:" in
   *":$HOME/.local/bin:"*) ;;
   *) echo "install.sh: add ~/.local/bin to PATH, so the agents can run quiet" >&2 ;;

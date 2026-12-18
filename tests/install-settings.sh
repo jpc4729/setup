@@ -17,6 +17,8 @@ mkdir -p "$fixture"/{bin,claude,codex,grok,src,worktrunk,herdr/plugins/repo-labe
 cp "$repo/install.sh" "$fixture/"
 cp "$repo"/bin/{quiet,scratch,agent-stats,cs,cs-*.py,codex-reserve,agent-browser} "$fixture/bin/"
 cp -R "$repo/herdr/agent-detection" "$fixture/herdr/"
+mkdir -p "$fixture/herdr-core/templates"
+printf '%s\n' 'worker template' > "$fixture/herdr-core/templates/claude-worker.md"
 touch "$fixture/herdr/status.sh"
 printf '%s\n' '{"managed":true}' > "$fixture/claude/settings.json"
 for source in codex/requirements.toml grok/config.toml worktrunk/config.toml herdr/config.toml; do
@@ -114,7 +116,7 @@ apply() (
   local test="$1"
   shift
   export REAL_PATH="$PATH"
-  PATH="$fake_bin:$PATH" HOME="$fixture_home" TMPDIR="$tmp/logs" \
+  PATH="$fake_bin:$PATH" HOME="$fixture_home" XDG_CONFIG_HOME="$fixture_home/.config" TMPDIR="$tmp/logs" \
     WRITE_TEST="$test" LIVE="$live" /bin/bash "$fixture/install.sh" "$@" > "$log" 2>&1
 )
 
@@ -129,7 +131,7 @@ state() {
 }
 
 apply normal -n || fail 'dry run failed'
-[[ ! -e "$primary" && ! -e "$reserve" && ! -e "$herdr" && ! -e "$fixture_home/.local/bin" ]] || fail 'dry run wrote files'
+[[ ! -e "$primary" && ! -e "$reserve" && ! -e "$herdr" && ! -e "$fixture_home/.config/herdr-core" && ! -e "$fixture_home/.local/bin" ]] || fail 'dry run wrote files'
 grep -Fq "merge codex/config.toml into $reserve/config.toml" "$log" || fail 'dry run omitted reserve settings'
 grep -Fq "$reserve/hooks.json" "$log" || fail 'dry run omitted reserve links'
 apply normal || fail 'initial install failed'
@@ -153,16 +155,27 @@ apply normal || fail 'first rerun failed'
 [[ "$(state "$reserve/config.toml")" == "$initial_reserve" && -z "$(find "$reserve" -name '*.bak*')" ]] ||
   fail 'first rerun changed reserve settings or backed up a correct link'
 
-# The Herdr app's repos layout: its main layout with repo-spaces in place of the
-# spaces part of the sheet-side sidebar, and 4 px terminal padding everywhere.
+# Build from main on every install. A failed render must keep the last good layout.
 layouts="$fixture_home/.config/herdr-app/layouts"
 mkdir -p "$layouts"
 printf '%s\n' '{"terminal_padding": [0, 0], "panes": [{"id": "spaces", "content": {"mod": "sheet-side", "props": {"part": "spaces"}}},
-  {"id": "term", "terminal_padding": [2, 2]}]}' > "$layouts/main.json"
+  {"id": "sidebar", "children": [{"id": "sidebar-footer"}]}, {"id": "term", "terminal_padding": [2, 2]}]}' > "$layouts/main.json"
 apply normal || fail 'install with a Herdr app layout failed'
 jq -e '[.. | objects | select(.id == "spaces") | .content] == [{"mod": "repo-spaces"}]
+  and [.panes[1].children[].id] == ["vitals", "sidebar-footer"]
+  and .panes[1].children[0].content.mod == "vitals"
   and ([.. | objects | .terminal_padding? // empty] | unique) == [[4, 4]]' "$layouts/repos.json" > /dev/null ||
-  fail 'the repos layout lacks repo-spaces or the 4 px padding'
+  fail 'the repos layout lacks repo-spaces, vitals or the 4 px padding'
+cp "$layouts/repos.json" "$tmp/logs/repos.json"
+apply normal || fail 'install with an existing repos layout failed'
+cmp "$layouts/repos.json" "$tmp/logs/repos.json" || fail 'repeat install changed the repos layout'
+printf '%s\n' '{"id":"spaces","content":{"mod":"sheet-side","props":{"part":"spaces"}}}' > "$layouts/main.json"
+if apply normal; then fail 'accepted a layout without a sidebar footer'; fi
+cmp "$layouts/repos.json" "$tmp/logs/repos.json" || fail 'bad main layout replaced the last good layout'
+rm "$layouts/main.json"
+templates="$fixture_home/.config/herdr-core/templates"
+cmp "$fixture/herdr-core/templates/claude-worker.md" "$templates/claude-worker.md" || fail 'missing Herd worker template'
+[[ ! -e "$templates/claude-worker.md.bak" ]] || fail 'repeat install backed up an unchanged Herd template'
 
 cat > "$fake_bin/codex" << 'BASH'
 #!/usr/bin/env bash

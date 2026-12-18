@@ -30,9 +30,14 @@
 # them the saved sessions of this folder, and runs _cs_here: Enter starts a
 # profile in this folder, with every other arg for claude, as Enter on a folder
 # of cs does, and resumes a session as cs does. Esc starts nothing. The Herdr
-# app runs it from the + of a sidebar row. here and config are names of cs
-# options, so --here and --config never select ~/.claude-here or
-# ~/.claude-config: use --config <path> for such a home.
+# app runs it from the + of a checkout or folder row and from its popup's Saved
+# sessions row. --here --start <id> starts the
+# profile of that id at once, as Enter on its row does, with no fzf.
+# --list profiles prints the rows of that limits block, and --list repos the
+# repos of cs, as TSV for the Herdr app: see _cs_list_profiles and
+# _cs_list_repos. here, config, list and start are names of cs options, so
+# those flags never select ~/.claude-here and the like: use --config <path>
+# for such a home.
 # Two settings, exported in ~/.zshrc or set before the command: CS_LAYOUT is
 # tree, the default, for each repo, which the right arrow opens to its branches
 # and their sessions and the left arrow closes, or flat for the checkouts, then
@@ -48,11 +53,15 @@ cs() {
   if [[ -n ${CODEX_HOME-} && ( ${CODEX_HOME:a} == "$HOME/.codex-reserve" || $CODEX_HOME -ef $HOME/.codex-reserve ) ]]; then
     local -x CODEX_HOME=$HOME/.codex
   fi
-  local src="$HOME/.local/src" layout=${CS_LAYOUT:-tree} query out key acct home here REPLY
+  local src="$HOME/.local/src" layout=${CS_LAYOUT:-tree} query out key acct home here list start REPLY
   local -a args
   while (( $# )); do
     case $1 in
       --here) here=1 ;;
+      --list) [[ ${2-} == (profiles|repos) ]] || { print -u2 'cs: --list takes profiles or repos'; return 1; }
+        list=$2; shift ;;
+      --start) (( $# > 1 )) && [[ -n $2 ]] || { print -u2 'cs: --start needs a profile'; return 1; }
+        start=$2; shift ;;
       --config) (( $# > 1 )) && [[ -n $2 ]] || { print -u2 'cs: --config needs a path'; return 1; }
         home=$2; shift ;;
       --config=?*) home=${${1#--config=}/#\~/$HOME} ;;
@@ -76,6 +85,15 @@ cs() {
   fi
   # The profile that a flag chose: the default home has an empty account.
   local chosen=${acct:-${home:+default}}
+  case $list in
+    profiles) _cs_list_profiles "$chosen"; return ;;
+    repos) _cs_list_repos; return ;;
+  esac
+  if [[ -n $start ]]; then
+    [[ -n $here ]] || { print -u2 'cs: --start needs --here'; return 1; }
+    _cs_here_start "$start" "$chosen" "$@"
+    return
+  fi
   if [[ -n $here ]]; then _cs_here "$chosen" "$@"; return; fi
   [[ ${1-} == -* ]] || { query=${1-}; (( $# )) && shift; }
   local -a dirs=("$src"/*/*/*(N/)) f info=(${=CS_BRANCH_INFO-}) known=(base merged pr) bad opts reply
@@ -264,6 +282,27 @@ _cs_here() {
   _cs_open "$f[1]" "$f[2]" "$f[3]" "$f[4]" "$pick" "$fixed" "$@"
 }
 
+# cs --here --start: Enter on the profile row with the id $1 of cs --here, with
+# no picker: it starts that profile in this folder, with the other args for
+# claude. As in cs --here, the profile $2 that a flag chose has a row even when
+# it is not logged in. An id with no row starts nothing and returns 1.
+_cs_here_start() {
+  emulate -L zsh
+  local id=$1 chosen=$2 tmp
+  local -a ids
+  shift 2
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/cs.XXXXXX") || return 1
+  {
+    _cs_prepare $tmp "$chosen" _cs_here_key
+    _cs_limits $tmp
+    ids=(${${(f)"$(<$tmp/limits)"}%%$'\t'*})
+  } always {
+    _cs_cleanup $tmp
+  }
+  (( ${ids[(Ie)$id]} )) || { print -u2 "cs: $id is not a profile of cs --here"; return 1; }
+  _cs_open n "" "$PWD" "" "$id" "" "$@"
+}
+
 # The picker of cs --here, from the limits and rows of its folder $1, as fzf
 # reads it, with the fields of cs: kind, target, text, folder and account. The
 # file items holds the column titles, each profile, of kind n, then the titles
@@ -324,6 +363,77 @@ _cs_here_key() {
       [[ -z $FZF_QUERY && $FZF_POS == "$old" ]] && acts+="+pos($(<$dir/at))"
       print -r -- "$acts" ;;
   esac
+  return 0
+}
+
+# cs --list profiles: the rows of the limits block of cs --here, from the saved
+# limits, with no refresh, one line each with tab-separated fields: id, name,
+# tool (claude, codex or agy), 5h used, week used and resets as the block shows
+# them, - for none, then 1 on the row that cs --here selects, with the profile
+# $1 that a flag chose, else 0. The second pool of agy has an empty id, as
+# nothing starts it alone, and the tool agy.
+_cs_list_profiles() {
+  emulate -L zsh
+  local tmp pick line shown tool picked REPLY
+  local -a limits f
+  tmp=$(mktemp -d "${TMPDIR:-/tmp}/cs.XXXXXX") || return 1
+  {
+    _cs_prepare $tmp "$1" _cs_here_key
+    _cs_limits $tmp
+    _cs_pick $tmp
+    _cs_chosen $tmp
+    pick=$REPLY
+    _cs_limit_rows $tmp all
+    for line in $limits; do
+      _cs_limit_cells "$line"
+      picked=0
+      [[ -n $f[1] && $f[1] == "$pick" ]] && picked=1
+      print -r -- "$f[1]"$'\t'"$shown"$'\t'"${(L)tool:-agy}"$'\t'"${${f[2]:+$f[2]%}:--}"$'\t'"${${f[4]:+$f[4]%}:--}"$'\t'"$REPLY"$'\t'$picked
+    done
+  } always {
+    _cs_cleanup $tmp
+  }
+}
+
+# cs --list repos: each repo of ~/.local/src in the order of the tree of cs,
+# the pinned ones first in the order of _cs_pins, one line each with
+# tab-separated fields: <owner>/<repo>, its name, the folder to open, which is
+# its primary clone or else its first checkout, and 1 when it is pinned, else
+# 0. ~/.dotfiles is the primary clone of the repo of its origin, whose
+# worktrees go in ~/.local/src. It comes last unless pinned, or in the place of
+# that repo once ~/.local/src has a worktree of it.
+_cs_list_repos() {
+  emulate -L zsh
+  local src=$HOME/.local/src dots=$HOME/.dotfiles k r REPLY
+  local -a dirs=("$src"/*/*/*(N/)) f keys reply
+  local -A paths pinned
+  # The first checkout of each repo in the tree is its primary clone, if any.
+  if (( $#dirs )); then
+    for r in ${(0)"$(_cs_rows "$src" tree "" "" "${dirs[@]}" < /dev/null)"}; do
+      f=("${(@ps:\t:)r}")
+      [[ $f[1] == c ]] || continue
+      k=${${f[2]#$src/}:h}
+      [[ -z $paths[$k] ]] || continue
+      paths[$k]=$f[2]
+      keys+=($k)
+    done
+  fi
+  if [[ -d $dots/.git ]] && r=$(git -C $dots remote get-url origin 2>/dev/null); then
+    k=${(j:/:)${(s:/:)${${r%.git}//:/\/}}[-2,-1]}
+    if [[ $k == ?*/?* ]]; then
+      (( ${keys[(Ie)$k]} )) || keys+=($k)
+      paths[$k]=$dots
+    fi
+  fi
+  _cs_pins
+  for k in $reply; do
+    [[ -n $paths[$k] ]] || continue
+    pinned[$k]=1
+    print -r -- "$k"$'\t'"${k:t}"$'\t'"$paths[$k]"$'\t'1
+  done
+  for k in $keys; do
+    [[ -z $pinned[$k] ]] && print -r -- "$k"$'\t'"${k:t}"$'\t'"$paths[$k]"$'\t'0
+  done
   return 0
 }
 
@@ -425,7 +535,7 @@ _cs_launch_agent() {
   if [[ $agent == (codex|codex-reserve) ]]; then
     # A resume can restore a saved "never" policy over the config.toml default.
     set -- --ask-for-approval=on-request "$@"
-    [[ -n ${HERDR_ENV-} ]] && set -- --no-daemon "$@"
+    [[ -n ${HERDR_ENV-} || -n ${HC_TERMINAL_ID-} ]] && set -- --no-daemon "$@"
   fi
   cd "$folder" && "$agent" "$@"
 }
@@ -1244,6 +1354,30 @@ _cs_limit_rows() {
   [[ -z $other ]] || limits+=("$other")
 }
 
+# The cells of the limits line $1 for the row kind $2, as the limits block and
+# cs --list profiles show them, into the locals of the caller: f from
+# _cs_fields; shown, the name; tool, Claude, Codex or Agy, empty for the second
+# pool of agy; and in REPLY the reset of the window with the higher percent,
+# the week when they are equal, or - with none. A one-field line in the preview
+# of a Codex or agy session belongs to its tool, also when _cs_limit_rows names
+# a tool that cs cannot start.
+_cs_limit_cells() {
+  emulate -L zsh
+  local c
+  _cs_fields "$1"
+  shown=${f[1]/#$HOME\//\~/}
+  (( $#f > 6 )) && shown='agy · Gemini'
+  tool=Claude
+  if _cs_agent "$f[1]"; then tool=Codex; [[ $f[1] == agy ]] && tool=Agy
+  elif (( $#f == 1 )) && [[ $2 == x ]]; then tool=Codex
+  elif (( $#f == 1 )) && [[ $2 == a ]]; then tool=Agy; fi
+  if [[ -z $shown ]]; then shown='Claude/GPT' tool=; fi
+  # Empty fields of a window sort below every percent.
+  c=$f[3]
+  [[ -n $f[4] ]] && (( f[4] >= ${f[2]:--1} )) && c=$f[5]
+  if [[ -n $c ]]; then _cs_span $(( c - EPOCHSECONDS )); else REPLY=-; fi
+}
+
 # RESETS is the reset of the window with the higher percent, the week when
 # they are equal. AGE shows when a value is older than 15 minutes. A narrow
 # preview gives up RESETS, then AGE, then the longer usage headings and
@@ -1268,24 +1402,11 @@ _cs_limits_block() {
     [[ $2 == r ]] && _cs_agent "$pick" && pick=
   fi
   for line in $limits; do
-    _cs_fields "$line"
-    shown=${f[1]/#$HOME\//\~/}
-    (( $#f > 6 )) && shown='agy · Gemini'
+    _cs_limit_cells "$line" "$2"
     # Each name has room for the dot of its tool. The second pool of agy has no
-    # dot, and lines up under the name of the first. A one-field line in the
-    # preview of a Codex or agy session belongs to its tool, also when
-    # _cs_limit_rows names a tool that cs cannot start.
-    tool=Claude
-    if _cs_agent "$f[1]"; then tool=Codex; [[ $f[1] == agy ]] && tool=Agy
-    elif (( $#f == 1 )) && [[ $2 == x ]]; then tool=Codex
-    elif (( $#f == 1 )) && [[ $2 == a ]]; then tool=Agy; fi
-    if [[ -z $shown ]]; then shown='Claude/GPT' tool=; fi
+    # dot, and lines up under the name of the first.
     ids+=("$f[1]") names+=("  $shown") tools+=("$tool") session+=("$f[2]") week+=("$f[4]")
     (( ${(m)#shown} + 2 > nw )) && nw=$(( ${(m)#shown} + 2 ))
-    # Empty fields of a window sort below every percent.
-    c=$f[3]
-    [[ -n $f[4] ]] && (( f[4] >= ${f[2]:--1} )) && c=$f[5]
-    if [[ -n $c ]]; then _cs_span $(( c - EPOCHSECONDS )); else REPLY=-; fi
     resets+=("$REPLY")
     (( $#REPLY > tw )) && tw=$#REPLY
     if [[ -n $f[6] ]]; then

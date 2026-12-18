@@ -1,6 +1,6 @@
 # ~/.local/src
 
-This folder holds each git checkout on this Mac: each primary clone and each worktree. The rules for agents are in [src/AGENTS.md](../src/AGENTS.md), which `install.sh` copies to `~/.local/src/AGENTS.md`. Agents do not read this file. The rules in that file hold for people too, such as: never switch the branch in a checkout, and never delete or move a worktree folder by hand.
+This folder holds each primary clone and worktree on this Mac. `install.sh` copies [the agent rules](../src/AGENTS.md) to `~/.local/src/AGENTS.md`. Stay on the branch for each checkout. Use Worktrunk to remove a worktree. Never move or delete its folder by hand.
 
 ## Layout
 
@@ -26,12 +26,15 @@ wt switch pr:123                  # worktree of the branch of pull request 123
 wt switch ^                       # go to the primary clone
 cs                                # choose a checkout or resume a session
 wt list                           # each worktree of this repo and its state
-wt remove                         # remove this worktree, and its branch when merged
+wt remove --no-delete-branch      # remove this worktree and keep the branch
+wt remove --delete-branch         # also delete the branch if merged
 wt merge                          # squash into the local default branch, then remove the worktree
 ls -d ~/.local/src/*/*/*/         # each checkout on this Mac
 ```
 
 In [cs](../README.md#cs), select a repo to see its checkouts or a checkout to see its changes and recent commits. Ctrl-T opens a shell in the selected folder. Run `exit` to return to the shell that started `cs`.
+
+Agents skip cleanup unless you ask. After a merge, you can request a pull in the primary clone, removal of the worktree or both. Removal keeps the local branch unless you also ask to delete it. One request can cover all three actions.
 
 ## Upkeep
 

@@ -7,7 +7,7 @@ My agent setup, Claude Code first. I build and tune it in Claude Code. Codex and
 
                         Opus 5.5 · high · main session
                                       |
-        one flow for every task: understand, plan, build, check, review by size,
+      understand, plan dependent steps, build, check, review by risk and size,
                     report. A small task skips the plan.
                                       |
           +-------------------+-------+-----------+-------------------+
@@ -17,14 +17,14 @@ My agent setup, Claude Code first. I build and tune it in Claude Code. Codex and
    Opus 5.5 · medium  Fable 5.2 · high    Opus 5.5 · high     Opus 5.5 · xhigh
           |                   |                   |                   |
    facts before a       1-5 tickets for     builds a ticket   checks claims on
-  question to you      work with 2+ parts    or a task       a plan or a costly
+  question to you      dependent steps      or a task       a plan or a costly
      read-only                                                 diff, read-only
           |                   |                   |                   |
           +-------------------+-------+-----------+-------------------+
                                       |
-              main session runs the checks and the full tests,
-      a reviewer sized to the change: none when trivial, deep for a plan,
-                 one fix round, a report, and never a score
+             main session checks the diff and tests code changes,
+     independent review for normal changes, deep review for plans or risk,
+                    one fix round and a short report
 
     Opus 5.5 · high     researcher for the web, designer for UX and UI,
                         reviewer for correctness and code design
@@ -37,7 +37,7 @@ My agent setup, Claude Code first. I build and tune it in Claude Code. Codex and
 
 ## Claude Code first
 
-- `claude/` is the reference. A change starts there, and each other tool copies it in its own syntax. Until a tool copies it, that tool keeps its earlier text: the review by size and its Stop hook, `plan-build.md`, the reviewer's two passes and deep mode, and the rules that `CLAUDE.md` dropped because a hook or a tool already gives them are in `claude/` only for now.
+- `claude/` is the reference. All three tools share [the plan guide](claude/plan-build.md) and [the review guide](claude/review.md). The review hook and the last section of the review guide apply only to Claude Code.
 - Claude's ask list is the starting point for the other tools. See [Safety](#safety) for the Codex exceptions.
 - All three tools have `scout`, `worker`, `verifier`, `planner`, `researcher`, `designer`, `reviewer` and `browser`. Only Claude Code has `clerk` and lets a subagent start another agent.
 - Each tool gives each role its analogous model:
@@ -94,7 +94,8 @@ cd setup
 - Copies `src/AGENTS.md` into `~/.local/src`, and merges `worktrunk/config.toml` into `~/.config/worktrunk/config.toml`.
 - Merges `herdr/config.toml` into `~/.config/herdr/config.toml`, and copies `herdr/status.sh` beside it. Run `herdr server reload-config` to load it in a running herdr. Copies the `repo-label` plugin into `~/.config/herdr/plugins` and links it: each workspace in `~/.local/src/<owner>/<repo>/<folder>` gets the label `<repo>`, not herdr's `main` or branch folder. When the workspace leaves `~/.local/src`, it gets herdr's label for its folder again. A name you give a workspace stays. The plugin also lists the agent sessions of each workspace under its branch in the spaces list, one row each with its state symbol and the title that the agent sets, such as the Claude Code session title, and up to 4 rows, the last `+N more`. It puts each title in the top border of its pane, and the config frames a lone pane too so that it has one; a name you give a pane with `herdr pane rename` stays. It keeps the workspaces of one repo together in the list, and one you drag out of its block goes back. A title changes when its session changes state, such as at the end of a turn, because herdr runs no plugin hook when only a title changes. herdr groups only the workspaces that `herdr worktree` opens, so the plugin does this in place of collapsible groups. `herdr plugin disable local.repo-label` turns it off.
 - Installs [agy detection rules](herdr/agent-detection/agy.toml) for compact approval prompts. The local manifest replaces the upstream one. After an update, run `herdr server reload-agent-manifests`. See [Herdr issue 6141](https://github.com/herdrdev/herdr/issues/6141).
-- Copies `herdr-app/` into `~/.config/herdr-app` for the Herdr desktop app, a separate program from herdr, and makes its `repos` layout from the app's own `main` layout, with the `repo-spaces` sidebar mod in place of the spaces list. The app must have started once, so that `main` is there; then each install makes the layout again, and the app's updates to `main` reach it. In that sidebar, each repo in `~/.local/src` is a row that folds, with its spaces under it and each agent session under its space, with its state and its live title. Unnamed local spaces that each have a session share a row when they would read the same: by checkout in a repo, else by root folder and branch. A top-level row with sessions folds with its arrow. The `+` at the right of each repo row and top-level row opens `cs --here` there, in a new tab of the row's space: in the repo's `main` (or `master`) checkout, else its first, or in the row's folder. A folded repo shows its most urgent state and its session count, and a space that you move out of its repo goes back. It has no machine headers, no git ahead and behind counts, and no drag. Show the layout once with `herdr-app do layout.switch '{"name":"repos"}'`. Agents that you start in herdr do not show in the app, and the other way around.
+- Copies the [Herdr desktop mods](herdr-app/mods/) and builds the [`repos` layout](#herdr-desktop-app) from the app's own `main` layout.
+- Copies [Herd templates](herdr-core/templates/) into `~/.config/herdr-core/templates` or the corresponding folder under `XDG_CONFIG_HOME`.
 - On macOS, writes the managed-hooks-only policy from `codex/requirements.toml` as an ordinary preference. [Codex requires a forced preference](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/config/src/loader/macos.rs#L161-L187) to enforce it.
 - Fetches Emil Kowalski's skills into `~/.local/share/emil-kowalski-ui-skills` and the UI UX Pro Max skill into `~/.local/share/ui-ux-pro-max`, each pinned to one commit: the copies that the `ui-refs` skill reads. It fetches a copy again only when its pin in `install.sh` changes.
 
@@ -119,7 +120,8 @@ bin/agent-browser  → ~/.local/bin/         runs the real agent-browser: at mos
 src/AGENTS.md      → ~/.local/src/         rules for agents: layout, branch names and worktrees
 worktrunk/         → ~/.config/worktrunk   the worktree path for that layout, merged
 herdr/             → ~/.config/herdr       theme, tab bar, host vitals, repo labels and session titles for herdr, config merged
-herdr-app/         → ~/.config/herdr-app   spaces by repo with session titles for the Herdr desktop app, layout made from its own
+herdr-app/         → ~/.config/herdr-app   desktop session tree, launcher and system usage
+herdr-core/        → ~/.config/herdr-core  worker and reviewer templates for Herd
 docs/                                      the cs demo, its VHS tape, and local-src.md, the ~/.local/src notes for people
 AGENTS.md                                  rules for an agent that edits this repo
 .githooks/commit-msg                       Conventional Commits subject, 72 characters at most
@@ -133,26 +135,26 @@ Every tool gets the same short core:
 
 - Do exactly what you ask, at the quality a strict senior reviewer would approve.
 - Favor clear code. Share logic that must stay in sync. Check callers, configuration and public contracts before removing obsolete code or dependencies.
-- Check the smallest thing while working, then run the repo's checks on the changed files and its full test suite.
+- Check answers, analysis and reviews against their sources without editing. For code changes, run the full CI test suite. Limit lint, format and type checks to the affected files.
 - Follow the repo's test rule. When it has none, add a test for each bug fix and each new branch of logic, where the repo keeps tests of that kind, through the public interface.
-- Do each step, also outside the repo, and stop only at a critical step: data that nothing can bring back, money, a production or shared system, something sent as you, credentials or access, or what only you have.
+- Make routine, reversible choices and leave unrelated bugs alone. Ask only for a required approval, a step only you can take or an important decision without a safe default.
 - Reply in ASD-STE100 Simplified Technical English, with evidence and no bold.
-- Run one flow for every task: understand, plan, build, check, review, report. A small task skips the plan. A defect left after one fix round goes first in the report. Claude Code reviews by size: a trivial change gets no review, each other change one `reviewer`, and a plan or a costly change a deep `reviewer` and a `verifier`, and a Stop hook asks once for the review when a change past trivial has none. The other tools still give each diff one `reviewer`, except a typo or comment fix.
+- Build simple changes directly. For complex work, start workers on open tickets once their dependencies pass. Resume with the remaining tickets. Check the whole diff before any requested commit. Report any remaining defect first.
 - Start a workflow, loop or cloud task only when you ask, with 3 retry rounds at most.
 
 Git:
 
 - Reads are free. Git writes and pull requests need your request. One request to commit or push covers a run of work. A request to merge a branch also lets Codex fetch that branch without forcing updates or pruning refs. Other writes need their own request.
 - An agent changes the branch in the session's folder or makes a worktree only when you ask.
-- Agents and subagents work in the session's folder and branch, and an agent tells you when work needs its own branch. Claude also denies worktree isolation.
+- Agents and subagents stay in the current checkout. After a merge, explicitly request a pull in the primary clone, worktree removal or both. Removing a worktree keeps the branch unless you also request its deletion.
 - Codex sets `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR` and `GIT_MERGE_AUTOEDIT` for its shell, so an agent's git command never waits in an editor. The Codex desktop app writes Conventional Commit messages and pull request text with no generated-by or co-author line. These settings control only the text that the model writes: the app can still add its own `Co-authored-by` trailer.
 
 ## Worktrees
 
-- Each clone and worktree is in `~/.local/src/<owner>/<repo>/<branch>`. The primary clone is the folder of the default branch, such as `main`, and stays on it.
+- Keep checkouts in `~/.local/src/<owner>/<repo>/<folder>`. Keep the primary clone on the default branch, such as `main`.
 - Worktrunk makes each worktree there: `wt switch -c feat/oauth-refresh` makes `feat-oauth-refresh/`.
 - Branch names are `<type>/<slug>`: a Conventional Commits type, then 2 to 5 lowercase words in kebab-case.
-- An agent opens as few pull requests as possible. It puts all the work you give it in a checkout, of any type or area, on that branch for one pull request. It suggests a second branch or pull request only when you ask, or when the work is in another repo.
+- Agents keep related work in this checkout on one branch for one pull request. They skip offers to split it.
 - When you ask an agent in a checkout or a repo folder for a new worktree, it makes the worktree with `wt switch -c` and does no work in it. It gives you one command that starts a session there with the same Claude Code account, then a kickoff prompt, with a handoff document when the conversation has context that the new session needs.
 
 ### cs
@@ -160,13 +162,14 @@ Git:
 Run `cs` from any folder to search by repo, branch, tool or title. You can type, change profiles, resize or press Esc while the list loads. Wait for the column headers to select a row. A single match for `cs <query>` opens directly.
 
 - Enter starts the selected tool in a repo or checkout, resumes a saved session in its own account or focuses a live pane inside Herdr. Ctrl-G starts primary Codex in a folder. Ctrl-T opens a shell there. Run `exit` to return to your original shell.
-- For both Codex accounts, `cs` passes `--ask-for-approval=on-request` on start and resume. This overrides a saved `never` policy. In Herdr, `cs` also passes `--no-daemon` for local Codex sessions. Focusing a live pane keeps its current settings.
+- For both Codex accounts, `cs` passes `--ask-for-approval=on-request` on start and resume. This overrides a saved `never` policy. In the Herdr TUI and desktop app, `cs` also passes `--no-daemon` so each local Codex session keeps its own terminal identity. Focusing a live pane keeps its current settings.
 - Right expands a repo or checkout. Left closes it. Ctrl-S pins or unpins a repo. The order in `~/.local/state/cs/pins` comes first, then repos with blocked or completed sessions, then the most recently used repos.
 - Ctrl-/ toggles the preview. It shows usage and the selected repo's worktrees, checkout changes and commits, or session details. It sits beside the list at 150 columns, underneath in narrower windows and hides below 18 lines.
-- Tab and Shift-Tab cycle through Claude profiles, Codex accounts and agy when there are at least two choices. Choose directly with `cs --work` for `~/.claude-work`, `cs --config <existing folder>`, `cs --codex`, `cs --codex-reserve` or `cs --agy`. A Claude profile with the same name takes precedence, but `here` and `config` are `cs` options: use `cs --config <path>` for `~/.claude-here` or `~/.claude-config`. An unavailable `--codex-reserve` stops the picker. Other arguments go to Claude.
+- Tab and Shift-Tab cycle through Claude profiles, Codex accounts and agy when there are at least two choices. Choose directly with `cs --work` for `~/.claude-work`, `cs --config <existing folder>`, `cs --codex`, `cs --codex-reserve` or `cs --agy`. A Claude profile with the same name takes precedence, but `here`, `config`, `list` and `start` are reserved. Use `cs --config <path>` for a profile with one of those names. An unavailable `--codex-reserve` stops the picker. Other arguments go to Claude.
 - The initial choice is the Claude profile with the lowest peak usage across the five-hour and weekly windows. `default` means `~/.claude`. Tab or a flag fixes the choice. A saved Claude session keeps its profile unless you select a different Claude home. In that case `cs` copies its transcript, subagents and tool results to that home. The original stays. A newer copy stays in place and a conflicting copy stops the resume.
 - Each session title and profile name starts with a dot in the color of its tool: orange for Claude, light blue for Codex and blue for agy. A search for a tool or account name, such as `codex-reserve`, finds its sessions, and ACCT shows `reserve` for the second Codex account.
-- `cs --here` works in any folder. It lists the profiles and tools with their usage, with the cursor on the profile that `cs` would preselect or that a flag selects. Under them, SESSIONS lists the saved Claude, Codex and agy sessions of that folder itself, newest first, up to 30 of each tool, also when the folder is not a Git checkout. Usage refreshes while it is open, and the cursor follows the new preselection until you move it. Enter on a profile starts it in the current folder, with any other arguments for Claude. Enter on a session resumes it as `cs` does, and Tab picks the profile of a Claude session. Esc, or nothing to pick, starts nothing. The `+` on a Herdr desktop app sidebar row runs it.
+- `cs --here` works in any folder. It lists the profiles and tools with their usage, with the cursor on the profile that `cs` would preselect or that a flag selects. Under them, SESSIONS lists the saved Claude, Codex and agy sessions of that folder itself, newest first, up to 30 of each tool, also when the folder is not a Git checkout. Usage refreshes while it is open, and the cursor follows the new preselection until you move it. Enter on a profile starts it in the current folder, with any other arguments for Claude. Enter on a session resumes it as `cs` does, and Tab picks the profile of a Claude session. Esc, or nothing to pick, starts nothing. Use `cs --here --start <id>` to launch a listed profile directly. An unknown ID starts nothing.
+- `cs --list profiles` prints tab-separated profile IDs, labels, tools, cached usage, reset times and the preselection flag. `cs --list repos` prints the owner and repository, name, checkout path and pin flag. It includes `~/.dotfiles` when it has an origin.
 
 ![The picker shows example usage, expands a repo and checkout, finds a login session and opens its folder in a shell.](docs/cs.gif)
 
@@ -203,16 +206,28 @@ To make the demo again after a change to `cs`, run `vhs docs/cs.tape` from the r
 
 - `~/.local/src/AGENTS.md` has the rules for agents, and [docs/local-src.md](docs/local-src.md) the notes for people, with the `wt` commands and cleanup. Claude Code reads it in each session under `~/.local/src`, because `claude/settings.json` loads `AGENTS.md` together with `CLAUDE.md`.
 
+### Herdr desktop app
+
+Start the app once, then run `./install.sh` and select the layout with `herdr-app do layout.switch '{"name":"repos"}'`. Each install rebuilds the layout from `main`. It needs one `sheet-side` spaces block and one `sidebar-footer` in a children array. If rendering fails, the previous layout stays in place. The desktop app and the Herdr TUI have separate sessions.
+
+The `repos` sidebar groups sessions by the repository and checkout of each session's current folder. Other local sessions appear under their folder and branch. Remote spaces stay separate. Each session shows its tool, title, state and the child terminals it started through `hc`. Claude Code's internal subagents do not use terminals.
+
+- Click a repository, checkout or folder to fold its rows. Click the waiting count or choose “Next waiting agent” (`repo-spaces.next-waiting`) to visit blocked agents first, then finished agents.
+- Use `+` in the header to filter repositories or open an empty space. Pinned repositories come first. Use `+` on a repository to list its checkouts. A dot marks an open checkout.
+- Select a checkout to see profiles, cached five-hour and weekly usage, and reset times. Select a profile to start it in a new space. Choose “Saved sessions” or use `+` on a checkout or folder to open `cs --here`.
+- Use the branch button or “New worktree” to enter a `<type>/<slug>` branch name. Select a profile to create the worktree with Worktrunk and start the session there. The terminal can ask for approval to run repository hooks. Esc goes back one step.
+- The line above the footer shows CPU use, RAM use and free disk space. It refreshes every five seconds while the window is visible. A narrow sidebar uses shorter labels or three bars.
+
 ## Subagents
 
 - `scout`: finds the facts before a question to you. Read-only.
 - `worker`: does delegated work: research, search, multi-step tasks and code changes.
 - `verifier`: checks finished work claim by claim, with no bias to find problems. One line per claim, then a verdict. One `verifier` checks the whole diff of a plan. Without a plan, one starts only when a mistake is costly: a schema or stored data, money, login or permissions, concurrency, or an API that others use.
-- `planner`: writes 1 to 5 tickets when the work has two or more parts, and a fresh `worker` builds each one. Tickets that share no file and wait for no open ticket run at the same time. In each tool the planner writes its plan file in `~/.local/state/plans` itself, and the main session shows you the plan path and its tickets.
+- `planner`: writes 1 to 5 tickets for complex work with dependent steps, and a fresh `worker` builds each one. Tickets that share no file and wait for no open ticket run at the same time. In each tool the planner writes its plan file in `~/.local/state/plans` itself, and the main session shows you the plan path and its tickets.
 - `clerk`: Claude only. One narrow task on Haiku 5.5, such as a summary, a list or a count.
 - `researcher`: answers one question from the web and current docs, and gives each fact with its URL and the date of the source. Read-only.
 - [`designer`](claude/WORKFLOWS.md#prompts-to-copy) compares UX or UI options and recommends a flow and checks. Give it the task, constraints, evidence and any visual direction from the user or product. The main session includes the chosen flow and checks in the plan or implementation brief.
-- `reviewer` finds bugs and code design defects without making changes. Each bug needs a reachable input or state. Each design finding needs evidence of a cost in the source and a simpler alternative that preserves behavior. Claude Code starts a reviewer for changes past 2 files or 30 lines. For a plan or a costly change, it uses `depth: deep`, which requires a failing run for each confirmed bug. The reviewer checks fixes once as `FIXED` or `OPEN`. The other tools review each final diff except a typo or comment fix.
+- The `reviewer` checks the specified revision, patch or working tree. Plans and high-risk changes get a deep review and a `verifier` at any size. Otherwise, a typo or comment fix, or a change of at most two files and 30 lines total, needs only the main agent's review. Other changes get one `reviewer`. Each agent that reported a problem checks its fixes once.
 - `browser`: checks a web page or app in a real browser with the `agent-browser` CLI, and gives PASS or FAIL for each expected result. It changes no code.
 - In Claude Code, `scout`, `planner` and `reviewer` can start a `clerk`, and `worker` and `verifier` a `clerk` or a `browser`. The `nested-agents.sh` hook refuses any other agent type and any `model` override, and refuses a `model` or `effort` override on the `planner`, which always runs on Fable. A `clerk`, `researcher`, `designer` or `browser` starts nothing.
 - The parent gives subagents wide reads, big split changes and reviews, and checks each diff they return. The final review reads the diffs of plan tickets.
@@ -222,7 +237,7 @@ To make the demo again after a change to `cs`, run `vhs docs/cs.tape` from the r
 
 - Claude, Codex and Grok have approval rules for operations such as resets, history rewrites and force pushes. The session policy determines which prompts you see.
 - Both Codex accounts default to `danger-full-access`. [cs](#cs) leaves the sandbox setting to Codex. With `on-request`, you can approve commands from the main session and its subagents, including commands outside Git. With `never`, Codex rejects a command that requires a prompt.
-- Ordinary clones, fetches, pulls, merges, pushes, `wt switch` and `wt remove` have no extra Codex rule prompt. Git writes and worktree changes still need your request. Git still runs checkout hooks. Worktrunk can ask you to approve project hooks, and [removing a worktree](https://worktrunk.dev/remove/) can delete its merged local branch.
+- Ordinary clones, fetches, pulls, merges, pushes, `wt switch` and `wt remove` have no extra Codex rule prompt. Git writes and worktree changes still need your request. Git still runs checkout hooks. Worktrunk can ask you to approve project hooks, and [removing a worktree](https://worktrunk.dev/remove/) with the agent's default `--no-delete-branch` keeps its local branch.
 - The [Codex rules](codex/rules/git.rules) prompt for commands such as `git pull --rebase`, `git push --delete`, `wt remove --force` and `wt -y switch`. They match exact leading words. A flag after a branch name or an unlisted combination of flags can go unprompted. With the CLI installed, run `bash tests/codex-git-rules.sh` to check the rules without running the commands under test.
 
 ## Why
@@ -241,7 +256,7 @@ Short text:
 - STE and no bold: one meaning per word, and easy to scan.
 - `quiet` keeps a long passing log out of the context.
 - In Claude Code, the `bash-reads.sh` hook refuses a Bash command that prints a file through `cat`, `sed`, `head`, `tail` or `nl`, and tells the agent to use Read with a line range. The rule as text alone did not hold. A read that pipes into another command, such as `cat f | rg x`, is refused too, because `rg x f` does the same. A redirect to a file, a heredoc, `sed -i`, `tail -f`, a file under a temp folder and a command such as `git diff` still pass. It also catches a reader behind a path such as `/bin/cat`, behind `env`, `sudo`, `xargs` or another wrapper, in a subshell or after `&`, and one that takes its file by `<`. It is a nudge, not a boundary: its header lists what still gets past it.
-- One review round and one fix round, never a score: loops of review cost the most time.
+- The default is one review and one fix round. Ask explicitly for a score or an additional review.
 
 Subagents:
 
@@ -254,10 +269,12 @@ Subagents:
 
 ## Skills
 
-The 24 skills are in [skills/](skills/README.md), one copy for every tool:
+The 25 skills are in [skills/](skills/README.md), one copy for every tool.
 
-- `skills/my-skills/`: 16 skills that I wrote, or adapted from other skills, such as `wayfinder` and `handoff` from Matt Pocock's skills.
+- `skills/my-skills/`: 17 skills that I wrote, or adapted from other skills, such as `wayfinder` and `handoff` from Matt Pocock's skills.
 - `skills/vendored/`: 8 skills from upstream, each with its upstream `LICENSE`.
+
+In a Herdr desktop terminal, use `/herd <task>` in Claude Code or Grok, or `$herd <task>` in Codex. The [Herd skill](skills/my-skills/herd/SKILL.md) needs Python 3 and `hc`. It starts workers in separate terminals that share the checkout. The coordinator collects reports, follows up and reviews the whole change. Workers use the default Claude and Codex accounts even if the coordinator uses another profile. Codex workers use `gpt-6.3-astra`, `--no-daemon` and `-a never`.
 
 Use [Context Doctor](skills/my-skills/context-doctor/SKILL.md) to review project `AGENTS.md` files. Its default `checkup` is read-only. Use `treat` to trim existing instructions or `scaffold` to add missing guidance. Run `bash tests/context-doctor.sh` to test the skill.
 

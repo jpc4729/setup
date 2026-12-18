@@ -1,46 +1,25 @@
 # Workflows
 
-Say what you want. Claude runs one flow. Read the report.
+Say what you want. For a question, analysis, review or verification alone, Claude checks the sources and reports without edits.
 
 ## The flow
 
-The same flow for every task. A small task skips the plan.
+1. Claude reads the files you name and makes routine decisions. It asks only for missing approval, a step only you can take or a major choice only you can make with no safe default. It groups related questions and puts its pick first with `(recommended)`, the reason and the effect.
+2. Claude does simple work itself, even across files. For complex work with dependent steps, a `planner` writes tickets. Claude shows the plan path and tickets before it starts workers. If one ticket is enough, Claude does it directly. With `plan only`, it shows the plan or single ticket and stops.
+3. Claude starts one `worker` for each open ticket whose dependencies are done. It skips completed tickets on resume. A failed check goes back to the same worker. Claude investigates and continues while the evidence supports a safe next step.
+4. Claude reads the change, runs the smallest check that covers it and checks lint, formatting and types where relevant. For code changes, it also runs the full test suite as CI does.
+5. Claude always reviews the whole task diff. If you request a commit, the review comes first. It checks reported defects, fixes those in scope and sends the fixes back once.
+6. Claude gives the result, changes, checks and any risk or blocker. If a defect or a `not ready` verdict remains, it says so first.
 
-```
- you: "do X", or paste findings
-        |
-        v
-+----------------+   resolve ambiguity and make reversible
-| 1. Understand  |   choices within scope. Group questions
-+----------------+   that need your input or approval
-        |
-        v
-+----------------+   only for 2+ parts: planner writes
-| 2. Plan        |   1-5 tickets, Claude shows them
-+----------------+
-        |
-        v
-+----------------+   small: Claude does it
-| 3. Build       |   plan: a fresh worker per ticket, ready
-+----------------+   tickets at once, one retry in it
-        |            (fails twice: replan once, then stop)
-        v
-+----------------+   smallest check while working,
-| 4. Check       |   lint, format, types, full tests at the end
-+----------------+
-        |
-        v
-+----------------+   by size: trivial none; normal 1 reviewer;
-| 5. Review      |   plan or costly: deep reviewer + 1 verifier;
-+----------------+   reproduce bugs, check design in the source
-        |            1 fix round, re-checked. A Stop hook asks
-        |            for review. No scores, no loops.
-        |
-        v
-+----------------+   changes, checks, findings,
-| 6. Report      |   at most 3 lessons
-+----------------+
-```
+## Who reviews a change
+
+The first matching rule applies.
+
+- Large changes get a deep `reviewer` and a `verifier`. This includes a planned change or any change to a schema, stored data, money, login, permissions, concurrency or an API others use, even in one line.
+- Trivial changes need only Claude's own review. These are typo or comment fixes, or changes to at most 2 files and 30 lines in total.
+- Normal changes get one `reviewer`.
+
+The Stop hook can remind Claude to review a plan or a change over the size limit. It cannot tell when a small change is risky.
 
 ## What to type
 
@@ -55,15 +34,15 @@ eval a skill                  paste "Eval the skill <name>"
 stop after the plan           add "plan only"
 options before any work       add "ask first"
 proof for risky work          add "verify this"
-skip the review               add "no review"
+skip reviewer and verifier    add "no review"
 a bug hunt in the review      add "deep review"
 proof from Opus and Fable     add "verify this with two models"
 parts built in parallel       add "use workers"
+workers in Herdr terminals    /herd <task>
 cheap summaries or counts     add "use clerks"
 a second review               "review again"
 a bug                         /diagnose <symptom>
 a big, unclear idea           /wayfinder <idea>
-a question, no changes        add "Change nothing."
 see the app run               /run
 a recipe to prove changes     /verify-setup
 bugs in a diff or an area     "find bugs in <diff or path>"
@@ -74,7 +53,7 @@ Claude Code's bug review      /code-review
 simpler code                  /simplify
 write or fix a skill          /skills-claude
 review project AGENTS.md      /context-doctor checkup
-choose a UX or UI flow        "Ask designer to compare ways to <task>. Change nothing."
+choose a UX or UI flow        "Ask designer to compare ways to <task>."
 review changed UI             /ui-principles review --changed
 fix and recheck a screen      /ui-principles fix <path> and rate each attribute
 a rough prompt to sharpen     /sharpen-prompt <prompt>
@@ -92,7 +71,7 @@ Fill the `<...>` parts. A prompt that says to stop does only that. The others ru
 When the interaction is open, give `designer` the task, constraints, evidence and any visual direction from the user or product.
 
 ```text
-Ask designer how to let a visitor change a booking without losing the original slot if the new one is taken. Use <screen or file path> and <support report>. Compare the options, recommend a flow and give a check for that failure. Change nothing.
+Ask designer how to let a visitor change a booking without losing the original slot if the new one is taken. Use <screen or file path> and <support report>. Compare the options, recommend a flow and give a check for that failure.
 ```
 
 For example, a visitor has a 10 am booking and tries to switch to 11 am. Someone else takes 11 am before confirmation. The visitor should see that 10 am is still booked and be able to choose another time. If you proceed, Claude passes the chosen flow and checks into the plan or implementation brief.
@@ -122,9 +101,9 @@ Find and fix a bug:
 Review a branch before a pull request:
 
 ```text
-Review this branch against main. Adversarial review only: hunt for what breaks, and do not fix anything.
+Review this branch against main. Look for defects in the changes since the branches split.
 Each defect needs the input or state that breaks it. A risk no caller, input or stored data can reach is not a defect.
-Show me the list and stop.
+Report the defects in order of importance.
 ```
 
 Plan only, build later:
@@ -151,10 +130,10 @@ If this plan has no attack yet, stop and do that first, with the "Attack this pl
 
 Plans are in `~/.local/state/plans/<repo>/`.
 
-Answer a question, change nothing:
+Ask for evidence about the code.
 
 ```text
-How does <thing> work? Change nothing. Show the path:line evidence.
+How does <thing> work? Give the file and line number for each step.
 ```
 
 Risky change, with proof:
@@ -173,7 +152,7 @@ Check a page in a real browser:
 A long job toward one number:
 
 ```text
-/goal <number> reaches <target>, measured by <command>. Make one change at a time and measure after each. Revert a change that does not move the number. Do not delete a feature or a test. Stop after 50 turns. This goal overrides the "two fixes that do not help" stop.
+/goal <number> reaches <target>, measured by <command>. Make one change at a time and measure after each. Revert a change that does not move the number. Do not delete a feature or a test. Stop after 50 turns.
 ```
 
 Eval a skill:

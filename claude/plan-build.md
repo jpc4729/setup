@@ -1,11 +1,9 @@
 # Build a plan
 
-Step 3 of `CLAUDE.md` points here when the `planner` wrote a plan.
-
-- Give each ticket to a new `worker` when the tickets in its `After:` line are done (with no `After:` line, each ticket before it). Start the workers of all ready tickets in one message.
-- When they all return, run the check of each ticket yourself, and when two or more ran, also the repo's type check or build over all their files. Read the worker's report, not its diff.
-- When a worker returns for a decision, answer it in the same worker with SendMessage. When a check fails, send its output once the same way to the worker whose change caused it, or, when two changes conflict, to the worker of the later ticket.
-- When all checks of the batch pass, set each ticket's `Status:` to `done` and add a `Result:` line under it: what changed and the changed files.
-- When tickets still fail after that, set each other ticket of the batch whose check passes to `done` with its `Result:` line, then start one new `planner` to change the failing tickets. If one fails again, stop and report.
-- Name a ticket by its number and its words.
-- After a compaction, read the plan file and the changed files again before you go on.
+- Start only tickets with `Status: open` and no worker already on them. Use each ticket's number and heading. A ticket is ready when all tickets in `After:` are done. `After: none` means no dependencies. If the line is missing, wait for all earlier tickets.
+- Start ready tickets together, each with a fresh `worker`. Give it the plan path, ticket number and files it owns. Resolve questions from the request, repo and prior decisions. Reply to the same worker as your tool's instructions specify.
+- Read the workers' reports. Save the full diff for step 5. When the batch returns, run each ticket's check yourself. For two or more tickets, also run the repo's type check or build across all their files.
+- Send a failed check and its output to the same worker that caused it. For a conflict, use the worker for the later ticket. Investigate the cause and rerun affected checks after fixes.
+- Mark each ticket that passes its own and relevant shared checks `Status: done`. Add a `Result:` line below it with what changed and the files. Keep failing tickets open.
+- If the approach must change, give a fresh `planner` the plan path, failing tickets and check output. Revise only open tickets. Continue while evidence supports a safe next step. Otherwise report the blocker and what you tried.
+- After compaction, reread the plan and changed files before continuing.

@@ -1,22 +1,32 @@
-// Spaces by repo, for checkouts in ~/.local/src/<owner>/<repo>/<folder>: each
-// repo is one row that folds, its spaces are under it by folder name and branch,
-// and the agents of each space are under the space, one row each with its state
-// and its session title (the terminal title the agent sets, such as the Claude
-// Code session title). Other spaces stay top-level rows. Unnamed local spaces
-// that each have a session share one row when they would read the same. The
-// app's own space order follows this list, so space.next and space.prev go the
-// same way. Click a repo, or the arrow of a top-level space with sessions, to
-// fold it; click a space or a session to show it; right-click a space for its
-// menu (on a shared row, the active or first space). A folded row shows its
-// most urgent state and its session count. The "+" of a repo row or top-level
-// row opens `cs --here` there, to start a tool or resume a saved session.
-// Based on the shipped `spaces` mod; this one has no machine headers, drag or git
-// ahead/behind. The data is in model.js.
+// Agent sessions by repo and checkout, for checkouts in
+// ~/.local/src/<owner>/<repo>/<folder>: each repo is a row, each checkout a row
+// under it with its branch, each agent session a row under its checkout with its
+// state, its tool's logo and its session title (the terminal title the agent
+// sets), and each sub-agent that the session started in hc, such as a herd
+// worker, a row under the session with its state and logo; a session with
+// sub-agents shows at its right how many of them, at all depths, are in each
+// state, such as `✓1 ◐2`. A line under the header counts the blocked and done
+// sessions and sub-agents, such as `× 1 ✓ 3 waiting`; a click on it, or the mod
+// command `repo-spaces.next-waiting` (bind it in keys.json), shows the next
+// blocked one after the shown one, else the next done one. A session goes by its
+// own live folder, not by its space. Sessions elsewhere go under a top-level row
+// for their root folder and branch; a remote space keeps a row of its own. A space
+// with no agent shows its first terminal, so a click still reaches it. Click a
+// repo, checkout or folder row to fold it: folded, it shows its most urgent state
+// and its session count. Click a session or sub-agent to show it; right-click a
+// session for its space's menu. The "+" of a checkout or folder row opens
+// `cs --here` there, to start a tool or resume a saved session, in a new space
+// of its own: the tab bar then shows only that session. A repo row's "+" opens
+// the repo-start popup at the repo's checkouts, its branch button at a new
+// worktree's branch name, and the header's "+" at the repos, with a row for an
+// empty space. The app's own space
+// order follows this list, so space.next and space.prev go the same way. Based
+// on the shipped `spaces` and `agents` mods; the data is in model.js.
 
-import { View, div, svg } from "gpui-kit";
+import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, run, openOverlay, theme, layout, home, checking } from "herdr";
-import { build, listOrder, moves, urgent } from "./model.js";
+import { spaces, panes, terminals, run, openOverlay, theme, layout, home, checking, nextCommand } from "herdr";
+import { build, listOrder, moves, urgent, counts, waiting, nextWaiting, openFolders } from "./model.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -33,39 +43,65 @@ const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
 // The same symbols as the herdr TUI: they differ by shape, not only by color.
 const ICON = { blocked: "×", working: "◐", done: "✓", idle: "○" };
 const icon = (s) => ICON[s] ?? "·";
-// The states that need you: only these get a space's "●" marker.
-const loud = (s) => s === "blocked" || s === "done";
 const tone = (t, s) => t[s] ?? t.unknown;
 const chevron = (folded, t) => svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11).flex_none().text_color(t.dim);
-// The fold arrow of a top-level row, whose click must not also show the space. Its click area is
-// 22 by 26 px; its negative margins keep the label where an 11 px glyph puts it.
-const foldArrow = (id, folded, onFold, t) => h_flex().id(id).flex_none().w(22).h(26).ml(-6).mr(-5)
-  .items_center().justify_center().cursor_pointer()
-  .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-  .on_click((_e, cx) => { cx.stop_propagation(); onFold(cx); })
-  .child(chevron(folded, t));
-// A first-level row's "+": `cs --here` in `path`, which asks for the profile or tool to start there,
-// or a saved session of that folder to resume.
-// It opens in a new tab of the row's space, so the session it starts shows under that row;
-// a new space would show as a second row until an agent starts in it, and stay one after Esc.
-function pickerButton(id, path, spaceId, t) {
-  const start = () => run("tab.new", { space: spaceId, folder: path, argv: ["cs", "--here"] });
-  return div().id(id).size(20).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
-    .text_color(t.dim).hover((st) => st.bg(t.hover).text_color(t.foreground))
-    .tooltip(`New or saved session in ${path}`)
-    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
-    .on_click((_e, cx) => { cx.stop_propagation(); start(); })
-    .child(svg("mods/workspace-chrome/plus.svg").size(12));
+// A level's indent is a chevron and its gap, so a row's label starts under its parent's.
+const pad = (depth) => 8 + 18 * depth;
+
+// The tool's logo from the app's program table, as in the shipped agents mod: a
+// one-color glyph or a picture. With none, a blank of its width keeps titles in line.
+function logo(program, t) {
+  if (!program?.icon) return div().w(13).flex_none();
+  return program.tint ? svg(program.icon).size(13).flex_none().text_color(t.muted) : image(program.icon).w(13).h(13).flex_none();
 }
 
-// What a folded row shows of its sessions: the most urgent state and the count.
-function summary(sessions, t) {
-  if (sessions.length === 0) return [];
-  const state = urgent(sessions.map((x) => x.status));
+// A checkout or folder row's "+": `cs --here` in `path`, which asks for the
+// profile or tool to start there, or a saved session of that folder to resume.
+// It opens in a new space, so the tab bar shows only the new session; the
+// session shows under the row that its folder gives, whatever its space.
+const startHere = (path, machine) => run("space.new", { folder: path, machine, argv: [machine ? "cs" : `${home()}/.local/bin/cs`, "--here"] });
+
+// The repo-start popup: at the repos with no `repo`, else at the checkouts of
+// `repo` (owner/repo), which git lists from `path`, any checkout of it, or at a
+// new worktree's branch name with `step` "branch". `open` is the folders with
+// sessions, which it marks.
+const openStart = ({ open, repo, path, step }) =>
+  openOverlay({ mod: "repo-start", kind: "popup", width: 420, height: 440, props: { open, ...(repo ? { repo, path } : {}), ...(step ? { step } : {}) } });
+
+// A button at the right of a row, with the workspace-chrome `icon`, that runs
+// `start` on a click and leaves the row folded or not.
+function rowButton(id, { icon, tip, start }, t) {
+  return div().id(id).size(20).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
+    .text_color(t.dim).hover((st) => st.bg(t.hover).text_color(t.foreground))
+    .tooltip(tip)
+    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+    .on_click((_e, cx) => { cx.stop_propagation(); start(); })
+    .child(svg(`mods/workspace-chrome/${icon}.svg`).size(12));
+}
+
+// What a folded row shows of its sessions: the most urgent state, sub-agents
+// included, and the count.
+function summary(places, t) {
+  const entries = places.flatMap((x) => x.entries);
+  if (entries.length === 0) return [];
+  const state = urgent(places.map((x) => x.status));
   return [
     div().flex_none().text_color(tone(t, state)).child(icon(state)),
-    div().flex_none().text_size(11.5).text_color(t.dim).child(String(sessions.length)),
+    div().flex_none().text_size(11.5).text_color(t.dim).child(String(entries.length)),
   ];
+}
+
+// A session's herd: how many of its sub-agents, at all depths, are in each
+// state, most urgent first.
+const herd = (kids, t) => counts(kids.map((k) => k.status))
+  .map(([s, n]) => div().flex_none().text_size(11).text_color(tone(t, s)).child(`${icon(s)}${n}`));
+
+// Shows a session or sub-agent row (a session row has `kids`). pane.focus also
+// shows the pane's space and tab; a session with no pane shows its space, and a
+// sub-agent with none shows over the tab, as in the shipped agents mod.
+function show(x) {
+  if (x.pane) return run("pane.focus", { pane: x.pane });
+  return x.kids ? run("space.select", { id: x.space }) : run("terminal.peek", { terminal: x.terminal });
 }
 
 // After a batch of moves, the next one waits this long for the app to settle.
@@ -77,17 +113,17 @@ export default class RepoSpaces extends View {
     try { this.folded = new Set(JSON.parse(localStorage.getItem("repos.folded") ?? "[]")); } catch { this.folded = new Set(); }
     this.scroll = ScrollHandle.new();
     this.asked = null; // the last batch of moves: { key, at, tries }
+    this.jump = null; // the last jump to a waiting row, as nextWaiting gives it
     if (checking()) return;
     // A batch that lost a sync race is tried again once the app settles.
     cx.timer.every(SETTLE, (cx) => { if (this.asked && this.asked.tries < TRIES && Date.now() - this.asked.at >= SETTLE) cx.notify(); });
-  }
-
-  // Top-level items in order (see build in model.js), with the app's order made to follow them.
-  model() {
-    const sp = spaces();
-    const items = build(sp, panes(), home());
-    this.follow(sp.map((s) => s.id), listOrder(items));
-    return items;
+    // The mod's commands, such as a key bound to repo-spaces.next-waiting.
+    cx.spawn(async (cx) => {
+      for (;;) {
+        if (await nextCommand() === "next-waiting") this.showNextWaiting();
+        cx.notify();
+      }
+    });
   }
 
   // Moves the spaces of each repo next to each other in the app's order. The list
@@ -104,103 +140,145 @@ export default class RepoSpaces extends View {
     for (const move of moves(order, target)) run("space.move", move);
   }
 
+  // Shows the next waiting session or sub-agent, from the app's state now.
+  showNextWaiting() {
+    const next = nextWaiting(build(spaces(), panes(), terminals(), home()), this.jump);
+    this.jump = next.jump;
+    if (next.row) show(next.row);
+  }
+
   fold(key, cx) {
     this.folded.has(key) ? this.folded.delete(key) : this.folded.add(key);
     localStorage.setItem("repos.folded", JSON.stringify([...this.folded]));
     cx.notify();
   }
 
-  repoRow(g, t) {
-    const folded = this.folded.has(g.key);
-    const active = g.spaces.some((x) => x.s.active);
-    const sessions = g.spaces.flatMap((x) => x.sessions);
-    return h_flex().id(`repo-${g.key}`).h(28).flex_none().px(8).gap(7).items_center().rounded(8).cursor_pointer()
-      .tooltip(g.key)
-      .when(folded && active, (el) => el.bg(t.selected))
-      .when(!(folded && active), (el) => el.hover((s) => s.bg(t.hover)))
-      .on_click((_e, cx) => this.fold(g.key, cx))
+  // A repo, checkout or folder row: a click folds it. Folded, it is marked when
+  // the shown session is in it. `row` has the fold `key`, a `label`, a `branch`
+  // or null, a `tip`, the `places` it holds, and its `buttons` at the right,
+  // each { name, icon, tip, start }.
+  foldRow(id, row, depth, t) {
+    const folded = this.folded.has(row.key);
+    const selected = row.places.some((x) => x.selected);
+    return h_flex().id(id).h(depth === 0 ? 28 : 26).flex_none().pl(pad(depth)).pr(8).gap(7).items_center().rounded(8).cursor_pointer()
+      .tooltip(row.tip)
+      .when(folded && selected, (el) => el.bg(t.selected))
+      .when(!(folded && selected), (el) => el.hover((s) => s.bg(t.hover)))
+      .on_click((_e, cx) => this.fold(row.key, cx))
       .child(chevron(folded, t))
-      .child(div().flex_1().min_w(0).truncate().font_semibold().text_color(t.foreground).child(g.label))
-      .when(folded, (el) => el.children(summary(sessions, t)))
-      .child(pickerButton(`new-${g.key}`, g.path, g.home.s.id, t));
+      .child(div().flex_initial().min_w(0).truncate()
+        .when(depth === 0, (el) => el.font_semibold())
+        .text_color(depth === 0 || selected ? t.foreground : t.muted).child(row.label))
+      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(row.branch && row.branch !== row.label ? row.branch : ""))
+      .when(folded, (el) => el.children(summary(row.places, t)))
+      .children(row.buttons.map((b) => rowButton(`${b.name}-${id}`, b, t)));
   }
 
-  // A top-level row with sessions has a fold arrow; one with none keeps its place, so labels line up.
-  // The row folds by its key, so its fold stays when another of its spaces becomes active.
-  spaceRow(x, inGroup, folded, t) {
-    const { s } = x;
-    const label = inGroup && !s.named ? x.folder : s.name;
-    const branch = x.branch && x.branch !== label ? x.branch : "";
-    return h_flex().id(`space-${s.id}`).h(26).flex_none().px(8).gap(7).items_center().rounded(8)
-      .when(inGroup, (el) => el.pl(26))
-      .when(s.active, (el) => el.bg(t.selected))
-      .when(!s.active, (el) => el.hover((st) => st.bg(t.hover)))
-      .on_click(() => run("space.select", { id: s.id }))
-      .on_mouse_down("right", () => openOverlay({ mod: "menu", kind: "popup", width: 200, height: 260, props: { tab: "space", target: { id: s.id } } }))
-      .when(!inGroup && x.sessions.length > 0, (el) => el.child(foldArrow(`fold-${s.id}`, folded, (cx) => this.fold(x.key, cx), t)))
-      .when(!inGroup && x.sessions.length === 0, (el) => el.child(div().w(11).flex_none()))
-      .child(div().flex_initial().min_w(0).truncate().text_color(s.active ? t.foreground : t.muted).child(label))
-      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(branch))
-      .when(folded, (el) => el.children(summary(x.sessions, t)))
-      // A space speaks up only when something in it needs you, as in the shipped mod.
-      .when(!folded && loud(x.status), (el) => el.child(div().flex_none().text_color(tone(t, x.status)).child("●")))
-      .when(!inGroup && x.path, (el) => el.child(pickerButton(`new-${s.id}`, x.path, s.id, t)));
-  }
-
-  sessionRow(x, t) {
-    return h_flex().id(`session-${x.pane}`).h(22).flex_none().px(8).gap(6).items_center().rounded(6)
-      .pl(40)
-      .text_size(12)
+  // A session or sub-agent row: its state, its tool's logo and its title. `x`
+  // has `status`, `program`, `title` and `selected`; `small` is a sub-agent's size.
+  leafRow(id, x, depth, small, onClick, t) {
+    return h_flex().id(id).h(small ? 22 : 24).flex_none().pl(pad(depth)).pr(8).gap(6).items_center().rounded(6)
+      .text_size(small ? 11.5 : 12)
       .tooltip(x.title)
-      .hover((st) => st.bg(t.hover))
-      // pane.focus also shows the pane's space and tab.
-      .on_click(() => run("pane.focus", { pane: x.pane }))
+      .when(x.selected, (el) => el.bg(t.selected))
+      .when(!x.selected, (el) => el.hover((st) => st.bg(t.hover)))
+      .on_click(onClick)
       .child(div().flex_none().w(12).text_color(tone(t, x.status)).child(icon(x.status)))
-      .child(div().flex_1().min_w(0).truncate().text_color(x.focused && x.active ? t.foreground : t.muted).child(x.title));
+      .child(logo(x.program, t))
+      .child(div().flex_1().min_w(0).truncate().text_color(x.selected ? t.foreground : t.muted).child(x.title));
   }
 
-  // The rows, and where the active space's row is among them (the list scrolls by its children).
+  sessionRow(e, depth, t) {
+    return this.leafRow(`session-${e.key}`, e, depth, false, () => show(e), t)
+      .on_mouse_down("right", () => openOverlay({ mod: "menu", kind: "popup", width: 200, height: 260, props: { tab: "space", target: { id: e.space } } }))
+      .children(herd(e.kids, t));
+  }
+
+  kidRow(k, depth, t) {
+    return this.leafRow(`sub-${k.terminal}`, k, depth + k.depth, true, () => show(k), t);
+  }
+
+  // The waiting line: how many sessions and sub-agents are blocked or done, by
+  // state; a click shows the next one. The rail shows the most urgent state and
+  // the total. None while nothing waits.
+  waitingLine(items, collapsed, t) {
+    const n = waiting(items);
+    if (n.length === 0) return [];
+    const tip = `${n.map(([s, c]) => `${c} ${s}`).join(", ")} waiting: show the next one`;
+    const line = h_flex().id("waiting").h(24).flex_none().items_center().rounded(6).cursor_pointer().text_size(12)
+      .tooltip(tip)
+      .hover((st) => st.bg(t.hover))
+      .on_click(() => this.showNextWaiting());
+    if (collapsed) {
+      const total = n.reduce((sum, [, c]) => sum + c, 0);
+      return [h_flex().flex_none().justify_center().child(line.w(32).justify_center().text_color(tone(t, n[0][0])).child(`${icon(n[0][0])}${total}`))];
+    }
+    return [line.mx(8).px(8).gap(6)
+      .children(n.map(([s, c]) => div().flex_none().text_color(tone(t, s)).child(`${icon(s)} ${c}`)))
+      .child(div().text_color(t.dim).child("waiting"))];
+  }
+
+  // The rows, and where the shown session's row, or the folded row over it, is
+  // among them (the list scrolls by its children).
   rows(items, t) {
     const out = [];
     let activeAt = -1;
-    const addSpace = (x, inGroup) => {
-      // Only a top-level row folds: a repo row folds the rows under it.
-      const folded = !inGroup && this.folded.has(x.key);
-      if (x.s.active) activeAt = out.length;
-      out.push(this.spaceRow(x, inGroup, folded, t));
-      if (folded) return;
-      for (const session of x.sessions) out.push(this.sessionRow(session, t));
+    const open = openFolders(items);
+    const addPlace = (x, depth) => {
+      if (x.selected) activeAt = out.length;
+      const buttons = x.path ? [{ name: "new", icon: "plus", tip: `New or saved session in ${x.path}`, start: () => startHere(x.path, x.machine) }] : [];
+      out.push(this.foldRow(`place-${x.key}`, { ...x, tip: x.path ?? x.label, places: [x], buttons }, depth, t));
+      if (this.folded.has(x.key)) return;
+      for (const e of x.entries) {
+        if (e.selected) activeAt = out.length;
+        out.push(this.sessionRow(e, depth + 1, t));
+        for (const k of e.kids) {
+          if (k.selected) activeAt = out.length;
+          out.push(this.kidRow(k, depth + 2, t));
+        }
+      }
     };
     for (const item of items) {
-      if (!item.group) { addSpace(item.space, false); continue; }
+      if (!item.group) { addPlace(item.place, 0); continue; }
       const g = item.group;
-      if (g.spaces.some((x) => x.s.active)) activeAt = out.length;
-      out.push(this.repoRow(g, t));
-      if (!this.folded.has(g.key)) for (const x of g.spaces) addSpace(x, true);
+      if (g.selected) activeAt = out.length;
+      // Repo groups are local only, so a remote row never gets these.
+      const buttons = [
+        { name: "worktree", icon: "branch", tip: `New worktree in ${g.key}`, start: () => openStart({ open, repo: g.key, path: g.path, step: "branch" }) },
+        { name: "new", icon: "plus", tip: "Start a session in a checkout of this repo", start: () => openStart({ open, repo: g.key, path: g.path }) },
+      ];
+      out.push(this.foldRow(`repo-${g.key}`, { ...g, branch: null, tip: g.key, buttons }, 0, t));
+      if (!this.folded.has(g.key)) for (const x of g.places) addPlace(x, 1);
     }
     return { out, activeAt };
   }
 
   // The rail: one number per space in list order, with its state.
-  compact(items, t) {
-    const all = items.flatMap((i) => (i.group ? i.group.spaces : [i.space])).flatMap((x) => x.members);
-    return all.map((s, n) => h_flex().flex_none().justify_center().child(h_flex()
-      .id(`space-${s.id}`).relative().w(32).h(26).rounded(6).justify_center().items_center()
-      .tooltip(s.name)
-      .when(s.active, (el) => el.bg(t.selected))
-      .when(!s.active, (el) => el.hover((st) => st.bg(t.hover)))
-      .on_click(() => run("space.select", { id: s.id }))
-      .child(div().text_color(s.active ? t.foreground : t.muted).child(String(n + 1)))
-      .child(div().absolute().right(5).text_color(tone(t, s.status)).child(loud(s.status) ? "●" : "·"))));
+  compact(order, sp, t) {
+    const byId = new Map(sp.map((s) => [s.id, s]));
+    return order.map((id, n) => {
+      const s = byId.get(id);
+      return h_flex().flex_none().justify_center().child(h_flex()
+        .id(`space-${s.id}`).relative().w(32).h(26).rounded(6).justify_center().items_center()
+        .tooltip(s.name)
+        .when(s.active, (el) => el.bg(t.selected))
+        .when(!s.active, (el) => el.hover((st) => st.bg(t.hover)))
+        .on_click(() => run("space.select", { id: s.id }))
+        .child(div().text_color(s.active ? t.foreground : t.muted).child(String(n + 1)))
+        .child(div().absolute().right(5).text_color(tone(t, s.status)).child(s.status === "blocked" || s.status === "done" ? "●" : "·")));
+    });
   }
 
   render() {
     const t = theme();
     const collapsed = narrow();
-    const items = this.model();
-    const { out, activeAt } = collapsed ? { out: this.compact(items, t), activeAt: -1 } : this.rows(items, t);
-    // Bring the active space into view when it, or its place in the list, changes.
-    const active = spaces().find((s) => s.active)?.id;
+    const sp = spaces();
+    const items = build(sp, panes(), terminals(), home());
+    const order = listOrder(items, sp);
+    this.follow(sp.map((s) => s.id), order);
+    const { out, activeAt } = collapsed ? { out: this.compact(order, sp, t), activeAt: -1 } : this.rows(items, t);
+    // Bring the shown session into view when it, or its place in the list, changes.
+    const active = sp.find((s) => s.active)?.id;
     if (active !== this.revealed || activeAt !== this.revealedAt) {
       this.revealed = active;
       this.revealedAt = activeAt;
@@ -211,7 +289,9 @@ export default class RepoSpaces extends View {
         .when(collapsed, (el) => el.pl(0).pr(0).justify_center())
         .when(!collapsed, (el) => el.child("Spaces"))
         .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover((s) => s.bg(t.hover).text_color(t.foreground))
-          .on_click(() => run("space.new")).child(svg("mods/workspace-chrome/plus.svg").size(14))))
+          .tooltip("Start a session in a repo, or an empty space")
+          .on_click(() => openStart({ open: openFolders(items) })).child(svg("mods/workspace-chrome/plus.svg").size(14))))
+      .children(this.waitingLine(items, collapsed, t))
       .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
         .children(out));
   }

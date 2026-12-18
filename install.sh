@@ -327,6 +327,7 @@ merge codex/config.toml "$HOME/.codex-reserve/config.toml"
 merge worktrunk/config.toml "$HOME/.config/worktrunk/config.toml"
 merge herdr/config.toml "$HOME/.config/herdr/config.toml"
 copy herdr/agent-detection "$HOME/.config/herdr/agent-detection"
+copy herdr-core/templates "${XDG_CONFIG_HOME:-$HOME/.config}/herdr-core/templates"
 # tab_bar_right in the herdr config runs this script. merge made its folder.
 rsync -a ${dry:+"$dry"} --backup --suffix=.bak "$repo/herdr/status.sh" "$HOME/.config/herdr/"
 # The repo-label plugin names each workspace in ~/.local/src after its repo.
@@ -341,27 +342,30 @@ elif command -v herdr > /dev/null; then
 else
   echo "install.sh: herdr is missing, so the repo-label plugin is not linked" >&2
 fi
-# The Herdr desktop app: the repo-spaces sidebar mod and the notes for agents.
-# The app writes every other file in its folder.
+# The Herdr desktop app uses its own main layout and the installed sidebar mods.
 copy herdr-app "$HOME/.config/herdr-app"
-# The repos layout is the app's shipped main layout with repo-spaces in place of
-# the spaces part of its sheet-side sidebar, and Ghostty's 4 px terminal padding,
-# made from the app's own copy so that its updates reach it at the next install.
 # The app writes main.json at its first start.
 herdr_main="$HOME/.config/herdr-app/layouts/main.json"
 if [[ -n "$dry" ]]; then
   echo "make $HOME/.config/herdr-app/layouts/repos.json from $herdr_main"
 elif [[ -f "$herdr_main" ]]; then
-  if jq 'def spaces: .. | objects | select(.id == "spaces" and .content.mod? == "sheet-side" and .content.props.part? == "spaces");
-    if [spaces] | length == 1
-    then (spaces | .content) = {"mod": "repo-spaces"}
+  layout_tmp="$(mktemp "$herdr_main.XXXXXX")"
+  if jq -e 'def spaces: .. | objects | select(.id == "spaces" and .content.mod? == "sheet-side" and .content.props.part? == "spaces");
+    def footer: .. | objects | select(.id == "sidebar-footer");
+    def side: .. | objects | select(.children | type == "array") | select(any(.children[]; .id? == "sidebar-footer"));
+    def vitals: {"id": "vitals", "type": "block", "size": {"px": 26}, "content": {"mod": "vitals"}};
+    if [spaces] | length != 1 then error("expected one sheet-side spaces block")
+    elif ([footer] | length != 1) or ([side] | length != 1) then error("expected one sidebar-footer in a children array")
+    else (spaces | .content) = {"mod": "repo-spaces"}
+      | (side | .children) |= map(if .id? == "sidebar-footer" then vitals, . else . end)
       | (.. | objects | select(has("terminal_padding")) | .terminal_padding) = [4, 4]
       | .terminal_padding = [4, 4]
-    else error("no one spaces block") end' "$herdr_main" > "$herdr_main.repos"; then
-    mv "$herdr_main.repos" "${herdr_main%/*}/repos.json"
+    end' "$herdr_main" > "$layout_tmp"; then
+    mv "$layout_tmp" "${herdr_main%/*}/repos.json"
   else
-    rm -f "$herdr_main.repos"
-    echo "install.sh: $herdr_main has no one spaces block, so the repos layout is not made" >&2
+    rm -f "$layout_tmp"
+    echo "install.sh: could not build the repos layout from $herdr_main" >&2
+    exit 1
   fi
 else
   echo "install.sh: start the Herdr app once, then run this again to make its repos layout" >&2

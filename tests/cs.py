@@ -339,6 +339,46 @@ def test(root):
     transcript(saved, notes, "Tidy the notes")
     here_env = {**env, "HOME": str(here)}
 
+    # The Herdr app reads these lists and starts a profile without a terminal.
+    def direct(*args, env=here_env, cwd=notes, error=None):
+        run = subprocess.run(
+            [bin_dir / "cs", *args],
+            env=env,
+            cwd=cwd,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        assert run.returncode == (1 if error else 0), run
+        assert run.stderr == (f"cs: {error}\n" if error else ""), run
+        return [row.split("\t") for row in run.stdout.splitlines()]
+
+    listed = direct("--list", "profiles")
+    assert [row[:5] + row[6:] for row in listed] == [
+        ["high", "high", "claude", "60%", "60%", "0"],
+        ["low", "low", "claude", "20%", "20%", "1"],
+    ], listed
+    assert direct("--list", "profiles", "--high")[0][6] == "1"
+    assert direct("--list", "repos") == []
+    pins = home / ".local/state/cs/pins"
+    pins.parent.mkdir(parents=True)
+    pins.write_text("acme/widgets\n")
+    assert direct("--list", "repos", env=env) == [
+        ["acme/widgets", "widgets", str(checkout), "1"]
+    ]
+    pins.unlink()
+    direct("--list", "other", error="--list takes profiles or repos")
+    direct("--start", "low", error="--start needs --here")
+    direct("--here", "--start", error="--start needs a profile")
+    direct("--here", "--start", "missing", error="missing is not a profile of cs --here")
+    assert not log.exists()
+    direct("--here", "--start", "high", "--verbose")
+    assert json.loads(log.read_text()) == [
+        "claude", str(notes), str(here / ".claude-high"), "--verbose"
+    ]
+    log.unlink()
+
     def on_low(output):
         """The session shows, and the pointer has moved from high to low."""
         last = output[output.rfind("▸".encode()) :][:120]
@@ -567,6 +607,15 @@ def test(root):
         env={**env, "HERDR_ENV": "1"},
     )
     start_reserve = ["codex", str(checkout), str(reserve), CODEX_APPROVAL]
+    assert [row[0] for row in direct("--list", "profiles", env=env)] == [
+        "codex", "codex-reserve", "agy", ""
+    ]
+    desktop = {**env, "HC_TERMINAL_ID": "t1"}
+    direct("--here", "--start", "codex-reserve", env=desktop, cwd=checkout)
+    assert json.loads(log.read_text()) == [
+        "codex", str(checkout), str(reserve), "--no-daemon", CODEX_APPROVAL
+    ]
+    log.unlink()
     case(
         start_reserve,
         ("--codex-reserve", "--verbose"),

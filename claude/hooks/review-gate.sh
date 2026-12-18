@@ -42,12 +42,15 @@ set -euo pipefail
 #   workflow running, Claude stops. It cannot see a change
 #   made through Bash. Any failure, such as bad JSON, no jq or no git, lets
 #   Claude stop. A transcript line that is not JSON is skipped.
+# - An hc worker of the herd skill (HERD_WORKER=1, set by its template) is
+#   never blocked: its coordinator reviews the whole change.
 
 SMALL_FILES=2 SMALL_LINES=30 SMALL_BYTES=65536
 # About 3 ms of jq for one edit, so 500 such edits take about 1.5 s.
 DIFF_CELLS=2500
 
 { payload=$(< /dev/stdin); } 2> /dev/null || payload=$(cat)
+[[ ${HERD_WORKER:-} == 1 ]] && exit 0
 IFS=$'\t' read -r active bg transcript cwd < <(jq -r '[
   (.stop_hook_active // false),
   ([(.background_tasks // [])[] | select((.type? // "subagent") | IN("subagent", "workflow"))] | length),

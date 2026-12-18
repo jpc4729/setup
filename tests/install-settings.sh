@@ -16,7 +16,7 @@ log="$tmp/logs/install"
 mkdir -p "$tmp/logs" "$fake_bin" "$fixture_home"
 mkdir -p "$fixture"/{bin,claude,codex,grok,src,worktrunk,herdr/plugins/repo-label,herdr-app,skills/{vendored,my-skills}/fixture}
 cp "$repo/install.sh" "$fixture/"
-cp -R "$repo/fonts" "$fixture/"
+cp -R "$repo/fonts" "$repo/ghostty" "$fixture/"
 cp "$repo"/bin/{quiet,scratch,agent-stats,cs-data.zsh,cs-*.py,codex-reserve,agent-browser} "$fixture/bin/"
 cp -R "$repo/herdr/agent-detection" "$fixture/herdr/"
 mkdir -p "$fixture/herdr-core/templates"
@@ -136,7 +136,11 @@ state() {
   if [[ "$(uname -s)" == Darwin ]]; then stat -f '%i:%Lp' "$1"; else stat -c '%i:%a' "$1"; fi
 }
 
+ghostty="$fixture_home/Library/Application Support/com.mitchellh.ghostty/config"
+mkdir -p "${ghostty%/*}"
+printf 'font-family = Menlo' > "$ghostty"
 apply build-fail -n || fail 'dry run failed'
+[[ "$(< "$ghostty")" == 'font-family = Menlo' ]] || fail 'dry run wrote Ghostty settings'
 [[ ! -e "$primary" && ! -e "$reserve" && ! -e "$herdr" && ! -e "$fixture_home/.config/herdr-core" && ! -e "$fixture_home/.local/bin" && ! -e "$fixture_home/Library/Fonts" ]] || fail 'dry run wrote files'
 grep -Fq "merge codex/config.toml into $reserve/config.toml" "$log" || fail 'dry run omitted reserve settings'
 grep -Fq "$reserve/hooks.json" "$log" || fail 'dry run omitted reserve links'
@@ -177,6 +181,11 @@ initial="$(state "$live")"
 initial_reserve="$(state "$reserve/config.toml")"
 initial_view="$(state "$installed_bin/cs-view")"
 apply normal || fail 'first rerun failed'
+if [[ "$(uname -s)" == Darwin ]]; then
+  [[ "$(< "$ghostty")" == $'font-family = Menlo\nfont-codepoint-map = U+FC001-U+FC003=Herdr Tools' ]] ||
+    fail 'Ghostty needs exactly one tool logo mapping and its original settings'
+  [[ "$(< "$ghostty.bak")" == 'font-family = Menlo' ]] || fail 'Ghostty backup changed on repeat install'
+fi
 [[ "$(state "$installed_bin/cs-view")" == "$initial_view" && "$(< "$installed_bin/cs-view.bak")" == 'old renderer' ]] ||
   fail 'first rerun replaced the renderer or its backup'
 [[ "$(state "$live")" == "$initial" && ! -e "$live.bak" ]] || fail 'first rerun replaced settings or made a backup'

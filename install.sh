@@ -118,6 +118,7 @@ codex_reserve() (
 
 settings_readable() {
   case "$1" in
+    ghostty/config) return 0 ;; # Line-based settings are copied verbatim.
     *.toml) yq -p toml -o toml '.' "$2" > /dev/null 2>&1 ;;
     *) jq -es 'length == 1 and (.[0] | type == "object")' "$2" > /dev/null 2>&1 ;;
   esac
@@ -126,6 +127,13 @@ settings_readable() {
 merge_settings() {
   local filter selector
   case "$1" in
+    ghostty/config)
+      cat "$2" || return 1
+      if ! grep -Fqx -f "$3" "$2"; then
+        [[ ! -s "$2" || -z "$(tail -c 1 "$2")" ]] || printf '\n'
+        cat "$3"
+      fi
+      ;;
     *.toml)
       filter="[.] | .[0] as \$live | .[1] as \$enforced | \$live * \$enforced"
       case "$1" in
@@ -335,6 +343,9 @@ rsync -a ${dry:+"$dry"} --checksum --backup --suffix=.bak \
 if [[ "$(uname -s)" == Darwin ]]; then
   [[ -n "$dry" ]] || mkdir -p "$HOME/Library/Fonts"
   rsync -a ${dry:+"$dry"} --checksum --backup --suffix=.bak "$repo/fonts/HerdrTools.ttf" "$HOME/Library/Fonts/"
+  ghostty="$HOME/Library/Application Support/com.mitchellh.ghostty/config"
+  [[ ! -e "$ghostty.ghostty" ]] || ghostty="$ghostty.ghostty"
+  merge ghostty/config "$ghostty"
 fi
 case ":$PATH:" in
   *":$HOME/.local/bin:"*) ;;

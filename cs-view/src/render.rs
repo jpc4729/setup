@@ -9,7 +9,7 @@ const REPO: &str = "\x1b[1;38;2;229;229;229m";
 const TEXT: &str = "\x1b[38;2;204;204;204m";
 const MUTED: &str = "\x1b[38;2;170;178;190m";
 const DIM: &str = "\x1b[38;2;145;153;166m";
-const BLUE: &str = "\x1b[38;2;122;157;255m";
+const ACCENT: &str = "\x1b[38;2;189;147;249m";
 const RED: &str = "\x1b[38;2;244;135;113m";
 const GREEN: &str = "\x1b[38;2;137;209;133m";
 const GRAY: &str = "\x1b[38;2;133;133;133m";
@@ -131,7 +131,7 @@ impl State {
             return Self::summary(counts, "", " ");
         }
         let (word, glyph, color) = match row.kind {
-            "c" if row.status == "+ new" => ("new", "+", BLUE),
+            "c" if row.status == "+ new" => ("new", "+", ACCENT),
             _ if row.status.is_empty() => return state,
             _ => live_icon(row.status),
         };
@@ -142,7 +142,7 @@ impl State {
 
 #[derive(Default)]
 pub struct Layout {
-    font_logos: bool,
+    logos: Logos,
     name: usize,
     state: usize,
     git: usize,
@@ -160,12 +160,45 @@ fn take(room: &mut usize, size: usize, min: usize) -> usize {
     size.max(min)
 }
 
-fn tool(mark: &str) -> Option<(&'static str, &'static str, &'static str)> {
-    match mark {
-        "✻" => Some(("Claude", "\x1b[38;2;217;119;87m", "\u{fc001}")),
-        "⬡" => Some(("Codex", BLUE, "\u{fc002}")),
-        "✦" => Some(("Agy", "\x1b[38;2;49;134;255m", "\u{fc003}")),
-        _ => None,
+#[derive(Default)]
+enum Logos {
+    #[default]
+    Text,
+    Font,
+    Kitty([String; 3]),
+}
+
+impl Logos {
+    fn new(width: usize) -> Self {
+        match std::env::var("CS_LOGOS").as_deref() {
+            Ok("font") => Self::Font,
+            Ok("kitty") if width >= 4 => {
+                let rgb = std::env::var("CS_LOGO_RGB").unwrap_or_default();
+                if let Some((red, green)) = rgb.split_once(';')
+                    && let (Ok(r), Ok(g)) = (red.parse::<u8>(), green.parse::<u8>())
+                {
+                    return Self::Kitty([1, 2, 3].map(|b| format!("\x1b[38;2;{r};{g};{b}m")));
+                }
+                Self::Text
+            }
+            _ => Self::Text,
+        }
+    }
+
+    fn tool<'a>(&'a self, mark: &'a str) -> Option<(&'static str, &'a str, &'a str)> {
+        let (index, name, brand, glyph) = match mark {
+            "✻" => (0, "Claude", "\x1b[38;2;217;119;87m", "\u{fc001}"),
+            "⬡" => (1, "Codex", "\x1b[38;2;122;157;255m", "\u{fc002}"),
+            "✦" => (2, "Agy", "\x1b[38;2;49;134;255m", "\u{fc003}"),
+            _ => return None,
+        };
+        // Two placeholder cells, row 0 and columns 0 and 1.
+        const IMAGE: &str = "\u{10eeee}\u{305}\u{305}\u{10eeee}\u{305}\u{30d}";
+        Some(match self {
+            Self::Text => (name, brand, mark),
+            Self::Font => (name, brand, glyph),
+            Self::Kitty(ids) => (name, &ids[index], IMAGE),
+        })
     }
 }
 
@@ -191,10 +224,7 @@ fn git_note(out: &mut String, note: &str, width: usize) {
 
 impl Layout {
     pub fn new(rows: &[(&Row, State)], width: usize) -> Self {
-        let mut cols = Self {
-            font_logos: std::env::var("CS_LOGOS").as_deref() == Ok("font"),
-            ..Self::default()
-        };
+        let mut cols = Self::default();
         for (r, state) in rows {
             cols.state = cols.state.max(state.width);
             cols.git = cols.git.max(clean(r.git).width());
@@ -225,6 +255,7 @@ impl Layout {
             0
         };
         cols.name = minimum + room;
+        cols.logos = Logos::new(cols.name);
         cols
     }
 
@@ -240,7 +271,7 @@ impl Layout {
             out.push_str(&waiting.text);
             used += 3 + waiting.width;
             if used + 10 <= self.name {
-                out.push_str(&format!("   {BLUE}^O{DIM} next"));
+                out.push_str(&format!("   {ACCENT}^O{DIM} next"));
                 used += 10;
             }
         }
@@ -264,14 +295,14 @@ impl Layout {
     fn session_name(&self, r: &Row, out: &mut String, search: &mut String) {
         let name = clean(r.name);
         let (brand, logo, title) = if let Some((mark, title)) = name.split_once(' ')
-            && let Some((tool, brand, icon)) = tool(mark)
+            && let Some((tool, brand, icon)) = self.logos.tool(mark)
         {
             search.push_str(tool);
             if tool == "Codex" && !r.account.is_empty() {
                 search.push('-');
                 search.push_str(&clean(r.account));
             }
-            (brand, if self.font_logos { icon } else { mark }, title)
+            (brand, icon, title)
         } else {
             (DIM, "", name.as_ref())
         };
@@ -285,12 +316,14 @@ impl Layout {
         }
 
         // Keep the state and logo in view before spending cells on indentation.
-        let indent = 2 * r.depth.min(self.name.saturating_sub(3) / 2);
+        let logo_width = 1 + usize::from(matches!(self.logos, Logos::Kitty(_)));
+        let indent = 2 * r.depth.min(self.name.saturating_sub(2 + logo_width) / 2);
         spaces(out, indent);
         let width = self.name - indent;
         cell(out, &[(color, glyph)], width.min(2));
-        cell(out, &[(brand, logo)], width.saturating_sub(2).min(2));
-        if cell(out, &[(MUTED, title)], width.saturating_sub(4)) {
+        let logo_cell = width.saturating_sub(2).min(logo_width + 1);
+        cell(out, &[(brand, logo)], logo_cell);
+        if cell(out, &[(MUTED, title)], width.saturating_sub(3 + logo_width)) {
             search.push_str(&format!(" {title}"));
         }
     }

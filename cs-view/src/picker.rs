@@ -10,9 +10,6 @@ use std::{env, fs};
 
 static INTERRUPTED: AtomicBool = AtomicBool::new(false);
 
-// Keep the path out of both the shell's and fzf's command syntax.
-const CTL: &str = r#"zsh -f "$CS_TMP/ctl""#;
-
 #[derive(Debug)]
 pub struct Selection {
     pub key: String,
@@ -96,6 +93,14 @@ fn run(
     }
 
     let mut fzf = command("fzf");
+    // Run callbacks directly in fzf's zsh without sourcing .zshenv on every
+    // keystroke. Keep custom shells and the private path out of command syntax.
+    let ctl = if env::var_os("SHELL").is_none_or(|shell| Path::new(&shell).ends_with("zsh")) {
+        fzf.arg("--with-shell=zsh -fc");
+        r#"source "$CS_TMP/ctl""#
+    } else {
+        r#"zsh -f "$CS_TMP/ctl""#
+    };
     if env::var_os("FZF_DEFAULT_OPTS").is_none() {
         fzf.env("FZF_DEFAULT_OPTS", r#"--prompt="❯ ""#);
     }
@@ -114,7 +119,7 @@ fn run(
         "--no-hscroll",
         "--ellipsis=",
         "--color=fg:#cccccc,fg+:#e5e5e5,bg+:#264f78,hl:#dcdcaa,hl+:#fff0ac:bold,query:#e5e5e5",
-        "--color=pointer:#7a9dff,prompt:#7a9dff,spinner:#7a9dff,marker:#89d185,info:#9199a6,header:#9199a6,footer:#9199a6",
+        "--color=pointer:#bd93f9,prompt:#bd93f9,spinner:#bd93f9,marker:#89d185,info:#9199a6,header:#9199a6,footer:#9199a6",
         "--color=border:#404854,preview-border:#404854,list-border:#404854,header-border:#404854,separator:#404854,scrollbar:#586473",
     ]);
     fzf.arg(format!("--footer={}", read(tmp, "footer")?));
@@ -124,11 +129,19 @@ fn run(
         fzf.arg(listen);
     }
     if layout == "here" {
-        here(&mut fzf, tmp)?;
+        here(&mut fzf, tmp, ctl)?;
     } else {
-        sessions(&mut fzf, tmp, layout, query, info)?;
+        sessions(&mut fzf, tmp, ctl, layout, query, info)?;
+    }
+    if crate::write_logos(tmp)? {
+        // Append to the discovery guard. A single match can bypass start,
+        // so record a successful upload before deleting any terminal images.
+        fzf.arg(
+            r#"--bind=start:+execute-silent(cat "$CS_TMP/logos" >/dev/tty && : >"$CS_TMP/logos")"#,
+        );
     }
     let out = fzf.output().context("cannot run fzf")?;
+    crate::clear_logos(tmp)?;
     selection(tmp, query, out.status.code(), &out.stdout)
 }
 
@@ -141,13 +154,13 @@ fn read(tmp: &Path, name: &str) -> Result<String> {
     Ok(value)
 }
 
-fn bind(fzf: &mut Command, bindings: &[(&str, &str)]) {
+fn bind(fzf: &mut Command, ctl: &str, bindings: &[(&str, &str)]) {
     for (key, action) in bindings {
-        fzf.arg(format!("--bind={key}:transform:{CTL} {action}"));
+        fzf.arg(format!("--bind={key}:transform:{ctl} {action}"));
     }
 }
 
-fn here(fzf: &mut Command, tmp: &Path) -> Result<()> {
+fn here(fzf: &mut Command, tmp: &Path, ctl: &str) -> Result<()> {
     let records: usize = read(tmp, "records")?.parse()?;
     fzf.stdin(fs::File::open(tmp.join("items"))?).args([
         // All rows are ready. Position the cursor before showing the first frame.
@@ -159,15 +172,23 @@ fn here(fzf: &mut Command, tmp: &Path) -> Result<()> {
     ]);
     bind(
         fzf,
+        ctl,
         &[
             ("load", "loaded"),
             ("enter", "enter {1}"),
             ("double-click", "enter {1}"),
-            ("tab", "profile 1"),
-            ("shift-tab", "profile -1"),
+            ("tab", "profile 1 {1} {5} {*f1..2}"),
+            ("shift-tab", "profile -1 {1} {5} {*f1..2}"),
             ("resize", &format!("resize {records}")),
         ],
     );
+    if records > 0 {
+        bind(
+            fzf,
+            ctl,
+            &[("focus", "focus {1} {5}"), ("change", "focus {1} {5}")],
+        );
+    }
     Ok(())
 }
 
@@ -190,14 +211,21 @@ fn terminal_size() -> Option<(u16, u16)> {
     (lines > 0 && columns > 0).then_some((columns, lines))
 }
 
-fn sessions(fzf: &mut Command, tmp: &Path, layout: &str, query: &str, info: &str) -> Result<()> {
+fn sessions(
+    fzf: &mut Command,
+    tmp: &Path,
+    ctl: &str,
+    layout: &str,
+    query: &str,
+    info: &str,
+) -> Result<()> {
     if tmp.join("loading").try_exists()? {
         // fzf must own discovery so Escape can cancel it.
         let (cols, lines) = terminal_size().unwrap_or((80, 24));
         fzf.stdin(Stdio::inherit())
             .env(
                 "FZF_DEFAULT_COMMAND",
-                format!("{CTL} discover {cols} {lines}"),
+                format!("{ctl} discover {cols} {lines}"),
             )
             .args([
                 "--bind=start:unbind(ctrl-t,enter,double-click)",
@@ -219,7 +247,7 @@ fn sessions(fzf: &mut Command, tmp: &Path, layout: &str, query: &str, info: &str
     .arg(format!("--prompt={}", read(tmp, "prompt")?))
     .arg(format!("--preview-window={}", read(tmp, "pane")?))
     .arg(format!(
-        "--preview={CTL} details {{1}} {{2}} {{4}} {{5}} {pr}"
+        "--preview={ctl} details {{1}} {{2}} {{4}} {{5}} {pr}"
     ))
     .arg(format!("--query={query}"));
     if !query.is_empty() {
@@ -227,9 +255,9 @@ fn sessions(fzf: &mut Command, tmp: &Path, layout: &str, query: &str, info: &str
     }
     bind(
         fzf,
+        ctl,
         &[
             ("load", "loaded {1} {5}"),
-            ("result", "result {1} {5}"),
             ("resize", "resize {1} {5}"),
             ("ctrl-/", "preview {1} {5}"),
             ("ctrl-g", "codex {1}"),
@@ -242,14 +270,17 @@ fn sessions(fzf: &mut Command, tmp: &Path, layout: &str, query: &str, info: &str
     );
     if layout == "tree" {
         fzf.args(["--exact", "--no-sort"]).arg(format!(
-            "--bind=change:untrack-current+transform:{CTL} change"
+            "--bind=change:untrack-current+transform:{ctl} change"
         ));
         bind(
             fzf,
+            ctl,
             &[("right", "right {6} {7} {8}"), ("left", "left {6} {7} {8}")],
         );
     } else {
         fzf.arg("--bind=change:untrack-current");
+        // Only flat searches can change the header without reloading the list.
+        bind(fzf, ctl, &[("result", "result {1} {5}")]);
     }
     Ok(())
 }

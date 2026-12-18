@@ -8,7 +8,7 @@
 // `just herdr-app-check` also loads the mod with `herdr-app check` when the app
 // is installed.
 import assert from "node:assert/strict";
-import { build, moves, counts, nextWaiting, sessionTitle } from "../herdr-app/mods/repo-spaces/model.js";
+import { build, moves, counts, nextWaiting, sessionTitle, paletteHint } from "../herdr-app/mods/repo-spaces/model.js";
 
 const home = "/Users/me";
 const src = `${home}/.local/src/`;
@@ -52,6 +52,20 @@ function test(name, fn) {
   cases++;
   if (process.env.VERBOSE) console.log(`ok ${name}`);
 }
+
+test("the search button fills the gap below the Mac window buttons", () => {
+  const win = { platform: "macos", fullscreen: false };
+  assert.equal(paletteHint(win, 210, "cmd-shift-p"), "⌘⇧P");
+  assert.equal(paletteHint(win, 210, "cmd-P"), "⌘⇧P");
+  assert.equal(paletteHint(win, 210, "cmd-p"), "⌘P");
+  assert.equal(paletteHint(win, 210, "ctrl-alt-k"), "⌃⌥K");
+  assert.equal(paletteHint(win, 210), "");
+  assert.equal(paletteHint(win, 209, "cmd-p"), "");
+  assert.equal(paletteHint(win, 159, "cmd-p"), null);
+  assert.equal(paletteHint({ ...win, fullscreen: true }, 400), null);
+  assert.equal(paletteHint({ platform: "linux" }, 400), null);
+  assert.equal(paletteHint(null, 400), null);
+});
 
 test("a session goes under the checkout of its own folder, not under its space's first terminal", () => {
   // The reported case: a "+" tab in a space that already had a session in main,

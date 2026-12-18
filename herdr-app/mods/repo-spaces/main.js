@@ -25,8 +25,8 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, panes, terminals, run, openOverlay, theme, layout, home, checking, nextCommand } from "herdr";
-import { build, moves, counts, nextWaiting } from "./model.js";
+import { spaces, panes, terminals, run, openOverlay, theme, layout, home, checking, nextCommand, keys, window, shared, setShared } from "herdr";
+import { build, moves, counts, nextWaiting, paletteHint } from "./model.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -38,7 +38,17 @@ function find(node, id) {
 }
 
 // The sidebar's rail goes by its width, as in the shipped mods.
-const narrow = () => (find(layout(), "sidebar")?.size?.px ?? Infinity) < 160;
+const sidebarWidth = () => find(layout(), "sidebar")?.size?.px ?? Infinity;
+
+function search(t, hint) {
+  return h_flex().flex_none().px(8).child(h_flex().id("repo-search").h(28).flex_1().min_w(0).items_center().px(9).gap(8).rounded(7)
+    .role("button").accessibility_label("Search or run").cursor_pointer()
+    .bg(t.hover).text_color(t.dim).hover((s) => s.bg(t.selected).text_color(t.foreground))
+    .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => run("app.palette"))
+    .child(image("frame/welcome/herdr.png").size(16).rounded(4).flex_none())
+    .child(div().flex_1().min_w(0).truncate().text_size(12.5).child("Search or run"))
+    .when(Boolean(hint), (el) => el.child(div().flex_none().text_size(11).child(hint))));
+}
 
 // The same symbols as the herdr TUI: they differ by shape, not only by color.
 const ICON = { blocked: "×", working: "◐", done: "✓", idle: "○" };
@@ -117,7 +127,12 @@ export default class RepoSpaces extends View {
     // The mod's commands, such as a key bound to repo-spaces.next-waiting.
     cx.spawn(async (cx) => {
       for (;;) {
-        if (await nextCommand() === "next-waiting") this.showNextWaiting();
+        const command = await nextCommand();
+        if (command === "next-waiting") this.showNextWaiting();
+        if (command === "show-panels") {
+          const enabled = shared("workspace.panels") ?? [];
+          setShared("workspace.panels", [...new Set([...enabled, "files", "changes"])]);
+        }
         cx.notify();
       }
     });
@@ -263,7 +278,10 @@ export default class RepoSpaces extends View {
 
   render() {
     const t = theme();
-    const collapsed = narrow();
+    const width = sidebarWidth();
+    const collapsed = width < 160;
+    const key = checking() ? null : keys().find((k) => k.section === "global" && k.action === "app.palette");
+    const hint = paletteHint(window(), width, key?.keys);
     const sp = spaces();
     const { items, order, open, active, waiting, byId } = build(sp, panes(), terminals(), home());
     this.follow(sp.map((s) => s.id), order);
@@ -275,6 +293,7 @@ export default class RepoSpaces extends View {
       if (activeAt >= 0) this.scroll.scroll_to_item(activeAt);
     }
     return v_flex().size_full().min_h(0).bg(t.chrome).text_size(13)
+      .when(hint !== null, (el) => el.child(search(t, hint)))
       .child(h_flex().h(31).pl(16).pr(10).items_center().justify_between().text_size(11.5).text_color(t.dim)
         .when(collapsed, (el) => el.pl(0).pr(0).justify_center())
         .when(!collapsed, (el) => el.child("Spaces"))

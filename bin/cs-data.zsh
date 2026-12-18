@@ -18,39 +18,44 @@ _cs_feed() {
   emulate -L zsh
   local tmp=$1 layout=$2 chosen=$3 info=$4 async=$5 query=$6 src=$HOME/.local/src REPLY
   local -a dirs limits records
+  local callback=_cs_key
   if [[ $layout != here ]]; then
     dirs=("$src"/*/*/*(N/))
     (( $#dirs )) || { print -u2 "cs: no checkout in $src"; return 1; }
+  else
+    callback=_cs_here_key
   fi
   : > $tmp/open
   print -r -- "$layout" > $tmp/layout
   _cs_renderer $tmp || return 1
+  _cs_prepare $tmp "$chosen" $callback || return 1
+  _cs_limits $tmp &
+  local limits_job=$!
+  # Parse the callback snapshot once, while the cached limits load.
+  zcompile $tmp/ctl
   if [[ $layout == here ]]; then
-    _cs_prepare $tmp "$chosen" _cs_here_key
     : > $tmp/nopane
-    _cs_limits $tmp
-    limits=(${(f)"$(<$tmp/limits)"})
     records=(${(0)"$(_cs_rows "$PWD" here "" "${(M)chosen:#/*}" "$PWD" < /dev/null)"})
     print -rN -- $records > $tmp/rows
+    wait $limits_job || return 1
+    limits=(${(f)"$(<$tmp/limits)"})
     if (( ! $#limits && ! $#records )); then print -u2 'cs: no profile to start'; return 1; fi
     _cs_pick $tmp
     _cs_here_rows $tmp || { print -u2 "cs: cs-view failed to render the list"; return 1; }
     print -r -- $#records > $tmp/records
     _cs_hint here $tmp $#records
   else
-    _cs_prepare $tmp "$chosen" _cs_key
     [[ $layout == tree && -n $query ]] && : > $tmp/all
     if [[ $async == 1 ]]; then
       print -r -- "$info" > $tmp/info
       print -r -- "${(M)chosen:#/*}" > $tmp/home
       print -r -- 'Loading folders and sessions…' > $tmp/title
       : > $tmp/loading
-      _cs_limits $tmp
     else
-      _cs_limits $tmp &
-      local limits_job=$!
       _cs_rows "$src" "$layout" "$info" "${(M)chosen:#/*}" "${dirs[@]}" > $tmp/rows
-      wait $limits_job
+    fi
+    wait $limits_job || return 1
+    if [[ $async != 1 ]]; then
       _cs_view $tmp > $tmp/first || { print -u2 "cs: cs-view failed to render the list"; return 1; }
     fi
     _cs_pick $tmp
@@ -72,8 +77,7 @@ _cs_feed() {
 # of the sessions and each session. A title has the kind -, which Enter skips.
 # The file at holds the position of the selected profile. The second pool of agy
 # has no id, as nothing starts it alone, so it is a second line of the agy row.
-# Each profile has the 2 columns of cs before it, with ▸ on the Claude profile
-# that a resume would move to, which a flag or tab fixed.
+# fzf owns the cursor. The prompt shows the explicit resume destination.
 _cs_here_rows() {
   emulate -L zsh
   local pick id title REPLY
@@ -84,7 +88,7 @@ _cs_here_rows() {
   _cs_limit_rows $1 all
   # The profiles line up with the session rows, which _cs_view sizes the same way.
   _cs_size $1
-  block=("${(@f)$(FZF_PREVIEW_COLUMNS=$L _cs_limits_block $1 r)}")
+  block=("${(@f)$(FZF_PREVIEW_COLUMNS=$L _cs_limits_block $1 here)}")
   (( $#limits )) && items=($'-\t\t'$block[1])
   for (( i = 1; i <= $#limits; i++ )); do
     id=${limits[i]%%$'\t'*}
@@ -105,28 +109,39 @@ _cs_here_rows() {
 }
 
 # The event $2 of cs --here in its folder $1. enter accepts a row of the kind $3
-# other than a title. profile is tab, which moves the selection by $3 steps;
-# it and resize lay the rows out again. refreshed, which _cs_refresh sends, reloads the rows with the new limits.
+# other than a title. Tab moves the cursor on a profile and keeps it on a
+# session. Never reload on Tab: a fast Enter can accept the previous row.
 # As in cs, the selection then moves to the new preselection, but only while
 # the cursor stays on the old one with no query: a key that moved it made a
 # choice. A reload keeps the cursor where it is.
 _cs_here_key() {
   emulate -L zsh
-  local dir=$1 old acts="reload-sync(cat ${(q)1}/items)"
+  local dir=$1 old REPLY acts="reload-sync(cat ${(q)1}/items)"
   case $2 in
     loaded)
       if [[ -e $dir/pending ]]; then command rm -f -- $dir/pending
       else print -r -- "pos($(<$dir/at))"; fi ;;
     enter) [[ -n $3 && $3 != - ]] && print accept ;;
-    profile|resize)
-      if [[ $2 == profile ]]; then _cs_cycle $dir $3 || return 0; fi
+    profile)
+      [[ $4 == [nr] ]] || return 0
+      _cs_cycle "$dir" "$3" "$4" "$5" "$6" || return 0
+      if [[ $4 == n ]]; then
+        [[ -n $FZF_QUERY ]] || print -r -- "$REPLY" > $dir/at
+        print -r -- "pos($REPLY)"
+        return
+      fi
+      shift 1 ;&
+    focus)
+      acts=show-header
+      [[ -n $FZF_QUERY && $3 == [rxa] ]] && acts=hide-header
+      REPLY='❯ '
+      [[ $3 == r ]] && _cs_prompt "$dir" "$3" "$4"
+      print -r -- "$acts+change-prompt:$REPLY" ;;
+    resize)
       : > $dir/pending
       _cs_here_rows $dir || { print abort; return; }
-      if [[ $2 == resize ]]; then
-        _cs_hint here $dir $3
-        acts+="+change-footer:$REPLY"
-      fi
-      print -r -- "$acts" ;;
+      _cs_hint here $dir $3
+      print -r -- "$acts+change-footer:$REPLY" ;;
     refreshed)
       : > $dir/pending
       old=$(<$dir/at)
@@ -220,7 +235,7 @@ _cs_prepare() {
   local -a helpers=(${functions_source[_cs_limits]:a:h}/cs-*.py(N.))
   if [[ -n $2 ]]; then
     print -r -- "$2" > $1/fixed
-    command cp $1/fixed $1/flag
+    print -r -- "$2" > $1/flag
   fi
   typeset -fm '_cs_*' > $1/ctl
   print -r -- "$3"' "${0:h}" "$@"' >> $1/ctl
@@ -271,12 +286,6 @@ _cs_agent() {
   [[ $1 == (codex|codex-reserve|agy) && ! -e $HOME/.claude-$1 ]] || return 1
   [[ $1 != codex-reserve ]] || _cs_codex_reserve_ready || return 1
   (( ${+commands[${1%-reserve}]} ))
-}
-
-# A Claude resume uses its owner unless the user explicitly chose a Claude home.
-_cs_resume_profile() {
-  REPLY=$1
-  if [[ -z $2 ]] || _cs_agent "$1"; then REPLY=${3:-default}; fi
 }
 
 # Copies the session of the transcript $1 into the config home of the profile
@@ -765,7 +774,7 @@ _cs_srow() {
 
 # The same foregrounds as cs-view, for the limits and preview.
 _cs_palette() {
-  text=$'\e[38;2;204;204;204m' dim=$'\e[38;2;145;153;166m' bold=$'\e[1;38;2;229;229;229m' cyan=$'\e[38;2;122;157;255m'
+  text=$'\e[38;2;204;204;204m' dim=$'\e[38;2;145;153;166m' bold=$'\e[1;38;2;229;229;229m' accent=$'\e[38;2;189;147;249m'
   th=$'\e[1;38;2;145;153;166m' amber=$'\e[38;2;220;220;170m' green=$'\e[38;2;137;209;133m' rose=$'\e[38;2;244;135;113m'
   reset=$'\e[0m'
 }
@@ -773,12 +782,18 @@ _cs_palette() {
 # Keep source marks stable. Map them to the same logo glyphs as the Rust rows.
 _cs_dots() {
   local -a marks=(✻ ⬡ ✦)
-  if (( ${+logo} )); then
-    if [[ ${CS_LOGOS-} == font ]]; then logo=(✻ $'\U000FC001' ⬡ $'\U000FC002' ✦ $'\U000FC003')
-    else logo=(✻ ✻ ⬡ ⬡ ✦ ✦); fi
-  fi
   dot=(Claude "$marks[1] " Codex "$marks[2] " Agy "$marks[3] ")
   brand=($marks[1] $'\e[38;2;217;119;87m' $marks[2] $'\e[38;2;122;157;255m' $marks[3] $'\e[38;2;49;134;255m')
+  (( ${+logo} )) || return 0
+  if [[ ${CS_LOGOS-} == kitty && ${CS_LOGO_RGB-} == <0-255>\;<0-255> ]]; then
+    # The foreground encodes the image ID. Both cells refer to the same image.
+    local icon=$'\U0010EEEE\u0305\u0305\U0010EEEE\u0305\u030D' i
+    for i in 1 2 3; do
+      logo[$marks[i]]=$icon
+      brand[$marks[i]]=$'\e[38;2;'${CS_LOGO_RGB}";${i}m"
+    done
+  elif [[ ${CS_LOGOS-} == font ]]; then logo=(✻ $'\U000FC001' ⬡ $'\U000FC002' ✦ $'\U000FC003')
+  else logo=(✻ ✻ ⬡ ⬡ ✦ ✦); fi
 }
 
 # $1 cut with … or padded to $2 columns, in REPLY.
@@ -804,7 +819,7 @@ _cs_cell() {
 _cs_limits() {
   emulate -L zsh
   local h j r REPLY flag empty=$'\t\t\t\t'
-  local -a files rows agents names bodies
+  local -a files rows agents names bodies cache
   local -A cached seen
   local -i fd=0 reservefd=0 stream
   local prog='
@@ -825,7 +840,8 @@ _cs_limits() {
   # An agent flag selects its row without moving it ahead of Claude profiles.
   _cs_agent "$flag" && flag=
   for h in codex codex-reserve agy; do _cs_agent $h && agents+=($h); done
-  if (( $#agents && ${+commands[python3]} )) && [[ -f $1/cs-limits.py ]]; then
+  cache=(${XDG_CACHE_HOME:-$HOME/.cache}/cs-limits/*.json(N.[1]))
+  if (( $#agents && $#cache && ${+commands[python3]} )) && [[ -f $1/cs-limits.py ]]; then
     _cs_python
     exec {fd}< <(command "$REPLY" -IS $1/cs-limits.py read 2>/dev/null)
     if (( ${agents[(Ie)codex-reserve]} )); then
@@ -929,23 +945,44 @@ _cs_pick() {
 # tab, else its file pick. Only tab writes the one and only _cs_pick the other, so
 # a late _cs_refresh cannot undo a tab.
 _cs_chosen() {
-  if [[ -e $1/fixed ]]; then REPLY=$(<$1/fixed); else REPLY=$(<$1/pick); fi
+  if [[ -e $1/fixed ]]; then
+    REPLY=$(<$1/fixed)
+    [[ $2 == r ]] && _cs_agent "$REPLY" && REPLY=${3:-default}
+  elif [[ $2 == r ]]; then
+    REPLY=${3:-default}
+  else REPLY=$(<$1/pick); fi
+  return 0
 }
 
 # Tab: moves the selection of the folder $1 by $2 steps through its limits
 # file, which has the profiles in name order and then the agent rows, and wraps.
-# The file fixed then holds it. Fails with fewer than two rows.
+# The file fixed holds its ID and REPLY returns its position.
 _cs_cycle() {
   emulate -L zsh
-  local REPLY
-  local -a f=(${${(f)"$(<$1/limits)"}%%$'\t'*})
+  local -a f
   local -i i
-  (( $#f > 1 )) || return 1
-  _cs_chosen $1
-  i=${f[(ie)$REPLY]}
+  if [[ $3 == n ]]; then
+    # With --no-sort, matching profiles precede the heading and all sessions.
+    local kind id
+    while IFS=$'\t' read -r kind id && [[ $kind == n ]]; do
+      f+=("$id")
+    done < "$5"
+    i=$FZF_POS
+    (( i >= 1 && i <= $#f )) || return 1
+  else
+    f=(${${(f)"$(<$1/limits)"}%%$'\t'*})
+    _cs_chosen "$1" "$3" "$4"
+    if [[ $3 == r ]]; then
+      # Cycling into Codex or agy would silently resume the original account.
+      while (( $#f )) && _cs_agent "$f[-1]"; do f[-1]=(); done
+    fi
+    i=${f[(ie)$REPLY]}
+    (( $#f > 1 )) || [[ $3 == r && $#f == 1 && i -gt 1 ]] || return 1
+  fi
   # With no profile, as with only agent rows, tab goes to the first row.
   (( i > $#f && $2 > 0 )) && i=0
   i=$(( (i - 1 + $2 + $#f) % $#f + 1 ))
+  REPLY=$i
   print -r -- "$f[i]" > $1/fixed.$$ && command mv -f -- $1/fixed.$$ $1/fixed
 }
 
@@ -958,7 +995,7 @@ _cs_prompt() {
   emulate -L zsh
   local name line pct
   local -i C H L side room
-  _cs_chosen $1
+  _cs_chosen "$1" "$2" "$3"
   name=$REPLY
   [[ -n $name ]] || { REPLY='❯ '; return; }
   for line in ${(f)"$(<$1/limits)"}; do
@@ -1061,7 +1098,7 @@ _cs_refresh() {
     pids=($live)
     if (( redraw && ! stop )); then
       (( redraw-- ))
-      curl -fs --max-time 2 --unix-socket $dir/fzf.sock -d "transform:zsh -f ${(q)dir}/ctl refreshed" http://localhost && redraw=0
+      curl -fs --max-time 2 --unix-socket $dir/fzf.sock -d "transform:zsh -f ${(q)dir}/ctl refreshed {1} {5}" http://localhost && redraw=0
     fi
   done
   if (( stop && $#pids )); then
@@ -1112,17 +1149,13 @@ _cs_limit_rows() {
   (( $#last > 6 )) && other=$'\t'"${(pj:\t:)last[7,11]}"
   # Leave at least four lines for the destination and its context.
   if [[ $2 != all ]] && (( $#limits + (${#other} > 0) + 5 > $2 )); then
-    [[ -e $1/pick ]] && _cs_chosen $1
+    [[ -e $1/pick ]] && _cs_chosen "$1" "$3" "$4"
     case $3 in
       s) limits=(); return ;;
       x|a)
         if [[ $3 == x ]]; then REPLY=$4; else REPLY=agy; fi
         # A Claude profile with the same name has separate usage.
         _cs_agent "$REPLY" || { limits=("${(C)REPLY}"); return; } ;;
-      r)
-        local fixed
-        [[ -e $1/fixed ]] && fixed=1
-        _cs_resume_profile "$REPLY" "$fixed" "$4" ;;
     esac
     limits=(${(M)limits:#"$REPLY"$'\t'*})
     [[ -n $REPLY && $#limits -gt 0 ]] || limits=("${REPLY:-Claude}")
@@ -1164,15 +1197,17 @@ _cs_limit_cells() {
 _cs_limits_block() {
   emulate -L zsh
   zmodload zsh/datetime
-  local text dim bold cyan th amber green rose reset
+  local text dim bold accent th amber green rose reset
   _cs_palette
-  local line row c pick shown tool REPLY
+  local line row c pick shown tool mark REPLY
   local tot='2+pm+(sw?sw+2:0)+(ww?ww+2:0)+(tw?tw+2:0)+(aw?aw+2:0)'
   local -a f ids names tools session week resets ages
   local -A dot brand logo
   local -i W=${FZF_PREVIEW_COLUMNS:-80} sw=7 ww=9 tw=6 aw=3 nw=7 pw pm old i
   (( $#limits )) || return 0
   _cs_dots
+  local indent='  '
+  (( ${#logo[✻]} > 1 )) && indent='   '
   if [[ $2 == [cp] || $2 == r && -e $1/fixed ]]; then
     _cs_chosen $1
     pick=$REPLY
@@ -1182,8 +1217,8 @@ _cs_limits_block() {
     _cs_limit_cells "$line" "$2"
     # Each name has room for its tool logo. The second pool of agy has no
     # logo and lines up under the name of the first.
-    ids+=("$f[1]") names+=("  $shown") tools+=("$tool") session+=("$f[2]") week+=("$f[4]")
-    (( ${(m)#shown} + 2 > nw )) && nw=$(( ${(m)#shown} + 2 ))
+    ids+=("$f[1]") names+=("$indent$shown") tools+=("$tool") session+=("$f[2]") week+=("$f[4]")
+    (( ${(m)#shown} + $#indent > nw )) && nw=$(( ${(m)#shown} + $#indent ))
     resets+=("$REPLY")
     (( $#REPLY > tw )) && tw=$#REPLY
     if [[ -n $f[6] ]]; then
@@ -1195,7 +1230,7 @@ _cs_limits_block() {
   done
   (( old )) || aw=0
   # The floor fits agy · Gemini whole, after its logo and a space.
-  pm=$(( nw > 14 ? 14 : nw ))
+  pm=$(( nw > 12 + $#indent ? 12 + $#indent : nw ))
   (( $tot > W )) && tw=0
   (( $tot > W )) && aw=0
   (( $tot > W )) && sw=4 ww=4
@@ -1217,9 +1252,12 @@ _cs_limits_block() {
   for (( i = 1; i <= $#names; i++ )); do
     _cs_cell "$names[i]" $pw
     c='  '
-    [[ -n $pick && $ids[i] == "$pick" ]] && c="$cyan▸$reset "
+    [[ -n $pick && $ids[i] == "$pick" ]] && c="$accent▸$reset "
     row="$c$text$REPLY$reset"
-    [[ -n $tools[i] ]] && row="$c$brand[${dot[$tools[i]][1]}]$logo[${dot[$tools[i]][1]}]$text${REPLY[2,-1]}$reset"
+    if [[ -n $tools[i] ]] && (( pw >= $#indent - 1 )); then
+      mark=${dot[$tools[i]][1]}
+      row="$c$brand[$mark]$logo[$mark]$text${REPLY[$#indent,-1]}$reset"
+    fi
     if (( sw )); then _cs_pct "$session[i]" $sw; row+="  $REPLY"; fi
     if (( ww )); then _cs_pct "$week[i]" $ww; row+="  $REPLY"; fi
     (( tw )) && row+="  $dim${(l:tw:: :)resets[i]}$reset"
@@ -1235,7 +1273,7 @@ _cs_details() {
   local dir=$1 kind=$2 target=$3 folder=$4 title action tool=Claude key=Enter REPLY r
   local -a fields
   local -A dot brand logo
-  local text dim bold cyan th amber green rose reset
+  local text dim bold accent th amber green rose reset
   _cs_palette
   _cs_dots
   _cs_limits_block "$dir" "$kind"
@@ -1266,7 +1304,7 @@ _cs_details() {
     a) action='Resume agy' ;;
   esac
   if (( $#limits && room > 5 )); then print; (( room-- )); fi
-  print -r -- "  $cyan$key$reset  $text$action$reset  $bold${folder#$HOME/.local/src/}$reset"
+  print -r -- "  $accent$key$reset  $text$action$reset  $bold${folder#$HOME/.local/src/}$reset"
   [[ -n $title ]] && print -r -- "  $text$title$reset"
   case $kind in
     p) _cs_worktrees "$dir" "$target" ;;
@@ -1381,7 +1419,7 @@ _cs_hint() {
   emulate -L zsh
   local jump=cd
   [[ -n ${CS_STANDALONE-} ]] && jump=shell
-  local k=$'\e[38;2;122;157;255m' t=$'\e[38;2;145;153;166m' arrows fold compact keys s tab agent key tool=Claude
+  local k=$'\e[38;2;189;147;249m' t=$'\e[38;2;145;153;166m' arrows fold compact keys s tab agent key tool=Claude
   local -a hints rows=(${(f)"$(<$2/limits)"})
   local -i C H L side
   _cs_size $2
@@ -1394,8 +1432,8 @@ _cs_hint() {
     if (( $3 )); then
       action='start or resume'
       (( $#rows )) || action=resume
-      (( $#rows > 1 )) && profile="${k}tab$t profile  "
     fi
+    (( $#rows > 1 )) && profile="${k}tab$t profile  "
     [[ -n $profile ]] || key=
     hints=("${k}enter$t $action in $folder  $profile${k}esc$t cancel"
            "${k}enter$t $action  $profile${k}esc$t cancel"
@@ -1429,14 +1467,18 @@ _cs_renderer() {
   local dir=${functions_source[_cs_renderer]:a:h}
   local renderer=${CS_RENDERER:-$dir/cs-view}
   [[ -z ${CS_RENDERER-} && ${dir:t} == dot_zshrc.d ]] && renderer=${dir:h}/cs-view/target/release/cs-view
-  if [[ ! -x $renderer ]] || ! command cp -L -- "$renderer" "$1/cs-view"; then
-    if [[ -n ${CS_STANDALONE-} ]]; then
-      print -u2 "cs: cannot use $renderer. Run ./install.sh in the setup repo."
-    else
-      print -u2 "cs: cannot use $renderer. Run 'just cs-build' in the dotfiles repo."
-    fi
-    return 1
+  # Both installers replace the executable. Keep the old inode so macOS
+  # need not check a new copy on every open. TMPDIR can be on another volume.
+  if [[ -x $renderer ]]; then
+    command ln -- "${renderer:A}" "$1/cs-view" 2>/dev/null && return 0
+    command cp -L -- "$renderer" "$1/cs-view" && return 0
   fi
+  if [[ -n ${CS_STANDALONE-} ]]; then
+    print -u2 "cs: cannot use $renderer. Run ./install.sh in the setup repo."
+  else
+    print -u2 "cs: cannot use $renderer. Run 'just cs-build' in the dotfiles repo."
+  fi
+  return 1
 }
 
 # Render NUL records for fzf. A failed reload must never accept an old row.
@@ -1465,7 +1507,7 @@ _cs_pins() {
 # and has-rows fields of the row at the cursor. The arrows move in the query when
 # it is not empty. Closing removes only rows below the row that stays, so its
 # position holds. The preview keeps its size while you type. The titles change
-# after the rows do, on the result event. ctrl-/ hides or shows the preview, and
+# after the rows load or a flat search finishes. ctrl-/ hides or shows the preview, and
 # the list then refits as it does when the window changes size. read-limits
 # saves the limits. Details prints the preview for the row kind $3. Focus
 # updates the prompt after a reset and fits the header to the session. Refreshed, which the limits
@@ -1537,7 +1579,7 @@ _cs_key() {
       fi ;;
     codex) [[ $3 == [cp] ]] || return 0; print -r -- 'print(ctrl-g)+accept' ;;
     read-limits) _cs_limits $dir ;;
-    refreshed) _cs_pick $dir; _cs_prompt $dir; print -r -- "refresh-preview+change-prompt:$REPLY" ;;
+    refreshed) _cs_pick $dir; _cs_prompt "$dir" "$3" "$4"; print -r -- "refresh-preview+change-prompt:$REPLY" ;;
     details)
       local -a limits
       local -i room=${FZF_PREVIEW_LINES:-1}
@@ -1573,10 +1615,10 @@ _cs_key() {
       acts+=("change-preview-window($REPLY)")
       _cs_hint "$(<$dir/layout)" $dir "$3"
       acts+=("change-footer($REPLY)" "$reload" clear-screen)
-      _cs_prompt $dir
+      _cs_prompt "$dir" "$3" "$4"
       print -r -- "${(j:+:)acts}+change-prompt:$REPLY" ;;
     profile)
-      _cs_cycle $dir $3 || return 0
+      _cs_cycle "$dir" "$3" "$4" "$5" || return 0
       if [[ -e $dir/loading ]]; then _cs_prompt $dir; print -r -- "change-prompt:$REPLY"; return; fi
       shift 1
       acts+=(refresh-preview) ;&
@@ -1590,7 +1632,7 @@ _cs_key() {
       fi
       _cs_hint "$(<$dir/layout)" $dir "$3"
       acts+=("change-footer($REPLY)")
-      _cs_prompt $dir
+      _cs_prompt "$dir" "$3" "$4"
       acts+=("change-prompt:$REPLY")
       print -r -- "${(j:+:)acts}" ;;
     right)

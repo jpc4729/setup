@@ -1,1 +1,1 @@
-{ "place": "none", "title": "Spaces by repo", "palette": [{ "title": "Next waiting agent", "command": "repo-spaces.next-waiting", "words": "blocked done sessions sub-agents" }] }
+{ "place": "none", "title": "Spaces by repo", "palette": [{ "title": "Next waiting agent", "command": "repo-spaces.next-waiting", "words": "blocked done sessions sub-agents" }, { "title": "Show Files and Changes buttons", "command": "repo-spaces.show-panels" }] }

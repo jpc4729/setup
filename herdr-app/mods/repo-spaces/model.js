@@ -1,6 +1,15 @@
 // The data of the repo-spaces sidebar, with no UI and no herdr import, so that
 // node can test it.
 
+// sheet-side owns search in full screen and on other platforms.
+// null omits the control. An empty hint leaves room for its label.
+export function paletteHint(win, width, key) {
+  if (win?.platform !== "macos" || win.fullscreen || width < 160) return null;
+  if (!key || width < 210) return "";
+  if (/(^|-)[A-Z]$/.test(key) && !key.includes("shift-")) key = key.slice(0, -1) + "shift-" + key.slice(-1);
+  return key.replace(/cmd-|secondary-/g, "⌘").replace(/shift-/g, "⇧").replace(/alt-/g, "⌥").replace(/ctrl-/g, "⌃").toUpperCase();
+}
+
 // The shipped agents mod's rule: drops a status glyph or spinner and the
 // separator before a title ("✳ Fix login" is "Fix login").
 export const clean = (s) => (s ?? "").replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "").trim();

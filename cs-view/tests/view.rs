@@ -51,6 +51,7 @@ fn run(rows: &str, width: u16, open: &str, pins: &str, next: Option<&str>, logos
     }
     let output = command
         .env("CS_LOGOS", logos)
+        .env("CS_LOGO_RGB", "18;52")
         .arg(&dir)
         .arg(width.to_string())
         .arg("--pins")
@@ -147,6 +148,31 @@ fn session_titles_align_with_and_without_a_logo() {
         }
         assert!(opened.rows[7][2].contains("paused"));
     }
+}
+
+#[test]
+fn kitty_logos_keep_their_image_ids_and_title_alignment() {
+    let image = "\u{10eeee}\u{305}\u{305}\u{10eeee}\u{305}\u{30d}";
+    let opened = run(TREE, 90, "*", "", None, "kitty");
+    for (row, (id, title, search)) in opened.rows[3..].iter().zip([
+        (1, "Test", "Claude blocked"),
+        (2, "Ship", "Codex done"),
+        (3, "Run", "Agy working"),
+        (0, "Wait", "idle"),
+    ]) {
+        if id != 0 {
+            assert!(row[2].contains(&format!("\x1b[38;2;18;52;{id}m{image}\x1b[0m")));
+        }
+        let display = plain(&row[2]);
+        assert_eq!(display.split_once(title).unwrap().0.width(), 9);
+        assert!(display.ends_with(search));
+    }
+    let narrow = run(TREE, 3, "*", "", None, "kitty");
+    assert!(plain(&narrow.rows[3][2]).starts_with("× ✻"));
+    let saved = run(SAVED, 17, "", "", None, "kitty");
+    let display = plain(&saved.rows[0][2]);
+    assert!(display.starts_with(&format!("↺ {image} 漢")));
+    assert!(display.contains("Codex-reserve saved resume"));
 }
 
 #[test]

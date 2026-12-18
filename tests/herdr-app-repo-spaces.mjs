@@ -447,7 +447,7 @@ test("nextWaiting: with no other blocked row, the next done one; null when only 
 test("resumeArgs: a Codex session names its account, as both can own one thread", () => {
   assert.deepEqual(resumeArgs({ kind: "x", target: "0194", profile: "codex-reserve" }), ["cs", "--here", "--session", "0194", "--codex-reserve"]);
   assert.deepEqual(resumeArgs({ kind: "x", target: "0194", profile: "codex" }), ["cs", "--here", "--session", "0194", "--codex"]);
-  assert.deepEqual(resumeArgs({ kind: "r", target: "/h/a.jsonl", profile: "mode1" }), ["cs", "--here", "--session", "/h/a.jsonl"]);
+  assert.deepEqual(resumeArgs({ kind: "r", target: "/h/a.jsonl", profile: "mode1" }, "/bin/cs"), ["/bin/cs", "--here", "--session", "/h/a.jsonl"]);
 });
 
 test("ownerHint: no hint for the default home, primary Codex and agy", () => {

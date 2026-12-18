@@ -122,12 +122,11 @@ export function choices(step, list, query, target) {
     rows.push({ action: "branch" });
     return rows;
   }
-  if (step === "profiles") {
+  if (step === "profiles" || step === "continue") {
     const rows = (list?.rows ?? []).map((profile) => ({ profile }));
-    if (!target.branch) rows.push({ action: "terminal" }, { action: "saved" });
+    if (step === "profiles" && !target.branch) rows.push({ action: "terminal" }, { action: "saved" });
     return rows;
   }
-  if (step === "continue") return (list?.rows ?? []).map((profile) => ({ profile }));
   return [];
 }
 

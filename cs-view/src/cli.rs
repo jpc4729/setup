@@ -48,19 +48,11 @@ impl Args {
                     );
                 }
                 Some("--start") => {
-                    start = Some(
-                        args.next()
-                            .and_then(|v| v.into_string().ok())
-                            .filter(|v| !v.is_empty())
-                            .context("--start needs a profile")?,
-                    );
+                    start = Some(nonempty_utf8(args.next()).context("--start needs a profile")?);
                 }
                 Some("--session") => {
                     session = Some(
-                        args.next()
-                            .and_then(|v| v.into_string().ok())
-                            .filter(|v| !v.is_empty())
-                            .context("--session needs a saved session")?,
+                        nonempty_utf8(args.next()).context("--session needs a saved session")?,
                     );
                 }
                 Some("--config") => {
@@ -97,27 +89,7 @@ impl Args {
             }
         }
         if let Some(path) = config {
-            ensure!(
-                path.is_dir(),
-                "--config needs a folder that exists, not {}",
-                path.display()
-            );
-            let path = if path.is_relative()
-                && let Some(pwd) = env::var_os("PWD").map(PathBuf::from)
-                && pwd.is_absolute()
-                && same_file(&pwd, Path::new("."))
-            {
-                // Claude keys its login to the logical path used by the shell.
-                absolute(&pwd.join(path))?
-            } else {
-                absolute(&path)?
-            };
-            ensure!(
-                path.is_dir(),
-                "--config needs a folder that exists, not {}",
-                path.display()
-            );
-            chosen = account(home, &path)?;
+            chosen = account(home, &config_path(path)?)?;
         }
         let mut query = String::new();
         let mode = if let Some(mode) = list {
@@ -154,6 +126,33 @@ impl Args {
             claude,
         })
     }
+}
+
+fn nonempty_utf8(value: Option<OsString>) -> Option<String> {
+    value?.into_string().ok().filter(|v| !v.is_empty())
+}
+
+fn config_path(mut path: PathBuf) -> Result<PathBuf> {
+    let check_dir = |path: &Path| -> Result<()> {
+        ensure!(
+            path.is_dir(),
+            "--config needs a folder that exists, not {}",
+            path.display()
+        );
+        Ok(())
+    };
+    check_dir(&path)?;
+    if path.is_relative()
+        && let Some(pwd) = env::var_os("PWD").map(PathBuf::from)
+        && pwd.is_absolute()
+        && same_file(&pwd, Path::new("."))
+    {
+        // Claude keys its login to the logical path used by the shell.
+        path = pwd.join(path);
+    }
+    let path = absolute(&path)?;
+    check_dir(&path)?;
+    Ok(path)
 }
 
 // Claude keys its login to the spelling of the home. Like zsh's :a, remove

@@ -280,7 +280,7 @@ export function nextWaiting({ rows, shown }, jump = null) {
 // A place shows at most this many saved sessions, the newest.
 const SAVED_MAX = 10;
 // A shown list of saved sessions loads again this long after its last load.
-export const SAVED_EVERY = 30_000;
+const SAVED_EVERY = 30_000;
 
 // The saved sessions of a folder from `cs --list sessions`, newest first as cs
 // lists them, at most SAVED_MAX. Each line is kind, target, tool, profile, age,
@@ -298,12 +298,14 @@ export function savedSessions(out) {
 
 // The argv that resumes the saved session `s` in its folder. Both Codex
 // accounts can own one thread ID, so a Codex session names its account.
-export const resumeArgs = (s) => ["cs", "--here", "--session", s.target, ...(s.kind === "x" ? [`--${s.profile}`] : [])];
+export const resumeArgs = (s, cs = "cs") => [cs, "--here", "--session", s.target, ...(s.kind === "x" ? [`--${s.profile}`] : [])];
 
 // The owner that a saved row shows: none for the default Claude home, primary
 // Codex and agy, else the profile, or the last folder of a home's path. One
 // session continued in another profile is listed once for each owner.
 export const ownerHint = (profile, tool) => profile === (tool === "claude" ? "default" : tool) ? "" : profile.split("/").pop();
+
+export const savedDeadline = (state) => state.loading ? Infinity : state.at + SAVED_EVERY;
 
 // Whether a place's saved sessions load now. `state` is the place's last load,
 // { live, loading, at }, null before the first: `live` the key of its live
@@ -312,7 +314,7 @@ export const ownerHint = (profile, tool) => profile === (tool === "claude" ? "de
 // one in flight; else one at a time, SAVED_EVERY after the last.
 export function savedDue(state, live, now) {
   if (!state || state.live !== live) return true;
-  return !state.loading && now - state.at >= SAVED_EVERY;
+  return now >= savedDeadline(state);
 }
 
 // The space.move calls, in order, that turn `order` into `target`: each one

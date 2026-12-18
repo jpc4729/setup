@@ -31,7 +31,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { spaces, panes, terminals, run, exec, openOverlay, theme, layout, home, checking, nextCommand, keys, window, shared, setShared, knownAgents } from "herdr";
-import { build, moves, counts, nextWaiting, paletteHint, savedSessions, savedDue, SAVED_EVERY, resumeArgs, ownerHint } from "./model.js";
+import { build, moves, counts, nextWaiting, paletteHint, savedSessions, savedDue, savedDeadline, resumeArgs, ownerHint } from "./model.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -89,7 +89,7 @@ const terminalIn = (path) => run("space.new", { folder: path, machine: "" });
 // The repo-start popup, with `props` as its header comment gives them: { open }
 // at the repos; { open, repo, path, step? } at the checkouts of `repo`
 // (owner/repo), which git lists from `path`, any checkout of it, or at a new
-// worktree's branch name with `step` "branch"; { open, repo?, folder, label }
+// worktree's branch name with `step` "branch"; { repo?, folder, label }
 // at the profiles of `folder`; and { step: "continue", folder, session } at the
 // Claude profiles to continue a saved session in. `open` is the folders with
 // sessions, which it marks.
@@ -237,7 +237,7 @@ export default class RepoSpaces extends View {
       });
     }
     const state = this.saved.get(x.key);
-    if (state && !state.loading) this.staleAt = Math.min(this.staleAt, state.at + SAVED_EVERY);
+    if (state) this.staleAt = Math.min(this.staleAt, savedDeadline(state));
     return state;
   }
 
@@ -263,7 +263,7 @@ export default class RepoSpaces extends View {
       .tooltip(tip)
       .hover((st) => st.bg(t.hover))
       .on_click((_e, cx) => {
-        run("space.new", { folder: path, machine: "", argv: [`${home()}/.local/bin/cs`, ...resumeArgs(s).slice(1)] });
+        run("space.new", { folder: path, machine: "", argv: resumeArgs(s, `${home()}/.local/bin/cs`) });
         // Hide only this result. A refresh or reopening the eye allows a retry.
         if (state.list) state.list = state.list.filter((row) => row !== s);
         cx.notify();
@@ -341,14 +341,14 @@ export default class RepoSpaces extends View {
   // A checkout or folder row's buttons, left to right. The popup and the saved
   // sessions come from this computer, so a remote row keeps only its "+";
   // `repo` is the key of the place's repo group, if any.
-  placeButtons(x, repo, open) {
+  placeButtons(x, repo) {
     if (!x.path) return [];
     if (x.machine) return [{ name: "new", icon: chromeIcon("plus"), tip: `New or saved session in ${x.path}`, start: () => startHere(x.path, x.machine) }];
     const on = this.eyes.has(x.key);
     return [
       { name: "saved", icon: "mods/repo-spaces/eye.svg", on, tip: on ? "Hide saved sessions" : "Show saved sessions", start: (cx) => this.toggleSaved(x.key, cx) },
       { name: "terminal", icon: chromeIcon("terminal"), tip: `Terminal in ${x.path}`, start: () => terminalIn(x.path) },
-      { name: "new", icon: chromeIcon("plus"), tip: `Start a session in ${x.path}`, start: () => openStart({ open, ...(repo ? { repo } : {}), folder: x.path, label: x.branch ?? x.label }) },
+      { name: "new", icon: chromeIcon("plus"), tip: `Start a session in ${x.path}`, start: () => openStart({ ...(repo ? { repo } : {}), folder: x.path, label: x.branch ?? x.label }) },
     ];
   }
 
@@ -359,7 +359,7 @@ export default class RepoSpaces extends View {
     let activeAt = -1;
     const addPlace = (x, depth, repo = null) => {
       if (x.selected) activeAt = out.length;
-      out.push(this.foldRow(`place-${x.key}`, x, x.path ?? x.label, this.placeButtons(x, repo, open), depth, t));
+      out.push(this.foldRow(`place-${x.key}`, x, x.path ?? x.label, this.placeButtons(x, repo), depth, t));
       if (this.folded.has(x.key)) return;
       for (const e of x.entries) {
         if (e.selected) activeAt = out.length;

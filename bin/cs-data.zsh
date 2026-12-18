@@ -220,29 +220,6 @@ _cs_list_repos() {
   return 0
 }
 
-# cs --list sessions: the saved sessions that cs --here lists for the current
-# folder, newest first, one line each with tab-separated fields: kind (r, x or
-# a), target, tool (claude, codex or agy), the profile that owns it as cs --list
-# profiles names it, age, folder and title.
-_cs_list_sessions() {
-  emulate -L zsh
-  local r tool profile mark
-  local -a f
-  local -A dot brand
-  _cs_dots
-  for r in ${(0)"$(_cs_rows "$PWD" here "" "" "$PWD" < /dev/null)"}; do
-    f=("${(@ps:\t:)r}")
-    case $f[1] in
-      r) tool=claude profile=${f[5]:-default} mark=$dot[Claude] ;;
-      x) tool=codex profile=$f[5] mark=$dot[Codex] ;;
-      a) tool=agy profile=agy mark=$dot[Agy] ;;
-      *) continue ;;
-    esac
-    print -r -- "$f[1]"$'\t'"$f[2]"$'\t'$tool$'\t'"$profile"$'\t'"$f[16]"$'\t'"$f[4]"$'\t'"${f[11]#$mark}"
-  done
-  return 0
-}
-
 # Fills the new folder $1 of a picker for _cs_limits and _cs_refresh: the file
 # fixed with the profile $2 that a flag chose, if any, the helpers that read
 # the limits, and ctl, which runs the function $3 with the folder and its own
@@ -369,6 +346,10 @@ _cs_python() {
 # and the checkout paths. The layout here, for cs --here, takes any
 # folder as src and itself as the one checkout, and lists only the r, x and a
 # rows of sessions in that folder.
+# cs --list sessions: the saved sessions that cs --here lists for the current
+# folder, newest first, one line each with tab-separated fields: kind (r, x or
+# a), target, tool (claude, codex or agy), the profile that owns it as cs --list
+# profiles names it, age, folder and title.
 # Transcripts are an internal format: read only the folder, entrypoint, titles
 # and prompts, so a format change hides a row or a title but breaks no resume.
 _cs_rows() {
@@ -383,7 +364,7 @@ _cs_rows() {
     # The readers of here keep only the sessions of the folder itself, which
     # need not be a Git checkout, before their limit of 30.
     local -a exact
-    [[ $2 == here ]] && exact=(--exact)
+    [[ $2 == (here|sessions) ]] && exact=(--exact)
     _cs_python
     if (( ${+commands[python3]} && ${+commands[codex]} )); then
       local reader=${functions_source[_cs_rows]:a:h}/cs-codex.py
@@ -522,7 +503,9 @@ _cs_snapshot() {
   local LC_ALL=C.UTF-8
   zmodload -F zsh/stat b:zstat
   zmodload zsh/datetime
-  local src=$1 layout=$2 home=$4 r d t k title acct age mark kind saved head note REPLY
+  local src=$1 layout=$2 home=$4 r d t k title acct age tool kind saved head note REPLY
+  local output=$layout
+  [[ $layout == sessions ]] && layout=here
   local -i i fd
   shift 4
   # The layout here, of cs --here, has only the saved sessions of the folder src
@@ -701,15 +684,23 @@ _cs_snapshot() {
   done
   for r in ${(On)recent}; do
     f=("${(@ps:\t:)${r#* }}")
-    mark=$dot[Claude]
-    [[ $f[1] == x ]] && mark=$dot[Codex]
-    [[ $f[1] == a ]] && mark=$dot[Agy]
+    case $f[1] in
+      r) tool=Claude ;;
+      x) tool=Codex ;;
+      a) tool=Agy ;;
+    esac
     (( age = EPOCHSECONDS - ${r%% *} ))
     if (( age < 3600 )); then age="$(( age / 60 ))m"
     elif (( age < 86400 )); then age="$(( age / 3600 ))h"
     else age="$(( age / 86400 ))d"; fi
+    if [[ $output == sessions ]]; then
+      acct=${f[4]:-default}
+      [[ $f[1] == a ]] && acct=agy
+      printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\n' "$f[1]" "$f[2]" "${(L)tool}" "$acct" "$age" "$f[3]" "$f[5]"
+      continue
+    fi
     # The path is empty for a session of here, which is in src itself.
-    g=("$f[1]" "$f[2]" "resume" "${${f[3]#$src}#/}" "$mark$f[5]" "$f[3]" "$f[4]" "$age")
+    g=("$f[1]" "$f[2]" "resume" "${${f[3]#$src}#/}" "$dot[$tool]$f[5]" "$f[3]" "$f[4]" "$age")
     kids+=("${(pj:\t:)g}")
   done
 
@@ -1547,6 +1538,16 @@ _cs_pins() {
   [[ -r $REPLY ]] && reply=(${(u)${${(f)"$(<$REPLY)"}//[[:space:]]/}:#})
 }
 
+# Append the focused row's actions to _cs_key's list. The colon form of
+# change-prompt must come last so a profile name can contain ) or +.
+_cs_focus_actions() {
+  local REPLY
+  _cs_hint "$(<$1/layout)" "$1" "$2"
+  acts+=("change-footer($REPLY)" "${@:4}")
+  _cs_prompt "$1" "$2" "$3"
+  acts+=("change-prompt:$REPLY")
+}
+
 # One key or event of cs, in the folder $1 of cs, whose rows file holds all
 # rows, whose open file holds the id of each open row, and whose all file exists
 # while there is a query. $2 view prints the rows that show. Each other $2 prints
@@ -1569,7 +1570,6 @@ _cs_pins() {
 # no other change gets one. pin adds the repo $3 to the pins file, or removes it,
 # and the cursor follows its row through the reload, by the target and owner that
 # --id-nth names.
-# change-prompt comes last, in its colon form, so that a name can hold ) or +.
 _cs_key() {
   emulate -L zsh
   local dir=$1 r target discovered reload="reload-sync(zsh -f ${(q)1}/ctl view)" REPLY
@@ -1658,10 +1658,7 @@ _cs_key() {
       fi
       # Focus events during discovery were ignored, including for a typed query.
       if [[ -n $discovered && $3 == [rsxa] ]]; then
-        _cs_hint "$(<$dir/layout)" $dir "$3"
-        acts+=("change-footer($REPLY)")
-        _cs_prompt "$dir" "$3" "$4"
-        acts+=("change-prompt:$REPLY")
+        _cs_focus_actions "$dir" "$3" "$4"
       fi
       print -r -- "${(j:+:)acts}" ;;
     preview)
@@ -1671,10 +1668,8 @@ _cs_key() {
       _cs_pane $dir $FZF_MATCH_COUNT "" "$3" "$4"
       print -r -- "$REPLY" > $dir/pane
       acts+=("change-preview-window($REPLY)")
-      _cs_hint "$(<$dir/layout)" $dir "$3"
-      acts+=("change-footer($REPLY)" "$reload" clear-screen)
-      _cs_prompt "$dir" "$3" "$4"
-      print -r -- "${(j:+:)acts}+change-prompt:$REPLY" ;;
+      _cs_focus_actions "$dir" "$3" "$4" "$reload" clear-screen
+      print -r -- "${(j:+:)acts}" ;;
     profile)
       _cs_cycle "$dir" "$3" "$4" "$5" || return 0
       if [[ -e $dir/loading ]]; then _cs_prompt $dir; print -r -- "change-prompt:$REPLY"; return; fi
@@ -1688,10 +1683,7 @@ _cs_key() {
         acts+=("change-preview-window($REPLY)")
         [[ $target == hidden ]] && acts+=(clear-screen)
       fi
-      _cs_hint "$(<$dir/layout)" $dir "$3"
-      acts+=("change-footer($REPLY)")
-      _cs_prompt "$dir" "$3" "$4"
-      acts+=("change-prompt:$REPLY")
+      _cs_focus_actions "$dir" "$3" "$4"
       print -r -- "${(j:+:)acts}" ;;
     right)
       [[ -z $FZF_QUERY ]] || { print forward-char; return; }
@@ -1724,7 +1716,7 @@ if [[ $ZSH_EVAL_CONTEXT == toplevel ]]; then
   case $1 in
     profiles) _cs_list_profiles "$2" ;;
     repos) _cs_list_repos ;;
-    sessions) _cs_list_sessions ;;
+    sessions) _cs_rows "$PWD" sessions "" "" "$PWD" < /dev/null ;;
     copy) _cs_copy "$2" "$3" ;;
     prepare) shift; _cs_feed "$@" ;;
     cleanup) _cs_stop "$2" ;;

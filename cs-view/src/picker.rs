@@ -102,7 +102,11 @@ fn run_child(cmd: &mut Command, signals: &mut Signals, stage: Stage) -> io::Resu
     if send("-TERM") {
         thread::sleep(Duration::from_millis(200));
     }
-    if matches!(stage, Stage::Fzf) || !send("-KILL") {
+    let group_killed = match stage {
+        Stage::Prepare => send("-KILL"),
+        Stage::Fzf => false,
+    };
+    if !group_killed {
         child.kill()?;
     }
     child.wait()?;

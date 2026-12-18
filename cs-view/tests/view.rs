@@ -128,7 +128,7 @@ fn session_titles_align_with_and_without_a_logo() {
     let rows = format!("{TREE}s\tp5\t\t/m\t\t\t\t\t2\ts\tShell\t\tpaused\t\t\t\t\t\0");
     for (logos, marks) in [
         ("", ["✻", "⬡", "✦"]),
-        ("font", ["\u{f0001}", "\u{f0002}", "\u{f0003}"]),
+        ("font", ["\u{fc001}", "\u{fc002}", "\u{fc003}"]),
     ] {
         let opened = run(&rows, 90, "*", "", None, logos);
         assert_eq!(opened.rows.len(), 8);

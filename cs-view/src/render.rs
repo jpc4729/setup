@@ -162,9 +162,9 @@ fn take(room: &mut usize, size: usize, min: usize) -> usize {
 
 fn tool(mark: &str) -> Option<(&'static str, &'static str, &'static str)> {
     match mark {
-        "✻" => Some(("Claude", "\x1b[38;2;217;119;87m", "\u{f0001}")),
-        "⬡" => Some(("Codex", BLUE, "\u{f0002}")),
-        "✦" => Some(("Agy", "\x1b[38;2;49;134;255m", "\u{f0003}")),
+        "✻" => Some(("Claude", "\x1b[38;2;217;119;87m", "\u{fc001}")),
+        "⬡" => Some(("Codex", BLUE, "\u{fc002}")),
+        "✦" => Some(("Agy", "\x1b[38;2;49;134;255m", "\u{fc003}")),
         _ => None,
     }
 }

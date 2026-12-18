@@ -774,7 +774,7 @@ _cs_palette() {
 _cs_dots() {
   local -a marks=(✻ ⬡ ✦)
   if (( ${+logo} )); then
-    if [[ ${CS_LOGOS-} == font ]]; then logo=(✻ $'\U000F0001' ⬡ $'\U000F0002' ✦ $'\U000F0003')
+    if [[ ${CS_LOGOS-} == font ]]; then logo=(✻ $'\U000FC001' ⬡ $'\U000FC002' ✦ $'\U000FC003')
     else logo=(✻ ✻ ⬡ ⬡ ✦ ✦); fi
   fi
   dot=(Claude "$marks[1] " Codex "$marks[2] " Agy "$marks[3] ")

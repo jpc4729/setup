@@ -20,6 +20,7 @@ cp -R "$repo/skills/my-skills/workbench" "$fixture/skills/my-skills/"
 mkdir -p "$fixture/herdr-app/mods/accounts"
 cp "$repo/herdr-app/mods/accounts/agent-home.sh" "$fixture/herdr-app/mods/accounts/"
 cp -R "$repo/ghostty" "$fixture/"
+cp -R "$repo/guard" "$fixture/"
 cp "$repo"/bin/{quiet,scratch,agent-stats,codex-reserve,agent-browser} "$fixture/bin/"
 ln -s "$repo"/cs-view/{helpers,assets} "$fixture/cs-view/"
 cp -R "$repo/herdr/agent-detection" "$fixture/herdr/"
@@ -660,6 +661,7 @@ jq -e '
   .skipDangerousModePermissionPrompt and .statusLine.command == "~/.claude/statusline-command.sh" and
   .hooks == {SessionStart:[{hooks:[{command:"restore"}]}],PreToolUse:[{matcher:"Bash",hooks:[{command:"~/own/bash-reads.sh"}]}]}
 ' "$fixture_home/.claude/settings.json" > /dev/null || fail 'Claude kept old gates or lost local settings'
+grep -Fq 'the merge drops Claude permission rules' "$log" || fail 'no notice after removing Claude permission rules'
 yq -p toml -o json '.' "$fixture_home/.grok/config.toml" | jq -e '
   .ui.permission_mode == "always-approve" and .ui.yolo and .permission == {local:true}
 ' > /dev/null || fail 'Grok kept old rules or lost local settings'
@@ -717,3 +719,57 @@ for role in "$fixture_home"/.codex/agents/*.toml; do
   yq -p toml -o json '.' "$role" | jq -e '.model == null and .model_reasoning_effort == null' > /dev/null ||
     fail "$role overrides the Codex model or reasoning effort set at spawn"
 done
+
+# The optional guard is off by default, stays on across plain runs and comes off cleanly.
+claude_settings="$fixture_home/.claude/settings.json"
+guard_file="$fixture_home/.claude/guard.json"
+guard_rules="$rules/guard.rules"
+notice='the merge drops Claude permission rules'
+# A full clone linked the rules folder above. Start from a real folder.
+if [[ -L "$rules" ]]; then
+  rm "$rules"
+  mkdir "$rules"
+fi
+[[ ! -e "$guard_file" && ! -e "$guard_rules" ]] || fail 'default install added the guard'
+rc=0
+apply normal --gaurd || rc=$?
+[[ "$rc" == 2 ]] || fail "unknown option exited $rc, not 2"
+apply normal -n --guard || fail 'guard dry run failed'
+[[ ! -e "$guard_file" && ! -e "$guard_rules" ]] || fail 'guard dry run wrote files'
+for args in --guard ''; do
+  apply normal ${args:+"$args"} || fail "guard install failed with '$args'"
+  jq -e --slurpfile guard "$repo/guard/claude.json" '
+    .permissions == ($guard[0].permissions + {defaultMode:"bypassPermissions",additionalDirectories:["local"]})
+  ' "$claude_settings" > /dev/null || fail "Claude did not keep the guard rules with '$args'"
+  cmp "$repo/guard/codex/guard.rules" "$guard_rules" || fail "Codex did not keep the guard rules with '$args'"
+  ! grep -Fq "$notice" "$log" || fail "notice shown for guard rules with '$args'"
+done
+printf '# mine\n' >> "$guard_rules"
+apply normal || fail 'install beside an edited guard.rules failed'
+cmp "$repo/guard/codex/guard.rules" "$guard_rules" && [[ "$(tail -1 "$guard_rules.bak")" == '# mine' ]] ||
+  fail 'replaced an edited guard.rules without a backup'
+rm "$guard_rules.bak"
+jq '.permissions.ask += ["Bash(mine *)"]' "$claude_settings" > "$tmp/logs/custom-settings.json"
+cp "$tmp/logs/custom-settings.json" "$claude_settings"
+apply normal || fail 'guard install beside a custom rule failed'
+grep -Fq "$notice" "$log" || fail 'no notice when the guard dropped a custom rule'
+jq -e '.permissions.ask | index("Bash(mine *)") == null' "$claude_settings" > /dev/null || fail 'kept a custom rule beside the guard'
+apply normal -n --no-guard || fail 'guard removal dry run failed'
+[[ -e "$guard_file" && -e "$guard_rules" ]] || fail 'guard removal dry run deleted files'
+apply normal --no-guard || fail 'guard removal failed'
+jq -e '.permissions == {defaultMode:"bypassPermissions",additionalDirectories:["local"]}' "$claude_settings" > /dev/null ||
+  fail 'Claude kept guard rules after --no-guard'
+[[ ! -e "$guard_file" && ! -e "$guard_rules" ]] || fail 'guard files survived --no-guard'
+! grep -Fq "$notice" "$log" || fail 'notice shown when --no-guard removed only guard rules'
+mv "$rules" "$tmp/logs/guard-linked-rules"
+ln -s "$tmp/logs/guard-linked-rules" "$rules"
+apply normal --guard || fail 'guard install beside a linked rules folder failed'
+[[ -f "$guard_file" && ! -e "$tmp/logs/guard-linked-rules/guard.rules" ]] || fail 'wrote guard.rules through a linked rules folder'
+apply normal --no-guard || fail 'guard removal beside a linked rules folder failed'
+cp "$repo/guard/codex/guard.rules" "$tmp/logs/guard-linked-rules/"
+apply normal --no-guard || fail 'guard removal with a linked guard.rules failed'
+grep -Fq 'guard.rules not removed' "$log" && [[ -f "$tmp/logs/guard-linked-rules/guard.rules" ]] ||
+  fail 'removed guard.rules through a linked rules folder, or gave no warning'
+mv "$fixture/guard" "$tmp/logs/guard-source"
+apply normal || fail 'default install needed the optional guard folder'
+mv "$tmp/logs/guard-source" "$fixture/guard"

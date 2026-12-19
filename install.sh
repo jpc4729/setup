@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # Install this setup into the agent homes under $HOME.
 #
-#   ./install.sh      install
-#   ./install.sh -n   list what would change, write nothing
+#   ./install.sh              install
+#   ./install.sh -n           list what would change, write nothing
+#   ./install.sh --guard      also install the optional guard in guard/
+#   ./install.sh --no-guard   remove the optional guard
 #
 # Copy files out of the repo so agents cannot write state back into it.
 # A replaced file is kept beside it as <name>.bak.
@@ -10,7 +12,22 @@ set -euo pipefail
 
 repo="$(cd "$(dirname "$0")" && pwd)"
 dry=""
-[[ "${1:-}" == "-n" ]] && dry="-nv"
+guard=""
+for arg in "$@"; do
+  case "$arg" in
+    -n) dry="-nv" ;;
+    --guard) guard=on ;;
+    --no-guard) guard=off ;;
+    *)
+      echo "install.sh: unknown option $arg" >&2
+      exit 2
+      ;;
+  esac
+done
+
+# The guard is opt-in. Its installed copy records the choice for later runs.
+guard_marker="$HOME/.claude/guard.json"
+guard_rules="$HOME/.codex/rules/guard.rules"
 
 for tool in jq yq rsync; do
   command -v "$tool" > /dev/null || {
@@ -134,7 +151,22 @@ merge_settings() {
       esac
       yq -p toml -o toml eval-all "$filter" "$2" "$3"
       ;;
-    claude/settings.json) jq -s ".[0] * .[1] | $claude_drop" "$2" "$3" ;;
+    claude/settings.json)
+      # Rebuild the guard lists from the repo after claude_drop clears them.
+      # Report dropped rules, except guard rules while it is on or being removed.
+      # The default install never reads guard/.
+      local guard_on=false guard_lists='{"ask":[],"deny":[]}'
+      [[ ! -f "$guard_marker" ]] || guard_on=true
+      if [[ "$guard_on" == true || "$guard" == off ]]; then
+        guard_lists="$(jq -c '.permissions' "$repo/guard/claude.json")" || return 1
+      fi
+      jq -e --argjson guard "$guard_lists" '
+        [(.permissions.ask // [])[], (.permissions.deny // [])[]] - ($guard.ask + $guard.deny) | length > 0
+      ' "$2" > /dev/null 2>&1 &&
+        echo "install.sh: the merge drops Claude permission rules; it keeps only the optional guard (./install.sh --guard)" >&2
+      jq -s --argjson guard "$guard_lists" --argjson guard_on "$guard_on" \
+        ".[0] * .[1] | $claude_drop | if \$guard_on then .permissions += \$guard else . end" "$2" "$3"
+      ;;
     *) jq -s '.[0] * .[1]' "$2" "$3" ;;
   esac
 }
@@ -380,6 +412,47 @@ RULES
     echo "move $rule to $backup"
     [[ -n "$dry" ]] || mv -n "$rule" "$backup"
   done
+fi
+
+# install_guard <repo file> <home file>
+install_guard() {
+  if [[ -d "${2%/*}" ]]; then
+    rsync -a ${dry:+"$dry"} --checksum --backup --suffix=.bak "$repo/$1" "$2"
+  elif [[ -n "$dry" ]]; then
+    echo "install $1 as $2"
+  else
+    echo "install.sh: ${2%/*} is missing; $1 not installed" >&2
+  fi
+}
+
+# remove_guard <home file>
+remove_guard() {
+  [[ -e "$1" || -L "$1" ]] || return 0
+  echo "remove $1"
+  [[ -n "$dry" ]] || rm -f "$1"
+}
+
+# Like the retirement above, never write through a linked Codex home or rules folder.
+if [[ -L "$HOME/.codex" || -L "${guard_rules%/*}" ]]; then
+  codex_guard=false
+else
+  codex_guard=true
+fi
+
+if [[ "$guard" == off ]]; then
+  remove_guard "$guard_marker"
+  if [[ "$codex_guard" == true ]]; then
+    remove_guard "$guard_rules"
+  elif [[ -e "$guard_rules" ]]; then
+    echo "install.sh: ${guard_rules%/*} is a link; guard.rules not removed" >&2
+  fi
+elif [[ "$guard" == on || -f "$guard_marker" ]]; then
+  install_guard guard/claude.json "$guard_marker"
+  if [[ "$codex_guard" == true ]]; then
+    install_guard guard/codex/guard.rules "$guard_rules"
+  else
+    echo "install.sh: ${guard_rules%/*} is a link; guard.rules not installed" >&2
+  fi
 fi
 
 copy grok "$HOME/.grok"

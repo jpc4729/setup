@@ -66,8 +66,9 @@ You need bash, rsync, [jq](https://jqlang.org), [yq](https://github.com/mikefara
 ```sh
 git clone https://github.com/jpc4729/setup.git
 cd setup
-./install.sh -n   # list what would change
+./install.sh -n        # list what would change
 ./install.sh
+./install.sh --guard   # optional: Git approval prompts and tool blocks
 ```
 
 - First, edit the models, login and themes in `claude/settings.json`, `codex/config.toml` and `grok/config.toml`. They are mine. If you change the Codex model or effort, update `codex/AGENTS.md` and `tests/install-settings.sh` to match.
@@ -88,7 +89,7 @@ cd setup
 - Follows the `settings.json` link to identify named Claude homes that share the primary settings. It restores their links to `CLAUDE.md`, `skills` and `agents`. It skips linked home directories and homes with private settings.
 - Merges `codex/config.toml` separately into `~/.codex`, `~/.codex-reserve` and each `~/.codex-<name>` whose `AGENTS.md` links to the primary file. The installer backs up conflicting paths as `<name>.bak-<UTC time>` before linking `AGENTS.md`, `agents`, `rules`, `requirements.toml`, `hooks.json` and `mcp-oauth-locks` to their counterparts in `~/.codex`. Herdr can install the primary hook file later.
 - Requires a separate directory for each named Codex account. Each `auth.json` and `config.toml` must be a regular file with no other links. If a link prevents installation, inspect it before moving it to a backup. Keep the original shared files in `~/.codex`. Do not copy `auth.json` between accounts.
-- Merges settings for Claude Code, Codex and Grok. Repo values win for managed keys. Codex retains personal skill rules in order and puts managed rules last. Machine-specific values such as Codex's `notify` command stay in the live file. The installer removes retired keys such as `personality` and the name-keyed `apps.figma` and `apps.google_drive` in Codex. It clears permission lists in Claude and Grok and removes the old Claude command and review hooks from settings. It keeps unrelated hook commands.
+- Merges settings for Claude Code, Codex and Grok. Repo values win for managed keys. Codex retains personal skill rules in order and puts managed rules last. Machine-specific values such as Codex's `notify` command stay in the live file. The installer removes retired keys such as `personality` and the name-keyed `apps.figma` and `apps.google_drive` in Codex. It clears permission lists in Claude and Grok, and prints a notice when the merge drops Claude rules. It does not count guard rules while the guard is on or being removed. With the [optional guard](#safety) on, it then adds the guard lists to the Claude settings. It removes the old Claude command and review hooks from settings. It keeps unrelated hook commands.
 - Keeps Codex's context small: the bundled system skills are off, and each ChatGPT app connector is off except GitHub, Search Service, Hotline and the desktop app's Automations.
 - Copies the skills into `~/.agents/skills`, and links them into `~/.claude/skills`.
 - Updates an unchanged Workbench skill from a known release. It preserves local edits, extra files and custom links. After installing Workbench or finding a matching copy and link, the installer moves the unchanged `herd` skill to `~/.agents/herd.bak` and removes its Claude link only when both match this setup and the backup path is free. It leaves custom Herd copies and links in place.
@@ -111,6 +112,7 @@ claude/            → ~/.claude             the reference: rules, settings, nin
 codex/             → ~/.codex              rules, config, eight agents, policy
                    → ~/.codex-<name>       shared instructions, separate Codex login and config
 grok/              → ~/.grok               rules, config, eight agents
+guard/             → ~/.claude, ~/.codex   optional, only with --guard: Git approval prompts and tool blocks
 skills/my-skills/  → ~/.agents/skills      skills I wrote or adapted
 skills/vendored/   → ~/.agents/skills      vendored skills, pinned in skills-lock.json
 bin/quiet          → ~/.local/bin/quiet    one line on a pass, full output on a failure
@@ -271,6 +273,7 @@ The `workbench` sidebar groups sessions by the repository and checkout of each s
 - Claude Code uses `bypassPermissions`, Codex uses `never` with `danger-full-access` and Grok uses `always-approve` with `yolo`.
 - These defaults let agents run commands with your account’s access outside the checkout. Use trusted projects. The instructions give agents standing permission for local scripts and isolated headless browser tests, screenshots and traces. They exclude personal browser profiles. Git writes and sensitive actions still need your authorization. Tool, project and operating system policies can still apply.
 - The installer moves unchanged copies of `allow.rules`, `filesystem.rules`, `git.rules`, `package-managers.rules` and `secrets.rules` to `*.rules.retired`. It preserves custom rules, links and existing backups.
+- For approval prompts on destructive Git, GitHub CLI and Worktrunk commands, run `./install.sh --guard`. It adds the [guard](guard/) `ask` list and its `deny` list, which blocks plan mode, worktree and remote agents, and the scheduling and notification tools, to `~/.claude/settings.json`. Grok also reads these rules. It installs `~/.codex/rules/guard.rules`, keeps a replaced copy as `guard.rules.bak`, and skips a linked `~/.codex` or rules folder. Later plain runs keep the guard. `./install.sh --no-guard` removes it. Run `bash tests/guard-codex-rules.sh` to check the Codex rules. Ask rules prompt even in `bypassPermissions` mode, so a Workbench worker waits in its pane until you answer. What Codex does with a prompt rule under `never` is not tested.
 
 ## Why
 

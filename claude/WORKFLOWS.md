@@ -5,8 +5,8 @@ Say what you want. For a question, analysis, review or verification alone, Claud
 ## The flow
 
 1. Claude reads the files you name and makes routine decisions. It asks only for missing approval, a step only you can take or a major choice only you can make with no safe default. It groups related questions and puts its pick first with `(recommended)`, the reason and the effect.
-2. Claude does simple work itself, even across files. For complex work with dependent steps, a `planner` writes tickets. Claude shows the plan path and tickets before it starts workers. If one ticket is enough, Claude does it directly. With `plan only`, it shows the plan or single ticket and stops.
-3. Claude starts one `worker` for each open ticket whose dependencies are done. It skips completed tickets on resume. A failed check goes back to the same worker. Claude investigates and continues while the evidence supports a safe next step.
+2. Claude does simple work itself unless you ask for workers. For complex work with dependent steps, a `planner` writes tickets. Claude shows the plan path and tickets before it starts workers. With `plan only`, it shows the plan or single ticket and stops.
+3. Claude chooses one worker per ready ticket without asking. It favors native subagents for short tasks and the `workbench` skill for large independent tasks in separate Herdr terminals. It starts independent work together, skips completed tickets on resume and sends a failed check back to the same worker.
 4. Claude reads the change, runs the smallest check that covers it and checks lint, formatting and types where relevant. For code changes, it also runs the full test suite as CI does.
 5. Claude always reviews the whole task diff. If you request a commit, the review comes first. It checks reported defects, fixes those in scope and sends the fixes back once.
 6. Claude gives the result, changes, checks and any risk or blocker. If a defect or a `not ready` verdict remains, it says so first.
@@ -38,7 +38,8 @@ skip reviewer and verifier    add "no review"
 a bug hunt in the review      add "deep review"
 proof from Opus and Fable     add "verify this with two models"
 parts built in parallel       add "use workers"
-workers in Herdr terminals    /herd <task>
+workers in Herdr terminals    /workbench <task>
+parallel Herdr workers        add "trigger parallel workbench subagents"
 cheap summaries or counts     add "use clerks"
 a second review               "review again"
 a bug                         /diagnose <symptom>

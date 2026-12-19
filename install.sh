@@ -292,14 +292,14 @@ merge() (
   return 1
 )
 
-# Finish the build before replacing cs or any other installed file.
+# Finish the build before replacing any installed file.
 release=""
 if [[ -n "$dry" ]]; then
-  echo "build and install $HOME/.local/bin/cs and $HOME/.local/bin/cs-view"
+  echo "build and install $HOME/.local/bin/workbench and $HOME/.local/bin/cs-view"
 else
   (cd "$repo/cs-view" && PATH="$PATH${CARGO_HOME:+:$CARGO_HOME/bin}:$HOME/.cargo/bin:$HOME/.local/share/cargo/bin" env -u CARGO_BUILD_TARGET cargo build --locked --release --quiet --target-dir target)
   release="$repo/cs-view/target/release"
-  for exe in "$release"/{cs,cs-view}; do
+  for exe in "$release"/{workbench,cs-view}; do
     if [[ ! -f "$exe" || ! -x "$exe" ]]; then
       echo "install.sh: missing executable $exe" >&2
       exit 1
@@ -318,7 +318,7 @@ copy src "$HOME/.local/src"
 rsync -a ${dry:+"$dry"} --checksum --backup --suffix=.bak \
   "$repo"/bin/{quiet,scratch,agent-stats,codex-reserve,agent-browser} \
   "$repo"/cs-view/helpers/{cs-data.zsh,cs-discovery.zsh,cs-agy.py,cs-codex.py,cs-limits.py} \
-  ${release:+"$release/cs" "$release/cs-view"} "$HOME/.local/bin/"
+  ${release:+"$release/workbench" "$release/cs-view"} "$HOME/.local/bin/"
 if [[ "$(uname -s)" == Darwin ]]; then
   [[ -n "$dry" ]] || mkdir -p "$HOME/Library/Fonts"
   rsync -a ${dry:+"$dry"} --checksum --backup --suffix=.bak "$repo/cs-view/assets/HerdrTools.ttf" "$HOME/Library/Fonts/"
@@ -385,14 +385,54 @@ else
 fi
 codex_requirements
 
+# Only retire the three files and Claude link shipped by setup at 2e98a1b.
+# Keep the whole directory outside skill discovery, including its permissions.
+retire_herd() (
+  local old="$HOME/.agents/skills/herd" link="$HOME/.claude/skills/herd" backup="$HOME/.agents/herd.bak"
+  [[ -d "$old" && ! -L "$old" && -L "$link" && "$link" -ef "$old" &&
+    "$(readlink "$link")" == ../../.agents/skills/herd ]] || return 0
+  [[ ! -L "$HOME/.agents" && ! -L "$HOME/.agents/skills" && ! -L "$HOME/.claude" && ! -L "$HOME/.claude/skills" ]] || return 0
+  cd "$old"
+  shopt -s dotglob nullglob
+  local files=(* agents/* scripts/*)
+  [[ ${#files[@]} == 5 && -f SKILL.md && -f agents/openai.yaml && -f scripts/herd.py ]] || return 0
+  for file in "${files[@]}"; do
+    [[ ! -L "$file" ]] || return 0
+  done
+  shasum -a 256 -c - > /dev/null 2>&1 << 'HASHES' || return 0
+81624953ffced8f9454037be5704e7801884bd526ddc2b892a4c6543be5e8126  SKILL.md
+43a39af46e7c7e5f051a637b1b26e1e6bda9ca032df2aff6e05f6c552d06a5a8  agents/openai.yaml
+b0e28ad4e715d7d2c66aa54d1b21c9c1833413dd339dab7317936db2ad383a65  scripts/herd.py
+HASHES
+  if [[ -e "$backup" || -L "$backup" ]]; then
+    echo "install.sh: $backup already exists. Left $old in place." >&2
+    return
+  fi
+  echo "move $old to $backup and unlink $link"
+  [[ -z "$dry" ]] || return 0
+  mv "$old" "$backup"
+  unlink "$link"
+)
+
 # Codex and Grok read ~/.agents/skills. Claude gets one symlink per skill into
 # it. A skill folder of the same name is replaced; other skills are left alone.
 for dir in "$repo"/skills/vendored/*/ "$repo"/skills/my-skills/*/; do
   name="$(basename "$dir")"
   home="$HOME/.agents/skills"
+  link="$HOME/.claude/skills/$name"
+  # An existing Workbench may have local edits or extra files. Only a matching
+  # installation can replace Herd, and it needs no second sync.
+  if [[ "$name" == workbench && (-e "$home/$name" || -L "$home/$name" || -e "$link" || -L "$link") ]]; then
+    if [[ -d "$home/$name" && ! -L "$home/$name" ]] && points_to "$link" "$home/$name" &&
+      diff -qr "$dir" "$home/$name/" > /dev/null; then
+      retire_herd
+    else
+      echo "install.sh: existing workbench skill or link left alone" >&2
+    fi
+    continue
+  fi
   [[ -n "$dry" ]] || mkdir -p "$home/$name"
   rsync -a ${dry:+"$dry"} --delete --exclude .DS_Store "$dir" "$home/$name/"
-  link="$HOME/.claude/skills/$name"
   if [[ -e "$link" && ! -L "$link" ]]; then
     echo "install.sh: $link is a real folder; left alone" >&2
   elif [[ -n "$dry" ]]; then
@@ -401,6 +441,7 @@ for dir in "$repo"/skills/vendored/*/ "$repo"/skills/my-skills/*/; do
     mkdir -p "$HOME/.claude/skills"
     ln -sfn "../../.agents/skills/$name" "$link"
   fi
+  [[ "$name" != workbench ]] || retire_herd
 done
 
 # The ui-refs skill reads two third-party skill sets from

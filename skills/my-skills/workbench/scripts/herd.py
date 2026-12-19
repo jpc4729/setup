@@ -1,5 +1,5 @@
 #!/usr/bin/env -S python3 -I
-"""Start, check, message, wait for and stop the hc workers of one herd run.
+"""Start, check, message, wait for and stop the hc workers of one Workbench run.
 
 A run is a folder with a `logs/` folder. Its workers are the children of the
 caller's hc terminal that have the label `herd=<resolved run folder>`, and
@@ -41,7 +41,7 @@ RUN_ID = re.compile(r"[A-Za-z0-9._-]+")
 # A model or an effort goes into a label.
 CHOICE = re.compile(r"[A-Za-z0-9._:/\[\]-]{1,64}")
 # hc runs a worker in its core's environment, where these pick another account
-# than the default one that the herd uses.
+# than the default one that Workbench uses.
 ACCOUNT_VARIABLES = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}
 # The only model of Codex workers, which their templates pin.
 CODEX_MODEL = "gpt-6.3-astra"
@@ -135,7 +135,7 @@ def coordinator():
 def refuse_worker():
     """Fail in a worker, which Claude workers mark with HERD_WORKER."""
     if os.environ.get("HERD_WORKER"):
-        fail(f"HERD_WORKER is set, so this is a herd worker: {WORKER_NOTE}")
+        fail(f"HERD_WORKER is set, so this is a Workbench worker: {WORKER_NOTE}")
 
 
 def coordinator_terminal(address):
@@ -146,7 +146,9 @@ def coordinator_terminal(address):
         fail(f"not a live coordinator: {address}")
     labels = info.get("labels")
     if isinstance(labels, dict) and "herd" in labels:
-        fail(f"{address} is a worker of the herd run {labels['herd']}: {WORKER_NOTE}")
+        fail(
+            f"{address} is a worker of the Workbench run {labels['herd']}: {WORKER_NOTE}"
+        )
     return info
 
 

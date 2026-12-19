@@ -16,6 +16,7 @@ log="$tmp/logs/install"
 mkdir -p "$tmp/logs" "$fake_bin" "$fixture_home"
 mkdir -p "$fixture"/{bin,cs-view,claude,codex,grok,src,worktrunk,herdr/plugins/repo-label,herdr-app,skills/{vendored,my-skills}/fixture}
 cp "$repo/install.sh" "$fixture/"
+cp -R "$repo/skills/my-skills/workbench" "$fixture/skills/my-skills/"
 mkdir -p "$fixture/herdr-app/mods/accounts"
 cp "$repo/herdr-app/mods/accounts/agent-home.sh" "$fixture/herdr-app/mods/accounts/"
 cp -R "$repo/ghostty" "$fixture/"
@@ -48,7 +49,13 @@ set -euo pipefail
 tool="${0##*/}"
 case "$tool:$WRITE_TEST" in
   cargo:build-fail) exit 99 ;;
-  cargo:no-renderer) exit 0 ;;
+  cargo:no-renderer | cargo:no-picker)
+    mkdir -p target/release
+    if [[ "$WRITE_TEST" == no-picker ]]; then exe=cs-view; else exe=workbench; fi
+    touch "target/release/$exe"
+    chmod +x "target/release/$exe"
+    exit 0
+    ;;
   cargo:*) [[ -z ${CARGO_BUILD_TARGET-} ]] || exit 98; umask 022 ;;
   defaults:* | herdr:*) exit 0 ;;
   date:*) echo 20261216T120000Z; exit 0 ;;
@@ -147,15 +154,24 @@ apply build-fail -n || fail 'dry run failed'
 [[ ! -e "$primary" && ! -e "$reserve" && ! -e "$herdr" && ! -e "$fixture_home/.config/herdr-core" && ! -e "$fixture_home/.local/bin" && ! -e "$fixture_home/Library/Fonts" ]] || fail 'dry run wrote files'
 grep -Fq "merge codex/config.toml into $reserve/config.toml" "$log" || fail 'dry run omitted reserve settings'
 grep -Fq "$reserve/hooks.json" "$log" || fail 'dry run omitted reserve links'
+grep -Fq "$installed_bin/workbench" "$log" || fail 'dry run omitted workbench'
 grep -Fq "$installed_bin/cs-view" "$log" || fail 'dry run omitted cs-view'
 
 mkdir -p "$installed_bin"
-printf 'old cs\n' > "$installed_bin/cs"
+printf '#!/bin/sh\ntouch "%s/cs-was-run"\n' "$fixture_home" > "$installed_bin/cs"
+chmod +x "$installed_bin/cs"
+cp "$installed_bin/cs" "$tmp/logs/custom-cs"
+printf 'saved cs\n' > "$installed_bin/cs.bak"
+printf 'old picker\n' > "$installed_bin/workbench"
 printf 'old renderer\n' > "$installed_bin/cs-view"
-for failure in build-fail no-renderer; do
+for failure in build-fail no-renderer no-picker; do
   if apply "$failure"; then fail "ignored cs-view failure ($failure)"; fi
-  [[ ! -e "$primary" && "$(< "$installed_bin/cs")" == 'old cs' && "$(< "$installed_bin/cs-view")" == 'old renderer' ]] ||
+  [[ ! -e "$primary" && ! -e "$fixture_home/.agents" && "$(< "$installed_bin/workbench")" == 'old picker' && "$(< "$installed_bin/cs-view")" == 'old renderer' ]] ||
     fail "cs-view failure changed the previous installation ($failure)"
+  if [[ "$failure" != build-fail ]]; then
+    grep -Fq 'missing executable' "$log" || fail "did not check for both executables ($failure)"
+    rm -r "$fixture/cs-view/target"
+  fi
 done
 rm "$fixture"/cs-view/{helpers,assets}
 rmdir "$fixture/cs-view"
@@ -167,8 +183,12 @@ fi
 cmp "$repo/cs-view/target/release/cs-view" "$installed_bin/cs-view" || fail 'release renderer was not installed'
 [[ -x "$installed_bin/cs-view" && "$(< "$installed_bin/cs-view.bak")" == 'old renderer' ]] || fail 'missing executable or backup'
 cmp "$repo/herdr/agent-detection/agy.toml" "$herdr/agent-detection/agy.toml" || fail 'agy detection was not installed'
-cmp "$repo/cs-view/target/release/cs" "$installed_bin/cs" || fail 'native cs was not installed'
-[[ "$(< "$installed_bin/cs.bak")" == 'old cs' ]] || fail 'missing cs backup'
+cmp "$repo/cs-view/target/release/workbench" "$installed_bin/workbench" || fail 'native workbench was not installed'
+[[ -x "$installed_bin/workbench" && "$(< "$installed_bin/workbench.bak")" == 'old picker' ]] || fail 'missing executable or workbench backup'
+skills="$fixture_home/.agents/skills"
+links="$fixture_home/.claude/skills"
+[[ -L "$links/workbench" && "$links/workbench" -ef "$skills/workbench" ]] || fail 'Claude did not receive Workbench'
+diff -r "$repo/skills/my-skills/workbench" "$skills/workbench" || fail 'incorrect Workbench skill'
 for helper in "$repo"/cs-view/helpers/{cs-data.zsh,cs-discovery.zsh,cs-agy.py,cs-codex.py,cs-limits.py} "$repo/bin/codex-reserve"; do
   cmp "$helper" "$installed_bin/${helper##*/}" || fail "$helper was not installed"
 done
@@ -184,6 +204,7 @@ printf 'late hooks\n' > "$primary/hooks.json"
 initial="$(state "$live")"
 initial_reserve="$(state "$reserve/config.toml")"
 initial_view="$(state "$installed_bin/cs-view")"
+initial_picker="$(state "$installed_bin/workbench")"
 work="$fixture_home/.codex-work"
 team="$fixture_home/.claude-team"
 mkdir "$work" "$team" "$fixture_home/.codex-local"
@@ -204,9 +225,70 @@ if [[ "$(uname -s)" == Darwin ]]; then
 fi
 [[ "$(state "$installed_bin/cs-view")" == "$initial_view" && "$(< "$installed_bin/cs-view.bak")" == 'old renderer' ]] ||
   fail 'first rerun replaced the renderer or its backup'
+[[ "$(state "$installed_bin/workbench")" == "$initial_picker" && "$(< "$installed_bin/workbench.bak")" == 'old picker' ]] ||
+  fail 'first rerun replaced workbench or its backup'
+cmp "$tmp/logs/custom-cs" "$installed_bin/cs" || fail 'installer replaced a custom cs'
+[[ ! -e "$fixture_home/cs-was-run" && "$(< "$installed_bin/cs.bak")" == 'saved cs' ]] || fail 'installer ran cs or replaced its backup'
 [[ "$(state "$live")" == "$initial" && ! -e "$live.bak" ]] || fail 'first rerun replaced settings or made a backup'
 [[ "$(state "$reserve/config.toml")" == "$initial_reserve" && -z "$(find "$reserve" -name '*.bak*')" ]] ||
   fail 'first rerun changed reserve settings or backed up a correct link'
+
+printf '\nlocal edit\n' >> "$skills/workbench/SKILL.md"
+apply normal || fail 'install beside an edited Workbench skill failed'
+[[ "$(tail -1 "$skills/workbench/SKILL.md")" == 'local edit' && "$(readlink "$links/workbench")" == ../../.agents/skills/workbench ]] ||
+  fail 'installer replaced an edited Workbench file or link'
+cp "$fixture/skills/my-skills/workbench/SKILL.md" "$skills/workbench/"
+printf 'keep\n' > "$skills/workbench/local-notes.md"
+apply normal || fail 'install beside extra Workbench files failed'
+[[ -f "$skills/workbench/local-notes.md" && "$(< "$links/workbench/local-notes.md")" == keep ]] ||
+  fail 'installer removed an extra Workbench file or link'
+rm "$skills/workbench/local-notes.md"
+
+mv "$skills/workbench" "$tmp/logs/setup-workbench"
+mkdir "$skills/workbench"
+printf 'mine\n' > "$skills/workbench/SKILL.md"
+ln -sfn ../custom "$links/workbench"
+apply normal || fail 'install beside a custom Workbench skill failed'
+[[ "$(< "$skills/workbench/SKILL.md")" == mine && "$(readlink "$links/workbench")" == ../custom ]] ||
+  fail 'installer replaced a custom Workbench skill or link'
+mv "$skills/workbench" "$tmp/logs/custom-workbench"
+ln -s "$tmp/logs/custom-workbench" "$skills/workbench"
+ln -sfn ../../.agents/skills/workbench "$links/workbench"
+apply normal || fail 'install beside a linked Workbench skill failed'
+[[ -L "$skills/workbench" && "$(< "$links/workbench/SKILL.md")" == mine ]] || fail 'installer wrote through a Workbench link'
+unlink "$skills/workbench"
+mv "$tmp/logs/setup-workbench" "$skills/workbench"
+
+# Use the actual previous release when the checkout has its history.
+legacy=2e98a1b9692851a25225d62ce1a1945edcba784f:skills/my-skills/herd
+if git -C "$repo" cat-file -e "$legacy" 2> /dev/null; then
+  old="$skills/herd"
+  backup="$fixture_home/.agents/herd.bak"
+  mkdir "$old"
+  git -C "$repo" archive "$legacy" | tar -xf - -C "$old"
+  cp -R "$old" "$tmp/logs/original-herd"
+  ln -s ../../.agents/skills/herd "$links/herd"
+  apply build-fail -n || fail 'Herd upgrade dry run failed'
+  grep -Fq "$backup" "$log" || fail 'dry run omitted the old Herd backup'
+  if apply build-fail; then fail 'Herd upgrade ignored a build failure'; fi
+  [[ -L "$links/herd" && -d "$old" && ! -e "$backup" ]] || fail 'early Herd migration'
+  printf '\ncustom\n' >> "$old/scripts/herd.py"
+  apply normal || fail 'install beside a custom Herd skill failed'
+  [[ -L "$links/herd" && "$(tail -1 "$old/scripts/herd.py")" == custom ]] || fail 'moved a custom Herd skill'
+  cp "$tmp/logs/original-herd/scripts/herd.py" "$old/scripts/"
+  touch "$old/.local"
+  apply normal || fail 'install beside local Herd files failed'
+  [[ -f "$old/.local" && -L "$links/herd" ]] || fail 'moved local Herd files'
+  rm "$old/.local"
+  ln -sfn ../custom "$links/herd"
+  apply normal || fail 'install beside a custom Herd link failed'
+  [[ "$(readlink "$links/herd")" == ../custom && -d "$old" ]] || fail 'changed a custom Herd link'
+  ln -sfn ../../.agents/skills/herd "$links/herd"
+  apply normal || fail 'Herd upgrade failed'
+  [[ ! -e "$old" && ! -L "$links/herd" ]] || fail 'setup Herd is still discoverable'
+  apply normal || fail 'repeat Herd upgrade failed'
+  diff -r "$tmp/logs/original-herd" "$backup" || fail 'lost the original Herd skill'
+fi
 
 # Build from main on every install. A failed render must keep the last good layout.
 layouts="$fixture_home/.config/herdr-app/layouts"
@@ -232,8 +314,8 @@ ln "$live" "$work/config.toml"
 if apply normal; then fail 'accepted a named home with shared config'; fi
 rm "$work/config.toml"
 templates="$fixture_home/.config/herdr-core/templates"
-cmp "$fixture/herdr-core/templates/claude-worker.md" "$templates/claude-worker.md" || fail 'missing Herd worker template'
-[[ ! -e "$templates/claude-worker.md.bak" ]] || fail 'repeat install backed up an unchanged Herd template'
+cmp "$fixture/herdr-core/templates/claude-worker.md" "$templates/claude-worker.md" || fail 'missing Workbench worker template'
+[[ ! -e "$templates/claude-worker.md.bak" ]] || fail 'repeat install backed up an unchanged Workbench template'
 
 cat > "$fake_bin/codex" << 'BASH'
 #!/usr/bin/env bash

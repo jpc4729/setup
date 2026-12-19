@@ -1,6 +1,6 @@
 // A popup that starts an agent session in a new space. Enter a folder or
 // pick a repo and one of its checkouts, a remote branch or a new branch.
-// Then pick a cs profile or, for an existing folder, a terminal or its saved
+// Then pick a workbench profile or, for an existing folder, a terminal or its saved
 // sessions. repo-spaces opens it: the sidebar header's "+" at the repos, with
 // props { open }, a repo row's "+" at that repo's checkouts, with props
 // { repo, path, open }, a repo row's branch button at the branch name, with
@@ -15,14 +15,14 @@
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle, v_virtual_list, VirtualListScrollHandle, Scrollbar } from "gpui-base";
-import { exec, run, props, closeOverlay, theme, home, knownAgents, checking, notify } from "herdr";
+import { exec, run, props, closeOverlay, theme, home, knownAgents, checking, notify, setShared } from "herdr";
 import { firstStep, enterAt, checkouts, remoteBranches, profiles, otherClaudeProfiles, claudeHome, repos, withPins, expandHome, choices, branchError, worktreeFolder, newWorktreeArgs } from "./model.js";
 
-// Use the same installed script for the lists and the sessions it starts.
-const csPath = () => `${home()}/.local/bin/cs`;
-async function csList(kind, cwd) {
-  const r = await exec(csPath(), ["--list", kind], { cwd });
-  if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").pop() || `cs exited with ${r.code}`);
+// Use the same installed executable for the lists and the sessions it starts.
+const workbenchPath = () => `${home()}/.local/bin/workbench`;
+async function workbenchList(kind, cwd) {
+  const r = await exec(workbenchPath(), ["--list", kind], { cwd });
+  if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").pop() || `workbench exited with ${r.code}`);
   return r.stdout;
 }
 
@@ -94,7 +94,7 @@ export default class RepoStart extends View {
       try { this.agents = await knownAgents(); } catch { this.agents = []; }
       cx.notify();
     });
-    if (this.step === "repos") this.load("repos", () => csList("repos").then(repos), cx);
+    if (this.step === "repos") this.load("repos", () => workbenchList("repos").then(repos), cx);
     if (this.step === "checkouts") this.load("checkouts", () => this.branchesOf(this.repo), cx);
     if (this.step === "profiles" && !initial) this.load("profiles", () => this.profilesOf(p.folder), cx);
     if (this.step === "continue") {
@@ -129,7 +129,7 @@ export default class RepoStart extends View {
   }
 
   profilesOf(folder) {
-    return csList("profiles", folder).then(profiles);
+    return workbenchList("profiles", folder).then(profiles);
   }
 
   // The repo's primary clone, where wt makes worktrees: the first checkout git
@@ -172,7 +172,7 @@ export default class RepoStart extends View {
       this.failures[step] = failed;
       if (step !== this.step || this.rows[0]?.folder) return;
       this.updateChoices();
-      // A profile list starts the cursor on cs's preselected row.
+      // A profile list starts the cursor on workbench's preselected row.
       if ((step === "profiles" || step === "continue") && list) this.at = list.picked;
       cx.notify();
     });
@@ -231,24 +231,30 @@ export default class RepoStart extends View {
     return line.text_color(t.dim).child(icon("spinner").spin(900)).child(`Loading ${this.step === "continue" ? "profiles" : this.step}…`);
   }
 
-  // Start every write before the popup can close. cs serializes them on disk.
+  // Start every write before the popup can close. workbench serializes them on disk.
   togglePin({ key, pinned }, cx) {
     if (this.pendingPins.has(key)) return;
     const action = pinned ? "unpin" : "pin";
     this.pendingPins.add(key);
     this.focus();
     cx.notify();
-    cx.spawn(async (cx) => {
+    const write = exec("zsh", ["-f", `${home()}/.local/bin/cs-data.zsh`, action, key]);
+    // The write can finish after Esc. Only the list update belongs to this popup.
+    cx.spawn(async () => {
       try {
-        const r = await exec("zsh", ["-f", `${home()}/.local/bin/cs-data.zsh`, action, key]);
-        if (r.code !== 0) throw new Error(r.stderr.trim() || `cs exited with ${r.code}`);
-        // A later snapshot may already include this change.
-        if (this.lists.repos.find((repo) => repo.key === key)?.pinned === pinned) {
-          this.lists.repos = withPins(this.repoOrder, r.stdout);
-          if (this.step === "repos" && !this.rows[0]?.folder) this.updateChoices(this.rows[this.at]?.repo?.key);
-        }
+        const r = await write;
+        if (r.code !== 0) throw new Error(r.stderr.trim() || `workbench exited with ${r.code}`);
+        setShared("repo-start.pinsChanged", Date.now());
       } catch (e) {
         notify({ title: `Could not ${action} ${key}`, body: String(e?.message ?? e), level: "error" });
+      }
+    }, { owner: null });
+    cx.spawn(async (cx) => {
+      const r = await write.catch(() => null);
+      // A later snapshot may already include this change.
+      if (r?.code === 0 && this.lists.repos.find((repo) => repo.key === key)?.pinned === pinned) {
+        this.lists.repos = withPins(this.repoOrder, r.stdout);
+        if (this.step === "repos" && !this.rows[0]?.folder) this.updateChoices(this.rows[this.at]?.repo?.key);
       }
       this.pendingPins.delete(key);
       cx.notify();
@@ -290,7 +296,7 @@ export default class RepoStart extends View {
     this.go("profiles", () => this.profilesOf(c.path), cx);
   }
 
-  // The new worktree's branch: by the rule, it goes to the profiles, which cs
+  // The new worktree's branch: by the rule, it goes to the profiles, which workbench
   // lists from the primary clone, where wt makes the worktree.
   submitBranch(cx) {
     const branch = this.branchInput.value().trim();
@@ -311,14 +317,14 @@ export default class RepoStart extends View {
 
   pickProfile(r) {
     const target = this.target;
-    if (!target.branch) return this.start(target.folder, [csPath(), "--here", "--start", r.id]);
+    if (!target.branch) return this.start(target.folder, [workbenchPath(), "--here", "--start", r.id]);
     this.start(target.primary, newWorktreeArgs(target, r.id));
   }
 
-  // Continues the saved session in the profile `r`, which cs copies it into.
-  // --config, since a profile named like one of cs's flags has no --<name>.
+  // Continues the saved session in the profile `r`, which workbench copies it into.
+  // --config, since a profile named like one of workbench's flags has no --<name>.
   continueIn(r) {
-    const argv = [csPath(), "--here", "--session", this.session.target, "--config", claudeHome(r.id, home())];
+    const argv = [workbenchPath(), "--here", "--session", this.session.target, "--config", claudeHome(r.id, home())];
     this.start(this.target.folder, argv);
   }
 
@@ -349,7 +355,7 @@ export default class RepoStart extends View {
     else if (row.action === "empty") { this.close(); run("space.new"); }
     else if (row.action === "branch") this.go("branch");
     else if (row.action === "terminal") this.start(this.target.folder);
-    else if (row.action === "saved") this.start(this.target.folder, [csPath(), "--here"]);
+    else if (row.action === "saved") this.start(this.target.folder, [workbenchPath(), "--here"]);
     cx.notify();
   }
 
@@ -413,15 +419,16 @@ export default class RepoStart extends View {
       logo(this.agent(profile.tool), t), profile.label, usage(profile.fiveHour, t), usage(profile.week, t), resets(profile.resets, t),
     ];
     if (action === "terminal") return [icon("terminal").text_color(t.muted), "Terminal", hint("shell", t)];
-    if (action === "saved") return [icon("clock").text_color(t.muted), "Saved sessions", hint("cs --here", t)];
+    if (action === "saved") return [icon("clock").text_color(t.muted), "Saved sessions", hint("workbench --here", t)];
     return [icon("plus").text_color(t.muted), action === "branch" ? "New worktree…" : "Empty space"];
   }
 
   pinButton(i, row, t) {
     const { key, pinned } = row.repo;
+    const tip = pinned ? "Unpin from the picker and Spaces (Ctrl-S)" : "Pin to the top and keep in Spaces (Ctrl-S)";
     return div().id(`pin-${key}`).size(22).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
       .text_color(pinned ? t.accent : t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground))
-      .tooltip(pinned ? "Unpin (Ctrl-S)" : "Pin to the top (Ctrl-S)")
+      .role("button").tooltip(tip).accessibility_label(tip)
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => {
         cx.stop_propagation();

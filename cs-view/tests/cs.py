@@ -1,4 +1,4 @@
-"""Smoke-test the standalone cs command with real fzf and fake agents."""
+"""Smoke-test the standalone workbench command with real fzf and fake agents."""
 
 import errno
 import fcntl
@@ -68,7 +68,7 @@ def fake(tool, args):
             return
         assert args[:2] == ["agent", "focus"], args
     if tool == "claude" and args[:2] == ["-p", "/usage"]:
-        # The limits refresh of cs: save new limits, as claude does.
+        # The limits refresh of workbench: save new limits, as claude does.
         state = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home())) / ".claude.json"
         if "CS_TEST_PROBES" in os.environ:
             with open(os.environ["CS_TEST_PROBES"], "a") as log:
@@ -156,7 +156,7 @@ def run_picker(
         fcntl.ioctl(0, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 150, 0, 0))
         if cwd:
             os.chdir(cwd)
-        os.execve(command, ["cs", *args], env)
+        os.execve(command, ["workbench", *args], env)
 
     output = b""
     deadline = time.monotonic() + 15
@@ -166,7 +166,9 @@ def run_picker(
                 os.write(tty, key)
                 key = b""
             elif not key and follow_up and follow_up[0][0] in output:
-                assert not Path(env["CS_TEST_LOG"]).exists(), "cs launched before Enter"
+                assert not Path(env["CS_TEST_LOG"]).exists(), (
+                    "workbench launched before Enter"
+                )
                 os.write(tty, follow_up[0][1])
                 follow_up = follow_up[1:]
                 output = b""
@@ -312,6 +314,60 @@ def test_accounts(home, env, direct):
     assert rows()[3][7] == "90"
 
 
+def test_list_pins(home, env, direct, installed):
+    """The Spaces sidebar reads existing pins without querying any sessions."""
+    pins = home / "state/cs/pins"
+    pins.parent.mkdir(parents=True)
+    src = home / ".local/src"
+    main = src / "acme/api/main"
+    (main / ".git").mkdir(parents=True)
+    (main.parent / "feature").mkdir()
+    other = src / "acme/other"
+    for name in ("feat10", "feat2", "bad\tname"):
+        (other / name).mkdir(parents=True)
+    (src.parent / "outside/main").mkdir(parents=True)
+    tools = home / "bin"
+    tools.mkdir()
+    for tool in ("codex", "agy", "herdr"):
+        stub = tools / tool
+        stub.write_text('#!/bin/sh\necho "$0" >> "$CS_TEST_LOG"\n')
+        stub.chmod(0o755)
+    env = {
+        **env,
+        "HOME": str(home),
+        "XDG_STATE_HOME": str(home / "state"),
+        "HERDR_ENV": "1",
+        "PATH": f"{tools}:{env['PATH']}",
+    }
+
+    def listed(**kwargs):
+        helper = installed.parent / "cs-data.zsh"
+        return direct("-f", helper, "pins", env=env, command="zsh", **kwargs)
+
+    assert listed() == []
+    pins.symlink_to("missing")
+    error = f"cannot read {pins}"
+    assert listed(error=error) == []
+    assert direct("--list", "repos", command=installed, env=env, error=error) == []
+    pins.unlink()
+    pins.write_text("acme/other\nacme/gone\n../outside\nacme/api\nacme/other\n")
+    assert listed() == [
+        ["acme/other", "other", str(other / "feat2"), "1"],
+        ["acme/api", "api", str(main), "1"],
+    ]
+
+    # A dotfiles worktree still opens the primary clone outside ~/.local/src.
+    dots = home / ".dotfiles"
+    (dots / ".git").mkdir(parents=True)
+    (src / "acme/dotfiles/feature").mkdir(parents=True)
+    git = tools / "git"
+    git.write_text("#!/bin/sh\necho git@github.com:acme/dotfiles.git\n")
+    git.chmod(0o755)
+    pins.write_text("acme/dotfiles\n")
+    assert listed() == [["acme/dotfiles", "dotfiles", str(dots), "1"]]
+    assert not Path(env["CS_TEST_LOG"]).exists()
+
+
 def test(root):
     test_codex_login(root / "downloads/login")
     bin_dir = root / "scripts/bin"
@@ -349,8 +405,9 @@ def test(root):
         assert command, f"{tool} is needed for this test"
         (bin_dir / tool).symlink_to(command)
     (bin_dir / "python3").symlink_to(sys.executable)
-    # A link to the checkout's cs needs no second link for each helper.
-    (bin_dir / "cs").symlink_to(REPO / "bin/cs")
+    # A link to the checkout's workbench needs no second link for each helper.
+    workbench = bin_dir / "workbench"
+    workbench.symlink_to(REPO / "bin/workbench")
     fake_tool = bin_dir / "claude"
     fake_tool.write_text(
         '#!/bin/sh\nexec "$CS_TEST_PYTHON" -I "$CS_TEST_SCRIPT" "${0##*/}" "$@"\n'
@@ -377,7 +434,7 @@ def test(root):
         want,
         args=(),
         key=b"",
-        command=bin_dir / "cs",
+        command=workbench,
         env=env,
         ready=lambda output: True,
         cwd=None,
@@ -464,7 +521,7 @@ def test(root):
     with_curl = root / "scripts/curl"
     with_curl.mkdir()
     (with_curl / "curl").symlink_to(shutil.which("curl"))
-    # A short TMPDIR, as cs starts the refresh only when fzf's socket path fits.
+    # A short TMPDIR, as workbench starts the refresh only when fzf's socket path fits.
     short = root / "t"
     short.mkdir()
     for path, name in ((bin_dir, "a"), (f"{with_curl}:{bin_dir}", "b")):
@@ -492,7 +549,7 @@ def test(root):
             ),
         )
 
-    # cs --here works in any folder: Enter starts the profile with the lowest use
+    # workbench --here works in any folder: Enter starts the profile with the lowest use
     # there, with the claude args, and Enter on a saved session of the folder
     # resumes it with its owner. Esc starts nothing.
     here = root / "here"
@@ -512,7 +569,7 @@ def test(root):
     here_env = {**env, "HOME": str(here)}
 
     # The Herdr app reads these lists and starts a profile without a terminal.
-    def direct(*args, env=here_env, cwd=notes, error=None, command=bin_dir / "cs"):
+    def direct(*args, env=here_env, cwd=notes, error=None, command=workbench):
         run = subprocess.run(
             [command, *args],
             env=env,
@@ -524,7 +581,7 @@ def test(root):
             check=False,
         )
         assert run.returncode == (1 if error else 0), run
-        assert run.stderr == (f"cs: {error}\n" if error else ""), run
+        assert run.stderr == (f"workbench: {error}\n" if error else ""), run
         return [row.split("\t") for row in run.stdout.splitlines()]
 
     # An installed copy needs its sibling renderer only for the two pickers.
@@ -532,8 +589,8 @@ def test(root):
     copy.mkdir()
     for name in ("cs-data.zsh", "cs-discovery.zsh", "cs-codex.py", "cs-agy.py", "cs-limits.py"):
         shutil.copy(HELPERS / name, copy / name)
-    installed = copy / "cs"
-    shutil.copy(RENDERER.with_name("cs"), installed)
+    installed = copy / "workbench"
+    shutil.copy(RENDERER.with_name("workbench"), installed)
     renderer = copy / "cs-view"
     listed = direct("--list", "profiles", command=installed)
     assert [row[:5] + row[6:] for row in listed] == [
@@ -542,24 +599,33 @@ def test(root):
     ], listed
     assert direct("--list", "profiles", "--high")[0][6] == "1"
     assert direct("--list", "repos") == []
+    test_list_pins(root / "downloads/pins", env, direct, installed)
 
-    def change(*args, **kwargs):
-        return direct("-f", copy / "cs-data.zsh", *args, env=env, command="zsh", **kwargs)
+    def data(*args, **kwargs):
+        return direct(
+            "-f", copy / "cs-data.zsh", *args, env=env, command="zsh", **kwargs
+        )
 
-    assert change("pin", "acme/widgets") == [["acme/widgets"]]
+    assert data("pin", "acme/widgets") == [["acme/widgets"]]
     for _ in range(2):
-        assert change("pin", "other/repo") == [["acme/widgets"], ["other/repo"]]
-    change("pin", "../widgets", error="expected owner/repo")
-    assert direct("--list", "repos", env=env, command=installed) == [
-        ["acme/widgets", "widgets", str(checkout), "1"]
-    ]
+        assert data("pin", "other/repo") == [["acme/widgets"], ["other/repo"]]
+    data("pin", "../widgets", error="expected owner/repo")
+    expected = [["acme/widgets", "widgets", str(checkout), "1"]]
+    assert direct("--list", "repos", env=env, command=installed) == expected
+    assert data("pins") == expected
     for _ in range(2):
-        assert change("unpin", "other/repo") == [["acme/widgets"]]
-    assert change("unpin", "acme/widgets") == []
+        assert data("unpin", "other/repo") == [["acme/widgets"]]
+    assert data("unpin", "acme/widgets") == []
+    assert data("pins") == []
     direct("--list", "other", error="--list takes profiles, accounts, repos or sessions")
     direct("--start", "low", error="--start needs --here")
     direct("--here", "--start", error="--start needs a profile")
-    direct("--here", "--start", "missing", error="missing is not a profile of cs --here")
+    direct(
+        "--here",
+        "--start",
+        "missing",
+        error="missing is not a profile of workbench --here",
+    )
     assert not log.exists()
     direct("--here", "--start", "high", "--verbose", command=installed)
     assert json.loads(log.read_text()) == [
@@ -605,7 +671,7 @@ def test(root):
         ready=on_low,
     )
     run_picker(
-        bin_dir / "cs",
+        workbench,
         here_env,
         ("--here",),
         key=b"\x1b",
@@ -618,7 +684,7 @@ def test(root):
     empty = root / "empty"
     empty.mkdir()
     nothing = subprocess.run(
-        [bin_dir / "cs", "--here"],
+        [workbench, "--here"],
         env={**env, "HOME": str(empty)},
         cwd=empty,
         capture_output=True,
@@ -627,7 +693,7 @@ def test(root):
         check=False,
     )
     assert nothing.returncode == 1, nothing
-    assert nothing.stderr == "cs: no profile to start\n", nothing
+    assert nothing.stderr == "workbench: no profile to start\n", nothing
     assert not log.exists()
 
     case(
@@ -658,7 +724,7 @@ def test(root):
     )
     delayed.chmod(0o755)
     run_picker(
-        bin_dir / "cs",
+        workbench,
         {
             **env,
             "PATH": f"{slow}:{bin_dir}",
@@ -753,7 +819,7 @@ def test(root):
 
     def unavailable():
         blocked = subprocess.run(
-            [bin_dir / "cs", "Known Claude transcript", "--codex", "--codex-reserve"],
+            [workbench, "Known Claude transcript", "--codex", "--codex-reserve"],
             env=env,
             capture_output=True,
             text=True,

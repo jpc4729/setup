@@ -1,4 +1,4 @@
-"""Test the worker CLI of the herd skill on a fake hc.
+"""Test the worker CLI of the workbench skill on a fake hc.
 
 Uses the repo's template commands and a temp HOME. Starts no terminal.
 """
@@ -18,7 +18,8 @@ import time
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
-SCRIPT = REPO / "skills/my-skills/herd/scripts/herd.py"
+SKILL = REPO / "skills/my-skills/workbench"
+SCRIPT = SKILL / "scripts/herd.py"
 COORDINATOR = "t1"
 # Quotes and `$` in the body and in the run path must reach the agent unchanged.
 BODY = 'Rules for "$HOME" workers: don\'t run `hc run`.\n\nThe task is at the end.'
@@ -39,6 +40,7 @@ TOOL_ARGS = {
     "claude": (
         [
             "--disallowedTools",
+            "Agent",
             *BASH_DENY,
             "--agent",
             "{role}",
@@ -127,7 +129,7 @@ class Bench:
             (templates / f"{name}.md").write_text(
                 f"{header}\n---\n{BODY}\n", encoding="utf-8"
             )
-        # Existing templates outside Herd must not be launched.
+        # Existing templates outside Workbench must not be launched.
         for name, command in (("vim-worker", "vim"), ("claude-extra", "claude")):
             text = f"---\ndescription: A fake.\ncommand: {command}\n---\n{BODY}\n"
             (templates / f"{name}.md").write_text(text, encoding="utf-8")
@@ -736,6 +738,32 @@ def test_worker_report(bench):
         )
 
 
+def test_discovery(bench):
+    """The main session can select Workbench without a slash command."""
+    for tool, args in (
+        (
+            "Claude and Grok",
+            [
+                "--front-matter=extract",
+                '.name == "workbench" and .disable-model-invocation != true',
+                SKILL / "SKILL.md",
+            ],
+        ),
+        (
+            "Codex",
+            [".policy.allow_implicit_invocation == true", SKILL / "agents/openai.yaml"],
+        ),
+    ):
+        done = sp.run(["yq", "-e", *args], check=False, capture_output=True, text=True)
+        check(f"{tool} can select Workbench", done.returncode == 0, done.stderr)
+    for path in ("claude/CLAUDE.md", "codex/AGENTS.md", "grok/AGENTS.md"):
+        rules = (REPO / path).read_text(encoding="utf-8")
+        check(
+            f"{path} recognizes the parallel request",
+            "trigger parallel workbench subagents" in rules,
+        )
+
+
 def test_worker_start(bench):
     """A worker cannot start workers: herd.py labels its terminal with the run,
     and Claude workers also get HERD_WORKER."""
@@ -743,6 +771,10 @@ def test_worker_start(bench):
     labels = {"herd": "/tmp/agents/run", "name": "build", "role": "worker"}
     bench.can("get", {**coordinator("claude-code"), "labels": labels})
     for template in TEMPLATES:
+        check(
+            f"{template} leaves all delegation to its coordinator",
+            "Start no other agent." in template_text(template),
+        )
         refused(
             f"{template} from a worker terminal",
             bench.start("sub", template),
@@ -770,8 +802,8 @@ STARTS = (
     "hc run --bg claude",
     "quiet hc run --bg -- grok hi",
     "herd.py start --run r --name a --template grok-worker",
-    "~/.agents/skills/herd/scripts/herd.py start --run r --name a",
-    "python3 /x/herd/scripts/herd.py start --run r --name a",
+    "~/.agents/skills/workbench/scripts/herd.py start --run r --name a",
+    "python3 /x/workbench/scripts/herd.py start --run r --name a",
     "quiet herd.py start --run r --name a",
     "cd /tmp && hc run --bg claude",
     "git status; quiet hc run --bg claude",
@@ -836,6 +868,9 @@ def test_worker_denies(bench):
             r"^command:[ \t]*(\S.*)$", template_text(template), re.MULTILINE
         )
         rules = deny_rules(tool, shlex.split(line[1]))
+        if tool == "claude":
+            check(f"{template} denies native subagents", "Agent" in rules, rules)
+            rules = [rule for rule in rules if rule != "Agent"]
         for command in STARTS + NOT_STARTS:
             denied = any(bash_denies(rule, command) for rule in rules)
             check(
@@ -1445,6 +1480,7 @@ def main():
     with tempfile.TemporaryDirectory() as folder:
         bench = Bench(Path(folder).resolve())
         tests = (
+            test_discovery,
             test_old_python,
             test_start_modes,
             test_hc_names,
@@ -1472,7 +1508,7 @@ def main():
         print(f"FAIL {failure}")
     if failures:
         return 1
-    print("herd: all checks passed")
+    print("workbench: all checks passed")
     return 0
 
 

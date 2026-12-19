@@ -1,5 +1,0 @@
-interface:
-  display_name: "Herd"
-  short_description: "Coordinate hc workers"
-policy:
-  allow_implicit_invocation: false

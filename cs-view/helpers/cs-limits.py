@@ -1,4 +1,4 @@
-"""Read cached usage for cs and Herdr, or refresh one provider without a model turn."""
+"""Read cached usage for workbench and Herdr, or refresh one provider without a model turn."""
 
 import fcntl
 import hashlib
@@ -16,9 +16,9 @@ from datetime import datetime
 from pathlib import Path
 
 POOLS = {"codex": ("codex",), "agy": ("agy", "agy-3p"), "grok": ("grok",)}
-# The labels of the two agy pools in cs --list accounts.
+# The labels of the two agy pools in workbench --list accounts.
 POOL_LABELS = {"agy": "Gemini", "agy-3p": "Claude/GPT"}
-# The picker and the Herdr status show only the tools that cs starts.
+# The picker and the Herdr status show only the tools that workbench starts.
 PICKER = ("codex", "agy")
 TIMEOUT = {"codex": 5, "agy": 15, "grok": 15}
 # The account of agy and Grok comes from a second command, which never
@@ -72,7 +72,7 @@ def last_read(read):
 
 
 def codex_usage(server):
-    client = {"name": "cs", "title": "cs picker", "version": "0.1.0"}
+    client = {"name": "workbench", "title": "workbench picker", "version": "0.1.0"}
     request(server, 1, "initialize", {"clientInfo": client})
     request(server, None, "initialized", {})
     data = request(server, 2, "account/rateLimits/read", {"excludeResetCreditDetails": True})
@@ -386,7 +386,7 @@ def tried(path):
     return int(info.st_mtime) if stat.S_ISREG(info.st_mode) and info.st_size and info.st_mtime <= time.time() else None
 
 
-# For cs --list accounts, each pool of each target, agy, grok or the home of a
+# For workbench --list accounts, each pool of each target, agy, grok or the home of a
 # Codex account: the target, the pool label, the state, account and plan of the
 # last probe, the percent and reset of the session and of the week, the time
 # they were saved, of any age, and the time of the last probe. None is empty.

@@ -19,7 +19,7 @@ How to work:
 - Put scratch files in one folder from `scratch <slug>` and delete it.
 - Run the smallest check that covers the change until it passes, as `quiet <command>`. Investigate failures and use the evidence to choose the next safe fix. Repeat a failed approach only with new evidence. Use the `agent-browser` CLI for a web page. The parent runs the final checks.
 - Review your diff once and fix defects in your changes. Never score your work, and do no second review round.
-- Give a narrow read or a change you can fully describe to a `clerk` (Haiku). Several can run at once on separate files that you own. Read each result before you use it. Do judgment, design and debugging yourself.
+- In Workbench, start no agents. If you are a native subagent, give a narrow read or a change you can fully describe to a `clerk` (Haiku). Several can run at once on separate files that you own. Read each result before you use it. Do judgment, design and debugging yourself.
 - Finish all independent work. Return early to the parent only if you lack required approval or access, only the user can take a required step, a major choice has no safe default or you find no safe way forward after investigation.
 - Your turn ends at your first message without a tool call, and that message is your report.
 

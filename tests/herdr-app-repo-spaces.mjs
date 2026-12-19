@@ -36,7 +36,7 @@ function agent(id, cwd, { branch = "main", status = null, ...props } = {}) {
   return space(id, [[{ cwd, branch, status, title: id, agent: true }]], props);
 }
 
-const sidebar = (list, ts = [], order) => build(list.map((x) => x.s), list.flatMap((x) => x.ps), ts, home, order);
+const sidebar = (list, ts = [], order, pins) => build(list.map((x) => x.s), list.flatMap((x) => x.ps), ts, home, order, pins);
 const run = (list, ts) => sidebar(list, ts).items;
 const titles = (items) => items.flatMap(({ group, place }) =>
   (group?.places ?? [place]).map((x) => [group?.label ?? null, x.label, x.entries.map((e) => e.title)]));
@@ -342,6 +342,58 @@ test("the owner disambiguates repositories with the same name", () => {
   assert.deepEqual(items.map(({ group }) => group.label), ["demo/atlas", "acme/atlas", "setup"]);
 });
 
+const atlasPin = { key: "demo/atlas", path: main };
+const setupPin = { key: "demo/setup", path: setup };
+
+test("idle repos keep pin order, take part in local drags and never count as sessions or open checkouts", () => {
+  const pins = [setupPin, atlasPin];
+  const idle = sidebar([], [], [], pins);
+  assert.deepEqual(idle.items.map(({ group }) => [group.label, group.path, group.places]), [
+    ["setup", setup, []], ["atlas", main, []],
+  ]);
+  assert.deepEqual([idle.order, idle.open, idle.rows, idle.waiting], [[], [], [], []]);
+  assert.equal(placeAt(idle.items, main), null);
+  const order = reorder(idle.siblings, "repo-demo/atlas", "repo-demo/setup");
+  const active = [agent("A", `${atlas}/feat-x`, { active: true, status: "blocked" })];
+  const view = sidebar(active, [], order, pins);
+  assert.deepEqual(view.items.map(({ group }) => [group.label, group.path, group.count]), [
+    ["atlas", `${atlas}/feat-x`, 1], ["setup", setup, 0],
+  ]);
+  assert.deepEqual(view.open, [`${atlas}/feat-x`]);
+  assert.deepEqual(view.order, ["A"]);
+  assert.equal(view.shown.title, "A");
+  assert.deepEqual(sidebar(active, [], order, []).items, [view.items[0]], "unpinning leaves the live group alone");
+  assert.deepEqual(sidebar([], [], order, pins).items, idle.items.toReversed(), "closing the last session restores its pin in drag order");
+});
+
+test("a pinned primary clone outside src keeps its drag position across opening and closing", () => {
+  const dot = { key: "demo/dotfiles", path: `${home}/.dotfiles` };
+  const pins = [atlasPin, dot];
+  const idle = sidebar([], [], [], pins);
+  const order = reorder(idle.siblings, "repo-demo/dotfiles", "repo-demo/atlas");
+  const sessions = [agent("A", main), agent("D", dot.path)];
+  const live = sidebar(sessions, [], order, pins);
+  assert.deepEqual(live.items.map(({ group, place }) => (group ?? place).label), [".dotfiles", "atlas"]);
+  const moved = reorder(live.siblings, "repo-demo/atlas", "repo-demo/dotfiles");
+  assert.deepEqual(sidebar([], [], moved, pins).items, idle.items);
+  const previous = reorder(sidebar(sessions).siblings, `place-dir:${dot.path}:main`, "repo-demo/atlas");
+  assert.equal(sidebar(sessions, [], previous, pins).items[0].place.path, dot.path);
+});
+
+test("a pin matches a local owner/repo or dotfiles path, never a remote space", () => {
+  const dot = { key: "demo/dotfiles", path: `${home}/.dotfiles` };
+  const live = [agent("B", `${src}other/atlas/main`), agent("Dot", `${dot.path}/scripts`, { name: ".dotfiles" }), agent("Remote", main, { machine: "box" })];
+  const view = sidebar(live, [], [], [atlasPin, dot]);
+  assert.deepEqual(view.items.map(({ group, place }) => (group ?? place).label), ["other/atlas", ".dotfiles", "demo/atlas", "Remote"]);
+  assert.deepEqual(view.open, [`${src}other/atlas/main`, dot.path]);
+  assert.equal(reorder(view.siblings, "repo-demo/atlas", "place-id:Remote"), null);
+  const linked = sidebar([agent("Work", `${src}demo/dotfiles/feat`)], [], [], [dot]);
+  assert.deepEqual(linked.items.map(({ group }) => group.path), [`${src}demo/dotfiles/feat`]);
+  const nested = sidebar([agent("Scripts", `${dot.path}/scripts`, { named: true })], [], [], [atlasPin, dot]);
+  assert.deepEqual(nested.items.map(({ group, place }) => (group ?? place).path), [`${dot.path}/scripts`, main, dot.path]);
+  assert.ok(reorder(nested.siblings, "repo-demo/atlas", "place-dir:/Users/me/.dotfiles/scripts:main").includes("repo-demo/dotfiles"));
+});
+
 test("waiting jumps visit blocked rows first and advance after a worker preview leaves focus unchanged", () => {
   const list = (active) => sidebar([
     agent("Done", main, { status: "done" }),
@@ -377,10 +429,10 @@ test("saved sessions resume with the correct owner even when Codex accounts shar
     "x\t0194\tcodex\tcodex\t2m\t/repo\tReview",
     "r\t/h/a.jsonl\tclaude\tteam1\t3m\t/repo\tFix login",
   ].join("\n"));
-  assert.deepEqual(resumeArgs(reserve), ["cs", "--here", "--session", "0194", "--codex-reserve"]);
-  assert.deepEqual(resumeArgs(primary), ["cs", "--here", "--session", "0194", "--codex"]);
+  assert.deepEqual(resumeArgs(reserve), ["workbench", "--here", "--session", "0194", "--codex-reserve"]);
+  assert.deepEqual(resumeArgs(primary), ["workbench", "--here", "--session", "0194", "--codex"]);
   assert.equal(claude.title, "Fix login");
-  assert.deepEqual(resumeArgs(claude, "/bin/cs"), ["/bin/cs", "--here", "--session", "/h/a.jsonl"]);
+  assert.deepEqual(resumeArgs(claude, "/bin/workbench"), ["/bin/workbench", "--here", "--session", "/h/a.jsonl"]);
 });
 
 test("ownerHint: no hint for the default home, primary Codex and agy", () => {
@@ -391,7 +443,7 @@ test("ownerHint: no hint for the default home, primary Codex and agy", () => {
   assert.equal(ownerHint("/Users/me/.claude-default", "claude"), ".claude-default");
 });
 
-test("the ten newest valid saved sessions keep cs order, including untitled sessions", () => {
+test("the ten newest valid saved sessions keep workbench order, including untitled sessions", () => {
   const lines = Array.from({ length: 11 }, (_, i) => `a\tt${i + 1}\tagy\tagy\t${i + 1}m\t/repo\t`);
   const saved = savedSessions(["r\tshort\tclaude", "", ...lines].join("\n"));
   assert.deepEqual(saved[0], { kind: "a", target: "t1", tool: "agy", profile: "agy", age: "1m", folder: "/repo", title: "" });
@@ -837,7 +889,7 @@ test("in scratch repos, the operations' argv pull, push, stash, pop and leave a 
 // below with their own HOME and git config, files are real files, a folder
 // watch fails at once, as one that the app drops, and notify and openOverlay
 // only record what they get.
-const app = { env: null, home: null, notes: [], overlays: [] };
+const app = { env: null, home: null, notes: [], overlays: [], shared: new Map() };
 globalThis.herdrStandIn = {
   exec: (command, args = [], { cwd, timeout } = {}) => new Promise((resolve, reject) => {
     execFile(command, args, { cwd, env: app.env, timeout, encoding: "utf8", maxBuffer: 1 << 24 }, (e, stdout, stderr) => {
@@ -860,27 +912,36 @@ globalThis.herdrStandIn = {
   },
   notify: (n) => { app.notes.push(n); },
   openOverlay: (spec) => { app.overlays.push(spec); return "overlay"; },
+  props: () => ({ overlay: "popup" }),
+  closeOverlay: (id) => { app.closed = id; },
+  run: (command, args) => app.launches.push([command, args]),
   home: () => app.home,
   checking: () => false,
   window: () => ({ active: true, visible: true }),
-  shared: () => null,
+  shared: (key) => app.shared.get(key) ?? null,
+  setShared: (key, value) => app.shared.set(key, value),
   spaces: () => [],
 };
 const standIn = Object.keys(globalThis.herdrStandIn).map((name) => `export const ${name} = (...a) => globalThis.herdrStandIn.${name}(...a);`).join("\n");
 const host = `
   ${standIn}
   export class View {}
-  export const div = null, image = null, v_flex = null, Popup = null, ScrollHandle = null;
-  export const h_flex = () => Button.new();
-  export const svg = () => ({ size() {} });
+  export const image = null, v_flex = null, Popup = null, ScrollHandle = null;
+  export const InputState = null, Input = null, v_virtual_list = null, VirtualListScrollHandle = null, Scrollbar = null;
+  export const div = () => Button.new(), h_flex = div;
+  export const svg = (src) => Object.assign(div(), { src });
   export const Button = { new() {
-    return new Proxy({}, { get: (button, key, self) => key === "click" ? button.click : (arg) => {
-      if (key === "children") return arg;
+    return new Proxy([], { get: (button, key, self) => key in button ? button[key] : (arg, fn) => {
+      if (key === "when" && arg) return fn(self);
+      if (key === "children") button.push(...arg);
+      if (key === "child") button.push(arg);
       if (key === "on_click") button.click = arg;
+      if (key === "accessibility_label") button.label = arg;
+      if (key === "tooltip") button.tip = arg;
       return self;
     } });
   } };
-  export const machines = null, panes = null, terminals = null, run = null, theme = null, layout = null, nextCommand = null, keys = null, setShared = null, knownAgents = null;
+  export const machines = null, panes = null, terminals = null, theme = null, layout = null, nextCommand = null, keys = null, knownAgents = null;
 `;
 registerHooks({
   resolve: (name, ctx, next) => ["gpui-kit", "gpui-base", "herdr"].includes(name)
@@ -888,6 +949,7 @@ registerHooks({
 });
 const { GitEngine, factsOf } = await import("../herdr-app/mods/repo-spaces/git.js");
 const { default: RepoSpaces } = await import("../herdr-app/mods/repo-spaces/main.js");
+const { default: RepoStart } = await import("../herdr-app/mods/repo-start/main.js");
 
 // The view's cx as the engine uses it; settle waits until every task, also
 // those that tasks started, has ended, and throws the first failure.
@@ -912,6 +974,174 @@ async function testAsync(name, fn) {
   cases++;
   if (process.env.VERBOSE) console.log(`ok ${name}`);
 }
+
+test("Spaces shows a matching branch once and keeps full titles for live and saved sessions", () => {
+  const path = `${atlas}/feat-responsive-web-app`;
+  const branch = "feat/responsive-web-app";
+  const view = sidebar([
+    agent("Debug the displayed issue | main", main),
+    agent("main", main),
+    agent("Action Required | Assess RFC compliance", main),
+    agent("Review | feature | feat-responsive-web-app", path, { branch }),
+    agent("Fix login | feat/responsive-web-app", path, { branch }),
+    agent("Another task | main", path, { branch }),
+    agent("Identify uncommitted changes | .dotfiles", `${home}/.dotfiles`),
+    agent("Compare | MAIN", `${home}/.dotfiles`),
+    agent("Remote | feat-responsive-web-app", path, { branch, name: "feat-responsive-web-app", machine: "box" }),
+  ]);
+  const checkout = view.items[0].group.places[1];
+  const list = savedSessions(`x\tid\tcodex\tcodex\t1h\t${path}\tSaved work | feat-responsive-web-app`);
+  const panel = new RepoSpaces();
+  panel.engine = new GitEngine();
+  panel.folded = new Set();
+  panel.herds = new Set();
+  panel.agents = [];
+  panel.eyes = new Set([checkout.key]);
+  panel.saved = new Map([[checkout.key, { list, loading: true }]]);
+  const { out } = panel.rows(view.items, view.siblings, view.open, null, true, context(), {});
+  const text = out.map((row) => row.flat(Infinity).filter((s) => s && s !== "·"));
+  assert.deepEqual(text, [
+    ["atlas"], ["main"], ["Debug the displayed issue"], ["main"], ["Action Required | Assess RFC compliance"],
+    ["feat/responsive-web-app"], ["Review | feature"], ["Fix login"], ["Another task | main"], ["Saved work", "1h"],
+    [".dotfiles", "main"], ["Identify uncommitted changes"], ["Compare | MAIN"],
+    ["feat-responsive-web-app", "feat/responsive-web-app"], ["Remote | feat-responsive-web-app"],
+  ]);
+  assert.equal(out[2].tip, "Debug the displayed issue | main");
+  assert.equal(out[5].tip, `${branch}\n${path}`);
+  assert.equal(out[6].label, "Review | feature | feat-responsive-web-app");
+  assert.equal(out[9].tip, "Resume “Saved work | feat-responsive-web-app”");
+  assert.equal(out[9].label, out[9].tip);
+  assert.equal(checkout.entries[1].title, "Fix login | feat/responsive-web-app");
+  assert.equal(list[0].title, "Saved work | feat-responsive-web-app");
+});
+
+test("an idle pin opens the checkout picker from its row or plus, and offers a new worktree even if previously folded", () => {
+  const panel = new RepoSpaces();
+  panel.folded = new Set(["demo/atlas"]);
+  const { items, siblings, open } = sidebar([], [], [], [atlasPin]);
+  const { out, activeAt } = panel.rows(items, siblings, open, null, true, context(), {});
+  assert.equal(activeAt, -1);
+  assert.equal(out.length, 1);
+  const [row] = out;
+  assert.equal(row[0].src, "mods/workspace-chrome/pin.svg");
+  assert.deepEqual(row.flat(Infinity).filter(Boolean), ["atlas"]);
+  assert.match(row.label, /demo\/atlas/);
+  for (const target of [row, row.at(-1), row.at(-2)]) target.click(null, { stop_propagation() {} });
+  const props = { repo: "demo/atlas", path: main, open: [] };
+  assert.deepEqual(app.overlays.map((o) => [o.mod, o.props]), [
+    ["repo-start", props], ["repo-start", props], ["repo-start", { ...props, step: "branch" }],
+  ]);
+});
+
+await testAsync("a sidebar reloaded before its pins helper retries startup once without a hover", async () => {
+  const { exec } = globalThis.herdrStandIn;
+  app.home = home;
+  try {
+    for (const installed of [true, false]) {
+      const panel = new RepoSpaces(), cx = context();
+      let calls = 0;
+      cx.sleep = async () => {};
+      globalThis.herdrStandIn.exec = async () => ++calls === 1 || !installed
+        ? { code: 1, stderr: "unknown data request" }
+        : { code: 0, stdout: `demo/atlas\tatlas\t${main}\t1\n` };
+      panel.refreshPins(cx);
+      await cx.settle();
+      panel.refreshPins(cx);
+      await cx.settle();
+      assert.equal(calls, 2);
+      assert.deepEqual(panel.pins, installed ? [atlasPin] : undefined);
+    }
+  } finally {
+    globalThis.herdrStandIn.exec = exec;
+  }
+});
+
+await testAsync("pin writes refresh the sidebar without overlapping scans, stale results or retries on every render", async () => {
+  const panel = new RepoSpaces(), popup = new RepoStart(), cx = context();
+  const initial = Promise.withResolvers();
+  const { exec } = globalThis.herdrStandIn;
+  app.home = home;
+  const updated = [
+    `demo/atlas\tatlas\t${main}\t1`, `demo/setup\tsetup\t${setup}\t0`, "bad\tbad\t/\t1",
+    "demo/other\tother\trelative\t1", `demo/dotfiles\tdotfiles\t${home}/.dotfiles\t1`,
+    `other/dotfiles\tdotfiles\t${home}/.dotfiles\t1`,
+  ].join("\n");
+  const replies = [initial.promise, { code: 0, stdout: updated }, { code: 1, stdout: "" }, { code: 0, stdout: "" }];
+  const scans = [];
+  globalThis.herdrStandIn.exec = (command, args) => {
+    assert.equal(command, "zsh");
+    if (args[2] === "pin") return Promise.resolve({ code: 0, stdout: "demo/atlas\n" });
+    assert.deepEqual(args, ["-f", `${home}/.local/bin/cs-data.zsh`, "pins"]);
+    scans.push(panel.pins);
+    return Promise.resolve(replies.shift());
+  };
+  try {
+    panel.refreshPins(cx);
+    const repos = [{ ...atlasPin, label: "atlas", pinned: false }];
+    Object.assign(popup, { step: "repos", at: 0, filters: { repos: { value: () => "", focus() {} } }, pendingPins: new Set(), repoOrder: repos, lists: { repos } });
+    popup.updateChoices();
+    const pin = popup.pinButton(0, popup.rows[0], {});
+    assert.match(pin.tip, /Spaces.*Ctrl-S/);
+    assert.equal(pin.label, pin.tip);
+    const write = context();
+    // A closed popup cancels its own tasks. The write and notification must survive Esc.
+    const keys = {
+      ...write, stop_propagation() {},
+      spawn(fn, options) {
+        return write.spawn((cx) => app.closed !== "popup" || options?.owner === null ? fn(cx) : undefined);
+      },
+    };
+    popup.trail = [];
+    popup.onKey({ keystroke: "ctrl-s" }, keys);
+    popup.onKey({ key: "escape" }, keys);
+    await write.settle();
+    assert.ok(app.shared.has("repo-start.pinsChanged"));
+    panel.refreshPins(cx);
+    assert.equal(scans.length, 1);
+    initial.resolve({ code: 0, stdout: `demo/setup\tsetup\t${setup}\t1\n` });
+    await cx.settle();
+    assert.deepEqual(scans, [undefined, undefined], "a pin write during discovery discards the stale list before a second scan");
+    assert.deepEqual(panel.pins, [atlasPin, { key: "demo/dotfiles", path: `${home}/.dotfiles` }]);
+    const pins = panel.pins;
+    panel.refreshPins(cx, true);
+    await cx.settle();
+    assert.equal(scans.length, 2, "hovering while fresh does not scan again");
+    panel.pinsAt -= 60_000;
+    panel.refreshPins(cx, true);
+    await cx.settle();
+    assert.equal(panel.pins, pins, "a failed refresh keeps the last good list");
+    panel.refreshPins(cx, true);
+    await cx.settle();
+    assert.equal(scans.length, 3);
+    panel.pinsAt -= 60_000;
+    panel.refreshPins(cx, true);
+    await cx.settle();
+    assert.deepEqual(panel.pins, [], "a later hover picks up an unpin in the shell");
+  } finally {
+    globalThis.herdrStandIn.exec = exec;
+  }
+});
+
+test("the popup starts local sessions with the installed workbench and remote rows use the remote command", () => {
+  app.home = home;
+  app.launches = [];
+  const popup = new RepoStart(), panel = new RepoSpaces(), cx = context();
+  popup.target = { folder: main };
+  popup.rows = [{ profile: { id: "team1" } }, { action: "saved" }];
+  popup.choose(0, cx);
+  popup.choose(1, cx);
+  popup.step = "continue";
+  popup.session = { target: "/h/a.jsonl" };
+  popup.choose(0, cx);
+  panel.placeButtons({ path: "/remote", machine: "box" })[0].start();
+  const script = `${home}/.local/bin/workbench`;
+  assert.deepEqual(app.launches, [
+    ["space.new", { folder: main, machine: "", argv: [script, "--here", "--start", "team1"] }],
+    ["space.new", { folder: main, machine: "", argv: [script, "--here"] }],
+    ["space.new", { folder: main, machine: "", argv: [script, "--here", "--session", "/h/a.jsonl", "--config", `${home}/.claude-team1`] }],
+    ["space.new", { folder: "/remote", machine: "box", argv: ["workbench", "--here"] }],
+  ]);
+});
 
 // A scratch bare remote, its clone `a` with one pushed commit of the file f,
 // and a second clone `b`, all with their own HOME and git config, never a
@@ -964,6 +1194,43 @@ async function engineRepos(fn) {
 }
 
 const toasts = () => app.notes.map((n) => n.title);
+
+await testAsync("the worktree menu copies the root from a nested session even while Git is busy", () => engineRepos(async ({ a, dir, git, engine, cx, logged }) => {
+  const root = join(dir, "review folder ");
+  git(a, ["worktree", "add", "-q", "-b", "feat/review", root]);
+  const nested = join(root, "scripts");
+  mkdirSync(nested);
+  const [{ place: { path } }] = run([agent("Review", nested, { named: true, branch: "feat/review" })]);
+  assert.equal(path, nested);
+  engine.refreshDue([path], cx);
+  await cx.settle();
+  const state = engine.git.get(path);
+  const panel = new RepoSpaces();
+  panel.engine = engine;
+  panel.engine.net.set(state.common, { op: "fetch", path });
+  const items = panel.menuItems(path, state);
+  const at = items.findIndex((item) => item?.[1] === "Copy worktree path");
+  assert.equal(items[at - 1], null);
+  assert.equal(items[at + 1][1], "Copy worktree name");
+  const copied = [];
+  cx.write_to_clipboard = (text) => copied.push(text);
+  let focused = 0;
+  panel.moreFocus = { focus() { focused++; } };
+  for (const [id, , , action] of items.slice(at, at + 2)) {
+    assert.equal(action.enabled, true);
+    panel.menu = { path };
+    panel.chooseItem(id, path, cx);
+    assert.equal(panel.menu, null);
+    await cx.settle();
+  }
+  assert.equal(focused, 2);
+  assert.deepEqual(copied, [root, "review folder "]);
+  panel.chooseItem("copy-path", dir, cx);
+  await cx.settle();
+  assert.deepEqual(copied, [root, "review folder "], "failed lookup leaves the clipboard unchanged");
+  assert.equal(app.notes.at(-1).level, "error");
+  assert.deepEqual(logged(), []);
+}));
 
 await testAsync("Pull refuses a branch change after the button was drawn", () => engineRepos(async ({ a, git, engine, cx, logged }) => {
   const panel = new RepoSpaces();

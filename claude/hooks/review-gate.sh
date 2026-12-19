@@ -42,7 +42,7 @@ set -euo pipefail
 #   workflow running, Claude stops. It cannot see a change
 #   made through Bash. Any failure, such as bad JSON, no jq or no git, lets
 #   Claude stop. A transcript line that is not JSON is skipped.
-# - An hc worker of the herd skill (HERD_WORKER=1, set by its template) is
+# - An hc worker of the workbench skill (HERD_WORKER=1, set by its template) is
 #   never blocked: its coordinator reviews the whole change.
 
 SMALL_FILES=2 SMALL_LINES=30 SMALL_BYTES=65536

@@ -1,4 +1,4 @@
-"""Exercise the cs usage cache with local Codex, agy and Grok commands."""
+"""Exercise the workbench usage cache with local Codex, agy and Grok commands."""
 
 import json
 import os
@@ -59,6 +59,8 @@ def fake(provider):
         assert sys.argv[2:] == ["app-server"]
         init = json.loads(input())
         assert init["id"] == 1 and init["method"] == "initialize"
+        assert init["params"]["clientInfo"]["name"] == "workbench"
+        assert init["params"]["clientInfo"]["title"] == "workbench picker"
         print('{"id":1,"result":{}}', flush=True)
         assert json.loads(input()) == {"method": "initialized", "params": {}}
         assert json.loads(input()) == {
@@ -406,7 +408,7 @@ def main(home):
     batch = run("read", "codex-empty", "codex-team").splitlines()
     assert batch[:-1] == run("read").splitlines()
     assert batch[-1].split("\t")[:-1] == ["codex-team", *codex[1:]], batch
-    print("cs usage cache: all checks passed")
+    print("workbench usage cache: all checks passed")
 
 
 if __name__ == "__main__":

@@ -1,12 +1,12 @@
 // The Accounts dialog: one section per installed tool, Claude Code, Codex,
-// Antigravity and Grok, with a row per account from `cs --list accounts`: its
-// home, email and plan, the 5-hour and weekly usage that cs saved, of any age,
+// Antigravity and Grok, with a row per account from `workbench --list accounts`: its
+// home, email and plan, the 5-hour and weekly usage that workbench saved, of any age,
 // with their resets, and how old that usage is: a clock past 15 minutes. agy's
 // two pools show as lines under its account. repo-spaces opens it from the
 // sidebar header's Accounts button and from the palette's "Accounts and usage".
-// When it opens, and on Refresh or Ctrl-R, `cs --list accounts --refresh`
-// probes the accounts that cs has not saved or tried in 5 minutes, on cs's
-// own stamps, so neither cs nor the dialog fetches twice: their age cells spin
+// When it opens, and on Refresh or Ctrl-R, `workbench --list accounts --refresh`
+// probes the accounts that workbench has not saved or tried in 5 minutes, on workbench's
+// own stamps, so neither workbench nor the dialog fetches twice: their age cells spin
 // meanwhile, and show an x when the try saved nothing. After such a try the
 // dialog asks the tool whether the account is logged in, and only a plain no
 // shows "Login expired." A row that is not logged in offers Log in, an expired
@@ -34,15 +34,15 @@ const CONNECTING = "accounts.connecting";
 // The script that logs an account in, or asks its tool whether it is logged in.
 const loginScript = () => `${appHome()}/mods/accounts/login.sh`;
 
-// cs waits up to 22 seconds for its probes.
+// workbench waits up to 22 seconds for its probes.
 const REFRESH_TIMEOUT = 60_000;
 
-// The accounts from cs, after it probes the due ones with `refresh`.
+// The accounts from workbench, after it probes the due ones with `refresh`.
 async function listAccounts(refresh = false) {
   const args = ["--list", "accounts"];
   if (refresh) args.push("--refresh");
-  const r = await exec(`${home()}/.local/bin/cs`, args, { timeout: refresh ? REFRESH_TIMEOUT : undefined });
-  if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").pop() || `cs exited with ${r.code}`);
+  const r = await exec(`${home()}/.local/bin/workbench`, args, { timeout: refresh ? REFRESH_TIMEOUT : undefined });
+  if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").pop() || `workbench exited with ${r.code}`);
   return accounts(r.stdout);
 }
 
@@ -64,14 +64,14 @@ function logo(agent, t) {
 
 export default class Accounts extends View {
   init(_props, cx) {
-    this.list = null; // the accounts, once cs gives them
+    this.list = null; // the accounts, once workbench gives them
     this.failed = null;
     this.installed = null; // the tools knownAgents reports installed, once it answers
     this.agents = [];
     this.at = 0;
     this.refreshing = null; // the keys of the accounts that a refresh probes
     this.refreshed = new Set(); // the keys of the accounts that an ended refresh probed
-    this.refreshError = null; // { keys, reason } of a refresh that cs failed
+    this.refreshError = null; // { keys, reason } of a refresh that workbench failed
     this.logins = new Map(); // key -> { tried, status } for the last probe
     this.connectingKey = null; // the account of a login started from the dialog
     this.connected = null; // its key, once its tool says it is logged in

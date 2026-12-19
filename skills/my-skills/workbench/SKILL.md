@@ -1,33 +1,38 @@
 ---
-name: herd
-description: "Build a task with Claude Code, Codex or Grok workers in herdr-core terminals, and coordinate them from this Claude Code, Codex or Grok session"
-argument-hint: "[task or plan path; name Claude Code, Codex or Grok to use its workers for a task; in Codex, start it with $herd]"
-disable-model-invocation: true
+name: workbench
+description: "Coordinate large independent tasks or plan tickets in separate Herdr terminals. Use when asked to trigger parallel workbench subagents or when the main session can offload substantial work to Claude Code, Codex or Grok."
+argument-hint: "[task or plan path, optionally with a worker tool for each task]"
 metadata:
-  short-description: "Coordinate hc workers"
+  short-description: "Run independent tasks in parallel Herdr terminals"
 ---
 
-# Herd
+# Workbench
 
-You coordinate workers that run in herdr-core (`hc`) terminals. Each worker is a full Claude Code, Codex or Grok session, a child of your terminal, that the user can watch and take over in Herdr. You split the work, start the workers, answer their questions, check their results and report. The flow in your rules file still applies: this skill changes only who builds. Your rules file is `~/.claude/CLAUDE.md` in Claude Code, `~/.codex/AGENTS.md` in Codex and `~/.grok/AGENTS.md` in Grok. Use the other agents, such as `scout`, `planner`, `reviewer` and `verifier`, as that file says. When your rules file has no plan, check, review or report step, use the default in this skill.
+Only the main session coordinates workers. If you are a subagent or a Workbench worker, do your own task and report to the lead. Never start Workbench from a worker.
+
+Each Workbench worker is a Claude Code, Codex or Grok session in a child herdr-core (`hc`) terminal. The user can watch it and take over in Herdr. Follow your normal rules for planning, approvals, checks, review and reporting. This skill changes how you delegate work.
+
+## Choose who does the work
+
+- Decide by task size without asking. Do small edits yourself. Favor native subagents for short tasks, close coordination and specialist roles. Favor Workbench for large independent tasks with their own files and checks. You can use both in one request.
+- Honor an explicit `/workbench` or `$workbench` request even for smaller tasks. For `trigger parallel workbench subagents`, start all ready, independent tasks together in separate Workbench terminals. Keep dependencies and edits to the same files in sequence. If only one task is ready, start it. Never invent tasks to increase the count.
+- With a plan, follow `~/.claude/plan-build.md`. Each ready ticket is one task. Without a plan, split the work yourself. Give each task one owner across the lead, native subagents and Workbench. Check existing assignments before starting or resuming. All share this checkout. Never make a branch or a worktree for a worker.
+- Use your native tools for native subagents. The commands below apply only to Workbench workers. Skip them when none are needed.
 
 ## Before you start
 
-- Run `hc get "$HC_TERMINAL_ID"; hc templates`. The first must show a live terminal that runs your own tool, as the report mode comes from that terminal; a Codex that runs without `--no-daemon` can give a stale one. The list must have each template that you will use. Else stop, and tell the user to start this session in Herdr or to run `./install.sh` in the setup checkout.
-- Claude Code workers use `~/.claude` and Codex workers use `~/.codex`, as hc starts them in the environment of its core. `start` refuses when that environment sets `CLAUDE_CONFIG_DIR` or `CODEX_HOME`: then tell the user to start the hc core from a shell without it. If you use another account, such as a `cs` profile or `~/.codex-reserve`, tell the user that the workers use the default accounts before you start them.
-- A worker cannot start workers: `start` fails in a herd worker. If you are a worker, do the work yourself or name it in your report.
+- Check that `hc` and `HC_TERMINAL_ID` are available. Run `hc get "$HC_TERMINAL_ID"` and `hc templates`. You need a live terminal running your own tool and a template for each worker. A Codex session without `--no-daemon` can give a stale address. A terminal with a `herd` label or `HERD_WORKER` set is a worker and cannot delegate.
+- Claude Code workers use `~/.claude` and Codex workers use `~/.codex`. If you use another account, tell the user before starting workers on the default accounts. The launcher refuses to start the corresponding tool if the hc core sets `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. Never change account, trust or permission settings. Keep the user's spending and approval rules.
+- If Workbench is unavailable, use a native worker for each affected task that has not started. When the user requested Workbench, report the reason and the fallback. If the user requires a specific tool or Workbench only, report the blocker instead of substituting another tool. Never reassign a task while its worker may still be active. Skip setup if no task will use Workbench.
 - Make the run folder with `scratch herd-<slug>`. Create `logs/` inside it for the briefs and reports. Keep the original path for cleanup.
-- Keep a ledger in `<run folder>/logs/run.md`: each worker with its template, task and state, and each decision. Update it after each start, report and decision. Read it again after a compaction.
-- In this skill, `herd.py` is `python3 -I ~/.agents/skills/herd/scripts/herd.py`. It starts, checks, waits for, sends to and stops the workers that this session started for one run folder, runs `hc run` for you, deletes the run folder, and prints one JSON line.
+- Record each task, owner, files and state in `<run folder>/logs/run.md`, including native assignments and each Workbench template. Update it after each start, report and decision. Read it again after compaction.
+- In this skill, `herd.py` is `python3 -I ~/.agents/skills/workbench/scripts/herd.py`. It starts, checks, waits for, sends to and stops the workers that this session started for one run folder, runs `hc run` for you, deletes the run folder, and prints one JSON line.
 - `herd.py` takes a worker's task name. The hc name of a worker adds a hash of its run, and the `name` label holds the task name. For an `hc` command, use the worker's `terminal` address from the start or status result. If two live workers have the same task name, `send` refuses to choose between them. Check both terminal addresses before you continue.
 
-## Split the work
+## Select a template
 
-- Understand and plan as your rules file says. With a plan, each ticket is one worker task: build it as that file says (in Claude Code, as `~/.claude/plan-build.md` says; by default, start a ticket when the tickets in its `After:` line are done), with an hc worker in place of each `worker` subagent and `herd.py send` in place of the tool that answers a subagent. Without a plan, split the request into tasks yourself.
-- All workers share this checkout. Give each running task its own files, and run two tasks that edit the same file one after the other. Never make a branch or a worktree for a worker.
 - The templates are `claude-worker`, `claude-reviewer`, `codex-worker`, `codex-reviewer`, `grok-worker` and `grok-reviewer`. For each task, use the worker of the tool that the user names for it. When the user names several tools or asks for the best fit, choose the tool for each task by what the task needs, and tell the user the reason. Else use the worker of your own tool. Use a reviewer template only when the user asks for a review on another tool; else review as your rules file says.
 - Leave `--model` and `--effort` unset to use the template defaults. Both Codex templates always select `gpt-6.3-astra`. Stop and report if it is unavailable. Override a worker's model or effort only where your rules file allows it for a subagent, such as the Fable rule in `~/.claude/CLAUDE.md`, and only with a value that the worker's CLI supports.
-- Do a part yourself when it is a few edits in files that you have read.
 
 ## Start the workers
 
@@ -36,10 +41,10 @@ You coordinate workers that run in herdr-core (`hc`) terminals. Each worker is a
 3. Start it. The command starts the worker's program with its role text, its brief, its report file and the report mode as a program argument, so no screen can take that first message:
 
    ```sh
-   python3 -I ~/.agents/skills/herd/scripts/herd.py start --run <run folder> --name <name> --template <template> --cwd <checkout> [--model <model>] [--effort <effort>]
+   python3 -I ~/.agents/skills/workbench/scripts/herd.py start --run <run folder> --name <name> --template <template> --cwd <checkout> [--model <model>] [--effort <effort>]
    ```
 
-4. Start all ready workers in one message. A result with `started: false` and `trusted: false` shows that the tool does not trust the `folder` yet, and no worker started. Give the user the `folder` and the `note`, and ask the user to trust that folder once, for example by opening that tool there. Start the worker again after the user did it. Never edit the `trust_file`. After two failed starts, stop and tell the user.
+4. Start all ready workers in one message. With `started: false` and `trusted: false`, no worker started. Never edit the `trust_file`. Use the fallback above and include the `folder` and `note` when reporting the failure. If a launch is uncertain, check `herd.py status --run <run folder>` and the terminal before any retry or reassignment. After two failed starts, stop retrying.
 5. A worker that stays without a status after the first wait can be at a startup screen. Read it with `hc read <terminal> --lines 40` and tell the user what it shows. Never answer a trust, login or permission screen yourself.
 6. Tell the user each worker's name, template and model, and that the workers end when this session ends.
 

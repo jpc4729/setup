@@ -1,7 +1,7 @@
 // The data of the repo-start popup, with no UI and no herdr import, so that
 // node can test it. The popup goes from repos to the checkouts of one repo to
-// the cs profiles, or takes a folder path straight to profiles, or opens at the other
-// Claude profiles to continue a saved session in. Git and cs give the lists.
+// the workbench profiles, or takes a folder path straight to profiles, or opens at the other
+// Claude profiles to continue a saved session in. Git and workbench give the lists.
 
 // The step the popup opens at, from its props: with a `folder`, its profiles,
 // or the Claude profiles to continue a session in for `step: "continue"`;
@@ -93,9 +93,9 @@ export function remoteBranches(local, refs, names, repoDir, ignoreCase = false) 
 // A usage percent, null when the column is empty or not a number.
 const percent = (s) => (s && Number.isFinite(parseFloat(s)) ? parseFloat(s) : null);
 
-// The profiles of `cs --list profiles`, whose columns are id, label, tool, the
+// The profiles of `workbench --list profiles`, whose columns are id, label, tool, the
 // 5-hour and weekly percents used, the reset time, and picked ("1" for the one
-// cs would preselect). A row with no id is a second pool of the profile above,
+// workbench would preselect). A row with no id is a second pool of the profile above,
 // as agy has Gemini and Claude/GPT: it goes in that profile's `pools`, since
 // it cannot start a session of its own. Gives { rows, picked }, with `picked`
 // the index of the preselected row, else 0. This is the only reader of that
@@ -116,7 +116,7 @@ export function profiles(tsv) {
 }
 
 // The profiles of `list` that can continue a Claude session of profile
-// `current`: the other Claude ones, as { rows, picked }, with `picked` on cs's
+// `current`: the other Claude ones, as { rows, picked }, with `picked` on workbench's
 // preselected row when it is among them, else on the first.
 export function otherClaudeProfiles(list, current) {
   const preselected = list.rows[list.picked];
@@ -124,20 +124,20 @@ export function otherClaudeProfiles(list, current) {
   return { rows, picked: Math.max(0, rows.indexOf(preselected)) };
 }
 
-// The Claude home of the profile `id`, as cs names them: an absolute path as
+// The Claude home of the profile `id`, as workbench names them: an absolute path as
 // is, default for ~/.claude, else ~/.claude-<id>. `homeDir` is the user's home.
 export function claudeHome(id, homeDir) {
   if (id.startsWith("/")) return id;
   return id === "default" ? `${homeDir}/.claude` : `${homeDir}/.claude-${id}`;
 }
 
-// The repos of `cs --list repos`, in its order: { key, label, path, pinned },
-// with `key` as owner/repo and pinned "1" for a repo pinned in cs.
+// The repos of `workbench --list repos`, in its order: { key, label, path, pinned },
+// with `key` as owner/repo and pinned "1" for a repo pinned in workbench.
 export const repos = (tsv) => lines(tsv)
   .filter(([key]) => key)
   .map(([key, label = key, path = "", pinned]) => ({ key, label, path, pinned: pinned === "1" }));
 
-// cs returns all the pins in order. Keep discovery order for the rest.
+// workbench returns all the pins in order. Keep discovery order for the rest.
 export function withPins(rows, pins) {
   const order = new Map(pins.split("\n").map((key, i) => [key, i]));
   return rows.map((r) => ({ ...r, pinned: order.has(r.key) }))
@@ -218,14 +218,14 @@ export const worktreeFolder = (repoDir, branch) => `${repoDir}/${branch.replaceA
 
 // wt asks for hook approval in the primary clone, then -x runs zsh in the new
 // worktree. wt expands templates in each argument after --. Keep the profile
-// id in the environment until zsh can pass it to the installed cs script as data.
+// id in the environment until zsh can pass it to workbench as data.
 export function newWorktreeArgs({ branch, base, existing }, id) {
   const args = existing ? [branch] : ["-c", branch];
   if (base && !existing) args.push("--base", base);
   return [
     "env", `HERDR_CS_PROFILE=${id}`, "wt", "switch", ...args,
     "--no-cd", "-x", "zsh", "--", "-c",
-    'set -- "$HERDR_CS_PROFILE"; unset HERDR_CS_PROFILE; "$HOME/.local/bin/cs" --here --start "$1"; exec zsh -i',
+    'set -- "$HERDR_CS_PROFILE"; unset HERDR_CS_PROFILE; "$HOME/.local/bin/workbench" --here --start "$1"; exec zsh -i',
   ];
 }
 

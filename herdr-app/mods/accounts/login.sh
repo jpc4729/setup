@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Logs one account in, in the space that the Accounts dialog of the Herdr app
-# opens for it: login.sh <tool> <id> <home>, as `cs --list accounts` names them,
+# opens for it: login.sh <tool> <id> <home>, as `workbench --list accounts` names them,
 # with --connect first from the name step. A missing ~/.claude-<name> or
 # ~/.codex-<name>, or with --connect an existing one that has none of the
 # entries it links, is first made and linked by agent-home.sh, installed beside
@@ -28,7 +28,7 @@ tool=$1 id=$2 home=${3:-}
 cache=${XDG_CACHE_HOME:-$HOME/.cache}
 
 # Runs "$@" in the account's home. The default Claude home needs
-# CLAUDE_CONFIG_DIR unset, not set to ~/.claude, as cs starts it.
+# CLAUDE_CONFIG_DIR unset, not set to ~/.claude, as workbench starts it.
 in_home() {
   case $tool in
     claude)
@@ -100,14 +100,14 @@ status() {
       ((code == 1)) && grep -qix 'not logged in' <<< "$out" && return 1
       return 2
       ;;
-    # cs decides these, so the dialog and the cs account list agree.
+    # workbench decides these, so the dialog and the workbench account list agree.
     agy | grok) python3 -I "$HOME/.local/bin/cs-limits.py" login "$tool" ;;
     *) return 2 ;;
   esac
 }
 
 # Forget the previous login's identity, usage and throttle. Claude owns its
-# usage cache and keys it to the account, so cs keeps only the probe stamp.
+# usage cache and keys it to the account, so workbench keeps only the probe stamp.
 clear_cache() {
   if [[ $tool == claude ]]; then
     rm -f -- "$cache/cs/${id//\//%}"
@@ -141,7 +141,7 @@ make_home() {
     return
   fi
   if [[ $mode == connect && $tool == codex && -e "$HOME/.claude-$id" ]]; then
-    echo "$HOME/.claude-$id already takes cs --$id. Pick another name." >&2
+    echo "$HOME/.claude-$id already takes workbench --$id. Pick another name." >&2
     return 1
   fi
   if other=$(other_spelling); then

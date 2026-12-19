@@ -27,7 +27,7 @@ function test(name, fn) {
   if (process.env.VERBOSE) console.log(`ok ${name}`);
 }
 
-// The 14 fields of `cs --list accounts`: tool, id, pool, home, state, account,
+// The 14 fields of `workbench --list accounts`: tool, id, pool, home, state, account,
 // plan, 5h %, 5h reset, week %, week reset, saved, tried, shares.
 const row = (...fields) => fields.join("\t");
 const TSV = [
@@ -110,7 +110,7 @@ test("the Claude Code and Codex sections end with a connect row that the cursor 
   assert.equal(firstCursor([{ tool: "claude", connect: true }, { tool: "codex", connect: true }]), 0);
 });
 
-test("a new home's name follows cs: its characters, and no name that cs takes for another tool or option", () => {
+test("a new home's name follows workbench: its characters, and no name that workbench takes for another tool or option", () => {
   const chars = "Use up to 32 lowercase letters, digits, - or _. Start with a letter or digit.";
   for (const tool of ["claude", "codex"]) {
     for (const name of ["Team 3", "team 3", "Team3", "-x", "_x", "a.b", "a/b", "x".repeat(33), ""]) assert.equal(nameError(tool, name), chars, name);
@@ -118,23 +118,23 @@ test("a new home's name follows cs: its characters, and no name that cs takes fo
   }
   assert.equal(nameError("claude", "default"), "default is your ~/.claude home.");
   for (const name of ["codex", "codex-reserve", "codex-work"]) {
-    assert.equal(nameError("claude", name), "A Claude home with this name would hide the Codex row in cs.", name);
+    assert.equal(nameError("claude", name), "A Claude home with this name would hide the Codex row in workbench.", name);
   }
-  assert.equal(nameError("claude", "agy"), "A Claude home with this name would hide the Antigravity row in cs.");
+  assert.equal(nameError("claude", "agy"), "A Claude home with this name would hide the Antigravity row in workbench.");
   for (const name of ["here", "list", "start", "session", "config"]) {
-    assert.equal(nameError("claude", name), `cs uses --${name} as an option; pick another name.`);
+    assert.equal(nameError("claude", name), `workbench uses --${name} as an option; pick another name.`);
   }
-  // cs reads --<name> as the profile ~/.claude-<name> when that folder exists, so `cs --resume` would start ~/.claude-resume.
+  // workbench reads --<name> as the profile ~/.claude-<name> when that folder exists, so `workbench --resume` would start ~/.claude-resume.
   for (const name of ["resume", "continue", "help", "debug", "verbose", "model", "print", "version", "no-chrome", "add-dir"]) {
     assert.equal(nameError("claude", name), `Claude Code uses --${name} as an option; pick another name.`, name);
   }
   assert.equal(nameError("claude", "codexy"), null);
   assert.equal(nameError("claude", "grok"), null);
-  // A Codex home is ~/.codex-<name>, which no Claude profile or cs option is.
+  // A Codex home is ~/.codex-<name>, which no Claude profile or workbench option is.
   for (const name of ["default", "codex", "agy", "here", "reserve"]) assert.equal(nameError("codex", name), null, name);
 });
 
-test("a connected name gives the home and id that cs lists, and opens its login space in the user's home", () => {
+test("a connected name gives the home and id that workbench lists, and opens its login space in the user's home", () => {
   const wrapper = "/app/mods/accounts/login.sh";
   const claude = newAccount("claude", "team3", HOME);
   assert.deepEqual([claude.id, claude.home], ["team3", `${HOME}/.claude-team3`]);
@@ -160,7 +160,7 @@ test("a connected name gives the home and id that cs lists, and opens its login 
     assert.equal(listed?.id, id, name);
     assert.equal(existsNote(listed, HOME), `${home} already exists. Use Log in on its row.`);
   }
-  // A home that cs does not list has no row, so it connects, and login.sh decides.
+  // A home that workbench does not list has no row, so it connects, and login.sh decides.
   assert.equal(listedRow(newAccount("claude", "team9", HOME), rows), null);
   assert.equal(listedRow(newAccount("codex", "team1", HOME), rows), null);
 });
@@ -234,14 +234,14 @@ test("a row's screen reader label reads the whole row", () => {
     "Grok, grok, x@example.com, SuperGrok. 5-hour unknown. Week 2 percent, resets Monday 12:00. Updated 10 minutes ago.");
 });
 
-// An account of `tool` whose usage cs saved `saved` seconds ago and last tried
+// An account of `tool` whose usage workbench saved `saved` seconds ago and last tried
 // `tried` seconds ago, null for never.
 function aged(tool, saved, tried, state = "ok") {
   const ago = (s) => (s == null ? null : NOW - s);
   return { ...byId(tool === "claude" ? "default" : tool), state, saved: ago(saved), tried: ago(tried) };
 }
 
-test("an account is due after 5 minutes since its last save and its last try, as cs probes it", () => {
+test("an account is due after 5 minutes since its last save and its last try, as workbench probes it", () => {
   assert.equal(due(aged("claude", 301, 301), NOW), true);
   assert.equal(due(aged("claude", 299, null), NOW), false);
   assert.equal(due(aged("claude", 3600, 120), NOW), false);
@@ -283,7 +283,7 @@ test("the age cell marks usage past 15 minutes and a try that saved nothing", ()
 
 test("a failed refresh keeps the data and says how old it is", () => {
   assert.equal(failTip(aged("codex", 7200, 600), NOW), "Couldn't refresh: the last try got no usage. Showing data from 2h ago.");
-  assert.equal(failTip(aged("codex", 7200, 600), NOW, "cs exited with 1"), "Couldn't refresh: cs exited with 1. Showing data from 2h ago.");
+  assert.equal(failTip(aged("codex", 7200, 600), NOW, "workbench exited with 1"), "Couldn't refresh: workbench exited with 1. Showing data from 2h ago.");
   assert.equal(failTip(aged("grok", null, 600), NOW), "Couldn't refresh: the last try got no usage. No usage saved yet.");
 });
 
@@ -336,7 +336,7 @@ test("Accounts, reopened after a login, finds the row it started from for 30 min
   assert.equal(connecting(null, list, NOW), null);
 });
 
-// Let the dialog receive the installed tools, cs output and login replies in
+// Let the dialog receive the installed tools, workbench output and login replies in
 // any order. Only the host calls are fakes.
 const host = `
   export class View {}
@@ -377,8 +377,8 @@ async function openDialog(tsv) {
   dialog.init({}, cx);
   await tasks[1];
   assert.deepEqual(lists, [
-    [`${HOME}/.local/bin/cs`, "--list", "accounts"],
-    [`${HOME}/.local/bin/cs`, "--list", "accounts", "--refresh"],
+    [`${HOME}/.local/bin/workbench`, "--list", "accounts"],
+    [`${HOME}/.local/bin/workbench`, "--list", "accounts", "--refresh"],
   ]);
   return { dialog, cx, tools, refresh, status, tasks, checks };
 }
@@ -616,7 +616,7 @@ test("logging in again changes no existing home, also a hand-made or linked one;
   assert.equal(status.links, null);
 });
 
-test("a listed Claude home that links another home logs in there, as cs starts it", () => {
+test("a listed Claude home that links another home logs in there, as workbench starts it", () => {
   const r = runWrapper(["claude", "alias", "~/.claude-alias"], { homes: [".claude-team1"], made: { ".claude-alias": "~/.claude-team1" } });
   assert.equal(r.code, 0, r.out);
   assert.equal(r.calls[0], "claude auth login CLAUDE_CONFIG_DIR=~/.claude-alias CODEX_HOME=unset");
@@ -634,12 +634,12 @@ test("connect sets up an existing home only when it has none of the entries agen
   assert.deepEqual(own.links, { "AGENTS.md": "file" });
 });
 
-test("connect refuses a Codex name when cs would start a Claude home, even one with no account row", () => {
+test("connect refuses a Codex name when workbench would start a Claude home, even one with no account row", () => {
   const r = runWrapper(["codex", "codex-work", "~/.codex-work"], { connect: true, homes: [".claude-codex-work"] });
   assert.notEqual(r.code, 0);
   assert.deepEqual(r.calls, []);
   assert.equal(r.links, null);
-  assert.match(r.out, /cs --codex-work/);
+  assert.match(r.out, /workbench --codex-work/);
 });
 
 // macOS folder names ignore case, so ~/.codex-work would open ~/.codex-Work.

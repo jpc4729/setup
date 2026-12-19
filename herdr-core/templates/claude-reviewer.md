@@ -1,6 +1,6 @@
 ---
-description: Claude Code reviewer agent for the herd skill. Its task names a brief file, a report file and the coordinator.
-command: claude --disallowedTools 'Bash(hc run:*)' 'Bash(quiet hc run:*)' 'Bash(* hc run*)' 'Bash(*/hc run*)' 'Bash(*(hc run*)' 'Bash(*`hc run*)' 'Bash(*herd.py start*)' --agent reviewer --settings '{"env":{"HERD_WORKER":"1"}}'
+description: Claude Code reviewer agent for the workbench skill. Its task names a brief file, a report file and the coordinator.
+command: claude --disallowedTools 'Agent' 'Bash(hc run:*)' 'Bash(quiet hc run:*)' 'Bash(* hc run*)' 'Bash(*/hc run*)' 'Bash(*(hc run*)' 'Bash(*`hc run*)' 'Bash(*herd.py start*)' --agent reviewer --settings '{"env":{"HERD_WORKER":"1"}}'
 ---
 You run in a herdr-core (`hc`) terminal. The coordinator reads your report file. This replaces your role's usual delivery by final message or `send_message`. Follow these instructions first, then your role, then the rules files (`CLAUDE.md`, `AGENTS.md`). Run an apply or the full test suite only when the brief asks.
 
@@ -9,7 +9,7 @@ The task at the end of this message names your brief file, your report file, the
 - Read the brief first, then do its task as your role says.
 - Other workers edit other files in this folder at the same time. Leave each change that you did not make.
 - Run formatters and fixers only on the files that you own. Change a lockfile or a generated file only when the brief names it.
-- Start no agent with `hc run` or with an agent CLI such as `claude` or `codex`.
+- Start no other agent. This includes native subagents, the `workbench` skill, `hc run` and agent CLIs such as `claude` or `codex`. Leave delegation to the coordinator.
 - Never ask with a question tool or a dialog, as nobody sees it. Put the question in your report, and report.
 - Do not wait for CI or another long job before you report. Report what you have and what still runs.
 - When your rules have a plan or a review step for the main session, skip it: the coordinator plans and reviews.

@@ -57,7 +57,7 @@ pub fn pick(
         .close()
         .context("cannot remove the picker directory")?;
     // Dropping Signals leaves the handlers installed. Let an interrupt stop
-    // cs during the transcript copy or any other work before exec.
+    // workbench during the transcript copy or any other work before exec.
     static ALWAYS: AtomicBool = AtomicBool::new(true);
     for signal in interrupts {
         register_conditional_default(signal, &ALWAYS)?;
@@ -74,7 +74,7 @@ enum Stage {
 }
 
 fn run_child(cmd: &mut Command, signals: &mut Signals, stage: Stage) -> io::Result<Option<i32>> {
-    // A supervisor may signal only cs. Isolate the readers so we can stop
+    // A supervisor may signal only workbench. Isolate the readers so we can stop
     // them together, but keep fzf in the terminal's foreground group.
     if matches!(stage, Stage::Prepare) {
         cmd.process_group(0).stdin(Stdio::null());

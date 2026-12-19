@@ -116,7 +116,7 @@ test("repo search matches terms across owner and label and preserves the pinned 
   assert.deepEqual(choices("repos", rows, ""), [{ repo: atlas }, { repo: api }, { action: "empty" }]);
 });
 
-test("pin changes follow all keys from cs, skip missing repos and keep unpinned order", () => {
+test("pin changes follow all keys from workbench, skip missing repos and keep unpinned order", () => {
   const rows = repos("jpc/api\tapi\t/a\t1\nacme/api\tapi\t/b\t0\nacme/site\tsite\t/c\t0");
   const pinned = withPins(rows, "acme/site\nother/site\njpc/api\n");
   assert.deepEqual(pinned, [{ ...rows[2], pinned: true }, rows[0], rows[1]]);
@@ -157,7 +157,7 @@ test("wt passes the profile as data outside its template and shell arguments", (
   const id = "/Users/me/.claude-{{ branch }}";
   assert.deepEqual(newWorktreeArgs({ branch: "feat/token-refresh" }, id), [
     "env", `HERDR_CS_PROFILE=${id}`, "wt", "switch", "-c", "feat/token-refresh", "--no-cd", "-x", "zsh", "--", "-c",
-    'set -- "$HERDR_CS_PROFILE"; unset HERDR_CS_PROFILE; "$HOME/.local/bin/cs" --here --start "$1"; exec zsh -i',
+    'set -- "$HERDR_CS_PROFILE"; unset HERDR_CS_PROFILE; "$HOME/.local/bin/workbench" --here --start "$1"; exec zsh -i',
   ]);
 });
 

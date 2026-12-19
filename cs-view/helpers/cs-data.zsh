@@ -1,13 +1,13 @@
-# Shell data providers and per-picker fzf callbacks for the Rust cs binary.
+# Shell data providers and per-picker fzf callbacks for the Rust workbench binary.
 # Source this file for individual probes or execute it with a command below.
 
 source "${${(%):-%N}:a:h}/cs-discovery.zsh" || return 1
 
-# True when cs can run Codex in ~/.codex-$1, a separate folder with its own
+# True when workbench can run Codex in ~/.codex-$1, a separate folder with its own
 # auth.json and config.toml, including among other named accounts. install.sh sets
-# up reserve, which a standalone cs starts with its codex-reserve command.
+# up reserve, which a standalone workbench starts with its codex-reserve command.
 # Another home needs a login, a config.toml or the AGENTS.md that agent-home.sh links.
-# The name stays within the characters that the feeds of cs can hold.
+# The name stays within the characters that the feeds of workbench can hold.
 _cs_codex_home_ready() {
   emulate -L zsh
   [[ -n $1 && $1 != *[^A-Za-z0-9._-]* ]] || return 1
@@ -53,7 +53,7 @@ _cs_feed() {
     # The discover callback will collect all checkouts once fzf is ready.
     if [[ $async == 1 ]]; then dirs=("$src"/*/*/*(N/Y1))
     else dirs=("$src"/*/*/*(N/)); fi
-    (( $#dirs )) || { print -u2 "cs: no checkout in $src"; return 1; }
+    (( $#dirs )) || { print -u2 "workbench: no checkout in $src"; return 1; }
   else
     callback=_cs_here_key
   fi
@@ -71,9 +71,9 @@ _cs_feed() {
     print -rN -- $records > $tmp/rows
     wait $limits_job || return 1
     limits=(${(f)"$(<$tmp/limits)"})
-    if (( ! $#limits && ! $#records )); then print -u2 'cs: no profile to start'; return 1; fi
+    if (( ! $#limits && ! $#records )); then print -u2 'workbench: no profile to start'; return 1; fi
     _cs_pick $tmp
-    _cs_here_rows $tmp || { print -u2 "cs: cs-view failed to render the list"; return 1; }
+    _cs_here_rows $tmp || { print -u2 "workbench: cs-view failed to render the list"; return 1; }
     print -r -- $#records > $tmp/records
     _cs_hint here $tmp $#records
   else
@@ -88,7 +88,7 @@ _cs_feed() {
     fi
     wait $limits_job || return 1
     if [[ $async != 1 ]]; then
-      _cs_view $tmp > $tmp/first || { print -u2 "cs: cs-view failed to render the list"; return 1; }
+      _cs_view $tmp > $tmp/first || { print -u2 "workbench: cs-view failed to render the list"; return 1; }
     fi
     _cs_pick $tmp
     print -r -- "$(<$tmp/title)" > $tmp/shown
@@ -103,8 +103,8 @@ _cs_feed() {
   _cs_watch $tmp || return 0
 }
 
-# The picker of cs --here, from the limits and rows of its folder $1, as fzf
-# reads it, with the fields of cs: kind, target, text, folder and account. The
+# The picker of workbench --here, from the limits and rows of its folder $1, as fzf
+# reads it, with the fields of workbench: kind, target, text, folder and account. The
 # file items holds the column titles, each profile, of kind n, then the titles
 # of the sessions and each session. A title has the kind -, which Enter skips.
 # The file at holds the position of the selected profile. The second pool of agy
@@ -140,10 +140,10 @@ _cs_here_rows() {
   print -r -- $at > $1/at
 }
 
-# The event $2 of cs --here in its folder $1. enter accepts a row of the kind $3
+# The event $2 of workbench --here in its folder $1. enter accepts a row of the kind $3
 # other than a title. Tab moves the cursor on a profile and keeps it on a
 # session. Never reload on Tab: a fast Enter can accept the previous row.
-# As in cs, the selection then moves to the new preselection, but only while
+# As in workbench, the selection then moves to the new preselection, but only while
 # the cursor stays on the old one with no query: a key that moved it made a
 # choice. A reload keeps the cursor where it is.
 _cs_here_key() {
@@ -181,10 +181,10 @@ _cs_here_key() {
   return 0
 }
 
-# cs --list profiles: the rows of the limits block of cs --here, from the saved
+# workbench --list profiles: the rows of the limits block of workbench --here, from the saved
 # limits, with no refresh, one line each with tab-separated fields: id, name,
 # tool (claude, codex or agy), 5h used, week used and resets as the block shows
-# them, - for none, then 1 on the row that cs --here selects, with the profile
+# them, - for none, then 1 on the row that workbench --here selects, with the profile
 # $1 that a flag chose, else 0. The second pool of agy has an empty id, as
 # nothing starts it alone, and the tool agy.
 _cs_list_profiles() {
@@ -210,9 +210,9 @@ _cs_list_profiles() {
   }
 }
 
-# cs --list accounts: each account of each installed tool, Claude Code, Codex,
+# workbench --list accounts: each account of each installed tool, Claude Code, Codex,
 # agy and Grok in that order, from the saved usage of any age, one line each
-# with tab-separated fields: tool (claude, codex, agy or grok); id, as cs names
+# with tab-separated fields: tool (claude, codex, agy or grok); id, as workbench names
 # it: default, a name or a path for a Claude home, codex or codex-<name> for a
 # Codex home, else the tool; pool, Gemini or Claude/GPT on the two lines of
 # agy, else empty; home, the Claude or Codex home; state: ok, out when not
@@ -223,7 +223,7 @@ _cs_list_profiles() {
 # saved and the time of the last probe, in seconds; and shares, another Claude
 # home logged in to the same account, which shares its limits. A value that is
 # not known is empty. After a reset, a window keeps its reset time, and its
-# percent is 0 for Claude, else empty, as in cs. With --refresh, first probes
+# percent is 0 for Claude, else empty, as in workbench. With --refresh, first probes
 # each due account as the picker does, with its stamps, and waits up to 20
 # seconds for the probes.
 _cs_list_accounts() {
@@ -243,12 +243,12 @@ _cs_list_accounts() {
   done
 }
 
-# The lines of cs --list accounts into accounts of the caller, before a passed
+# The lines of workbench --list accounts into accounts of the caller, before a passed
 # reset clears its percent, with the usage helper $1. A Claude home lists when
 # it is ~/.claude, has an account or cannot be read, or links its
-# settings.json; ~/.codex when it has an auth.json or config.toml, which cs
+# settings.json; ~/.codex when it has an auth.json or config.toml, which workbench
 # never reads, or links its AGENTS.md; and each ~/.codex-<name> that
-# _cs_codex_homes names, as cs starts it. A Codex home with no auth.json is not
+# _cs_codex_homes names, as workbench starts it. A Codex home with no auth.json is not
 # logged in.
 _cs_accounts() {
   emulate -L zsh
@@ -321,7 +321,7 @@ _cs_accounts() {
       mtime=()
       _cs_stamp $name
       zstat -A mtime +mtime -- $REPLY 2>/dev/null && (( mtime[1] > EPOCHSECONDS )) && mtime=()
-      # The account ID stays inside cs.
+      # The account ID stays inside workbench.
       accounts+=("claude"$'\t'"$name"$'\t\t'"$h"$'\t'"$state"$'\t'"${(pj:\t:)${(@)f[2,8]}}"$'\t'"$mtime[1]"$'\t'"$shares[$name]")
     done
   fi
@@ -372,7 +372,7 @@ _cs_refresh_accounts() {
   _cs_await
 }
 
-# cs --list repos: each repo of ~/.local/src in the order of the tree of cs,
+# workbench --list repos: each repo of ~/.local/src in the order of the tree of workbench,
 # the pinned ones first in the order of _cs_pins, one line each with
 # tab-separated fields: <owner>/<repo>, its name, the folder to open, which is
 # its primary clone or else its first checkout, and 1 when it is pinned, else
@@ -381,9 +381,24 @@ _cs_refresh_accounts() {
 # that repo once ~/.local/src has a worktree of it.
 _cs_list_repos() {
   emulate -L zsh
-  local src=$HOME/.local/src dots=$HOME/.dotfiles k r REPLY
-  local -a dirs=("$src"/*/*/*(N/)) f keys reply
+  local src=$HOME/.local/src dots=$HOME/.dotfiles k r d REPLY
+  local -a dirs f keys reply
   local -A paths pinned
+  _cs_pins || { print -u2 "workbench: cannot read $REPLY"; return 1; }
+  if [[ $1 == pins ]]; then
+    # Spaces needs no session ranking. Visit only pinned repos and prefer
+    # the primary clone as _cs_tree does, then the first folder by name.
+    (( $#reply )) || return 0
+    for k in $reply; do
+      _cs_pin_key "$k" && [[ $k != .* && $k != */.* ]] || continue
+      for d in "$src/$k"/*(N/n); do
+        [[ $d != *[[:cntrl:]]* ]] || continue
+        [[ -z $paths[$k] || -d $d/.git ]] && paths[$k]=$d
+      done
+    done
+  else
+    dirs=("$src"/*/*/*(N/))
+  fi
   # The first checkout of each repo in the tree is its primary clone, if any.
   if (( $#dirs )); then
     for r in ${(0)"$(_cs_rows "$src" repos "" "" "${dirs[@]}" < /dev/null)"}; do
@@ -402,12 +417,12 @@ _cs_list_repos() {
       paths[$k]=$dots
     fi
   fi
-  _cs_pins
   for k in $reply; do
     [[ -n $paths[$k] ]] || continue
     pinned[$k]=1
     print -r -- "$k"$'\t'"${k:t}"$'\t'"$paths[$k]"$'\t'1
   done
+  [[ $1 == pins ]] && return 0
   for k in $keys; do
     [[ -z $pinned[$k] ]] && print -r -- "$k"$'\t'"${k:t}"$'\t'"$paths[$k]"$'\t'0
   done
@@ -420,7 +435,7 @@ _cs_list_repos() {
 # args. Without a callback, profile lookup only needs the flags.
 # The file flag keeps that home listed, also when it is not logged in,
 # after tab has replaced the file fixed. fzf runs each key in a new process,
-# which has no function of this shell, so ctl loads the functions of this cs,
+# which has no function of this shell, so ctl loads the functions of this workbench,
 # as an update can change cs-data.zsh and the files that it writes while it is open.
 _cs_prepare() {
   if [[ -n $2 ]]; then
@@ -504,7 +519,7 @@ _cs_copy() {
     if (( b[1] >= a[1] )); then n=$a[1] big=$to small=$from; else n=$b[1] big=$from small=$to; fi
     # head takes no count of 0, and an empty file is the start of any file.
     (( n == 0 )) || head -c $n -- $big | cmp -s - $small ||
-      { print -u2 "cs: $to differs from $from: resume it with the profile that owns it"; return 1; }
+      { print -u2 "workbench: $to differs from $from: resume it with the profile that owns it"; return 1; }
     (( b[1] >= a[1] )) && return 0
   fi
   # The folder goes first, so that a failed copy leaves no transcript that a
@@ -566,7 +581,7 @@ _cs_cell() {
 # percent and reset of the session, then of the week, then the time the value
 # was saved, in seconds. What is missing or has another shape is empty, and so
 # is a value saved for an account other than $id: the key is internal to
-# Claude Code, so no shape of it may stop cs.
+# Claude Code, so no shape of it may stop workbench.
 _cs_claude_jq() {
   REPLY='
     def win: if type == "object" and (.utilization | type) == "number"
@@ -746,7 +761,7 @@ _cs_cycle() {
   print -r -- "$f[i]" > $1/fixed.$$ && command mv -f -- $1/fixed.$$ $1/fixed
 }
 
-# The prompt in REPLY for the folder $1 of cs, from its files and the size of fzf
+# The prompt in REPLY for the folder $1 of workbench, from its files and the size of fzf
 # alone, so that any key can call it: the selected profile and its used percent,
 # then ❯. With no profile it is the ❯ of FZF_DEFAULT_OPTS. The whole prompt takes
 # at most half of L from _cs_size, so that the query has room: the percent drops
@@ -777,21 +792,21 @@ _cs_prompt() {
 }
 
 # The attempt stamp of the Claude profile $1 into REPLY, in the cache folder of
-# cs, whose mtime is the time of the last probe.
+# workbench, whose mtime is the time of the last probe.
 _cs_stamp() {
   REPLY=${XDG_CACHE_HOME:-$HOME/.cache}/cs/${1//\//%}
 }
 
 # Starts a probe of the account $2 of the tool $1 when its value, saved at the
 # time $3, is older than 5 minutes or missing, and adds its pid to pids of the
-# caller. The probe saves the value that _cs_limits and cs --list accounts read.
+# caller. The probe saves the value that _cs_limits and workbench --list accounts read.
 # For Claude, $2 is the profile name: print mode /usage costs no turn or API
 # time. No home is tried twice in 5 minutes, as the fetch can be rate limited
-# and cs opens in each new herdr pane: a stamp file for each home, from
+# and workbench opens in each new herdr pane: a stamp file for each home, from
 # _cs_stamp, touched before the run, holds the time of the last attempt, and
 # also stops two panes from fetching at once. For Codex, agy and Grok, the
 # helper $4 throttles its own requests, and $2 is the Codex home, empty for
-# the one that cs inherits.
+# the one that workbench inherits.
 _cs_probe() {
   emulate -L zsh
   local tool=$1 name=$2 stamp lock REPLY
@@ -809,7 +824,7 @@ _cs_probe() {
   [[ -n $3 ]] && (( EPOCHSECONDS - $3 <= 300 )) && return 0
   _cs_stamp $name
   stamp=$REPLY
-  # The lock makes the check and the touch one step, so that cs runs that start
+  # The lock makes the check and the touch one step, so that workbench runs that start
   # together probe the home once: a run that finds it held leaves the probe to
   # the run that holds it.
   zmodload zsh/system 2>/dev/null && : >> $stamp.lock &&
@@ -878,10 +893,10 @@ _cs_await() {
   fi
 }
 
-# Gets live limits for each listed home of the folder $1 of cs whose saved value
+# Gets live limits for each listed home of the folder $1 of workbench whose saved value
 # is older than 5 minutes or missing, one probe for each home at once, as
 # _cs_probe starts them and _cs_await publishes them. A failed run leaves the
-# saved value. cs stops this job with a TERM; the trap only sets a flag, so
+# saved value. workbench stops this job with a TERM; the trap only sets a flag, so
 # that each probe already started is in pids and is stopped too.
 _cs_refresh() {
   emulate -L zsh
@@ -935,7 +950,7 @@ _cs_pct() {
 }
 
 # The rows in a preview of $2 lines, for row kind $3 and session owner $4, or
-# every row when $2 is all, as cs --here has no destination to show.
+# every row when $2 is all, as workbench --here has no destination to show.
 # In compact mode the usage belongs to the tool and home Enter will use. The pane
 # and the preview share limit_lines so scrolling keeps the whole table fixed.
 # The second agy pool has an empty selection id and stays with its first pool.
@@ -971,12 +986,12 @@ _cs_limit_rows() {
 }
 
 # The cells of the limits line $1 for the row kind $2, as the limits block and
-# cs --list profiles show them, into the locals of the caller: f from
+# workbench --list profiles show them, into the locals of the caller: f from
 # _cs_fields; shown, the name; tool, Claude, Codex or Agy, empty for the second
 # pool of agy; and in REPLY the reset of the window with the higher percent,
 # the week when they are equal, or - with none. A one-field line in the preview
 # of a Codex or agy session belongs to its tool, also when _cs_limit_rows names
-# a tool that cs cannot start.
+# a tool that workbench cannot start.
 _cs_limit_cells() {
   emulate -L zsh
   local c
@@ -1076,7 +1091,7 @@ _cs_limits_block() {
 }
 
 # The action and destination of Enter, below the usage rows. After the folder
-# of cs come the kind, target, working folder, session owner and PR setting.
+# of workbench come the kind, target, working folder, session owner and PR setting.
 _cs_details() {
   emulate -L zsh
   local dir=$1 kind=$2 target=$3 folder=$4 title action tool=Claude key=Enter REPLY r
@@ -1184,7 +1199,7 @@ _cs_checkout() {
 }
 
 # The size of fzf, into C and H of the caller, and the shape that fits it, for
-# the folder $1 of cs: side is 1 for the preview beside the list in a wide
+# the folder $1 of workbench: side is 1 for the preview beside the list in a wide
 # window that shows a preview, and L is the width of the list, less the
 # columns of pointer, marker, scrollbar and border.
 _cs_size() {
@@ -1220,7 +1235,7 @@ _cs_pane() {
   return 0
 }
 
-# The longest key hints that fit the list in REPLY: layout, folder of cs and
+# The longest key hints that fit the list in REPLY: layout, folder of workbench and
 # row kind (or the presence of saved sessions for --here).
 # Only two or more rows in the limits block, agent rows too, have a tab hint, as
 # with fewer the key does nothing. Only a folder accepts Ctrl-G.
@@ -1283,9 +1298,9 @@ _cs_renderer() {
     command cp -L -- "$renderer" "$1/cs-view" && return 0
   fi
   if [[ -n ${CS_STANDALONE-} ]]; then
-    print -u2 "cs: cannot use $renderer. Run ./install.sh in the setup repo."
+    print -u2 "workbench: cannot use $renderer. Run ./install.sh in the setup repo."
   else
-    print -u2 "cs: cannot use $renderer. Run 'just cs-build' in the dotfiles repo."
+    print -u2 "workbench: cannot use $renderer. Run 'just cs-build' in the dotfiles repo."
   fi
   return 1
 }
@@ -1329,11 +1344,15 @@ _cs_pins() {
   reply=(${(u)${${(f)"$(<$REPLY)"}//[[:space:]]/}:#})
 }
 
+_cs_pin_key() {
+  [[ $1 =~ '^[^/[:space:][:cntrl:]]+/[^/[:space:][:cntrl:]]+$' &&
+     $1 != (.|..)/* && $1 != */(.|..) ]]
+}
+
 # Herdr sets an explicit state. Ctrl-S toggles the current state.
 _cs_change_pin() {
   local REPLY tmp
-  [[ $# == 2 && $2 =~ '^[^/[:space:][:cntrl:]]+/[^/[:space:][:cntrl:]]+$' &&
-     $2 != (.|..)/* && $2 != */(.|..) ]] || { print -u2 'cs: expected owner/repo'; return 1; }
+  [[ $# == 2 ]] && _cs_pin_key "$2" || { print -u2 'workbench: expected owner/repo'; return 1; }
   _cs_pins lock || return 1
   local -i at=${reply[(Ie)$2]}
   if (( at )); then
@@ -1360,7 +1379,7 @@ _cs_focus_actions() {
   acts+=("change-prompt:$REPLY")
 }
 
-# One key or event of cs, in the folder $1 of cs, whose rows file holds all
+# One key or event of workbench, in the folder $1 of workbench, whose rows file holds all
 # rows, whose open file holds the id of each open row, and whose all file exists
 # while there is a query. $2 view prints the rows that show. Each other $2 prints
 # the fzf actions for it: for right and left, $3, $4 and $5 are the id, parents
@@ -1525,12 +1544,12 @@ if [[ $ZSH_EVAL_CONTEXT == toplevel ]]; then
   case $1 in
     profiles) _cs_list_profiles "$2" ;;
     accounts) _cs_list_accounts "$2" ;;
-    repos) _cs_list_repos ;;
+    repos|pins) _cs_list_repos "$1" ;;
     pin|unpin) _cs_change_pin "$@" && print -rC1 -- $reply ;;
     sessions) _cs_rows "$PWD" sessions "" "${(M)2:#/*}" "$PWD" < /dev/null ;;
     copy) _cs_copy "$2" "$3" ;;
     prepare) shift; _cs_feed "$@" ;;
     cleanup) _cs_stop "$2" ;;
-    *) print -u2 "cs: unknown data request"; exit 1 ;;
+    *) print -u2 "workbench: unknown data request"; exit 1 ;;
   esac
 fi

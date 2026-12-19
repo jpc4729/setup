@@ -1,4 +1,4 @@
-"""Run the cs agy reader against a fake CLI and a local summaries database."""
+"""Run the workbench agy reader against a fake CLI and a local summaries database."""
 
 import json
 import os
@@ -155,7 +155,7 @@ esac
         (home / "missing").rename(agy)
         summaries.write_text("broken")
         assert run() == ""
-    print("cs agy session reader: all checks passed")
+    print("workbench agy session reader: all checks passed")
 
 
 if __name__ == "__main__":

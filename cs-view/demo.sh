@@ -2,7 +2,7 @@
 # Prints a scratch directory with the fake HOME and commands for cs-view/demo.tape.
 # It holds example Git repos, Claude Code profiles and transcripts, one saved
 # Codex thread, agy usage and two open Herdr sessions. Needs git, jq,
-# Python 3.9 or later, macOS date and release builds of cs and cs-view.
+# Python 3.9 or later, macOS date and release builds of workbench and cs-view.
 set -euo pipefail
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 D=$(cd "$repo_root" && bin/scratch cs-demo)
@@ -54,7 +54,7 @@ echo "test('keeps next=')" >> "$src/acme/web/fix-login-redirect/src/login.tsx"
 
 repo foo/bar "chore: init|README.md" "docs: add usage|README.md"
 
-# Transcripts with only what cs reads: the folder, entrypoint, AI title and prompts.
+# Transcripts with only what workbench reads: the folder, entrypoint, AI title and prompts.
 proj=$(printf '%s' "$src" | sed 's/[^a-zA-Z0-9]/-/g')
 session() { # account ("" for the default), checkout, minutes ago, title, prompts...
   local home=$HOME/.claude${1:+-$1} co=$2 ago=$3 title=$4 id f p
@@ -77,7 +77,7 @@ session "" acme/api/feat-rate-limit 1500 "Plan the rate limiter" \
 session "" foo/bar/main 3000 "Add a CI badge to the README" "add the CI status badge to the README"
 session "" acme/web/main 6000 "Why is the build slow?" "the build takes 4 minutes, find why" "cache the node_modules step"
 
-# Saved limits that are fresh and reset in the future, so cs starts no live
+# Saved limits that are fresh and reset in the future, so workbench starts no live
 # refresh. The account of ~/.claude is in ~/.claude.json, as in Claude Code.
 window() { # percent, minutes to its reset
   jq -n --argjson p "$1" --arg at "$(date -u -v+"$2"M +%Y-%m-%dT%H:%M:%SZ)" '{utilization: $p, resets_at: $at}'
@@ -150,7 +150,7 @@ printf '%s\n' '{"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{
 EOF
 chmod +x "$D/bin/herdr" "$D/bin/codex" "$D/bin/agy"
 ln -s /usr/bin/false "$D/bin/claude"
-cp "$repo_root"/cs-view/helpers/{cs-data.zsh,cs-discovery.zsh,cs-*.py} "$repo_root"/cs-view/target/release/{cs,cs-view} "$D/bin/"
+cp "$repo_root"/cs-view/helpers/{cs-data.zsh,cs-discovery.zsh,cs-*.py} "$repo_root"/cs-view/target/release/{workbench,cs-view} "$D/bin/"
 for tool in codex agy; do
   env -i HOME="$HOME" PATH="$D/bin:$PATH" python3 -I "$D/bin/cs-limits.py" refresh "$tool"
 done

@@ -1,0 +1,5 @@
+interface:
+  display_name: "Workbench"
+  short_description: "Run independent tasks in parallel Herdr terminals"
+policy:
+  allow_implicit_invocation: true

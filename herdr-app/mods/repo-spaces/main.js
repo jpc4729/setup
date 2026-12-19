@@ -17,13 +17,14 @@
 // for their root folder and branch; a remote space keeps a row of its own. A space
 // with no agent shows its first terminal, so a click still reaches it. Click a
 // repo, checkout or folder row to fold it: folded, it shows its most urgent state
-// and its session count. Click a session or sub-agent to show it; right-click a
+// and its session count. A pin without sessions opens the checkout picker
+// instead. Click a session or sub-agent to show it; right-click a
 // session for its space's menu. A local checkout or folder row has three
 // buttons: its "+" opens the repo-start popup at that folder's profiles, its
 // terminal button a shell there, and its eye shows or hides that folder's saved
-// sessions from `cs --list sessions`, the 10 newest, under its live sessions
+// sessions from `workbench --list sessions`, the 10 newest, under its live sessions
 // at their level, with their logo, title and age. A click on a saved session
-// resumes it with `cs --here --session`, and a right-click on a Claude one opens
+// resumes it with `workbench --here --session`, and a right-click on a Claude one opens
 // the popup to continue it in another Claude profile. Each of these opens in a
 // new space of its own: the tab bar then shows only that session. Before its
 // buttons, a local checkout or folder in a git repo shows a chip with the
@@ -42,7 +43,7 @@
 // command, says why when it is off, toasts what pull, push and sync moved and
 // any failure, and shows a failure or a stopped pull in place of the chip.
 // Pull, Sync, Stash and Pop ask first while a session or sub-agent works or
-// waits in that checkout. A remote row's "+" opens `cs --here` on its
+// waits in that checkout. A remote row's "+" opens `workbench --here` on its
 // machine. A repo row's "+" opens the popup at the repo's checkouts, its
 // branch button at a new worktree's branch name, and the header's "+" at the
 // repos, with a row for an empty space. Left of the header's "+", outside the
@@ -56,7 +57,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Button, Popup, ScrollHandle } from "gpui-base";
 import { spaces, machines, panes, terminals, run, exec, openOverlay, theme, layout, home, checking, nextCommand, keys, window, shared, setShared, knownAgents } from "herdr";
-import { build, reorder, moves, counts, nextWaiting, paletteHint, freshProfiles, savedSessions, liveSessionKey, savedDue, savedDeadline, resumeArgs, ownerHint, revealTarget, hasKid, herdOpen, toggleHerds, countParts, countTip, placeLabel, menuHeader, keepShutAfter, sidebarLayout } from "./model.js";
+import { build, reorder, moves, counts, nextWaiting, paletteHint, freshProfiles, pinnedRepos, sessionLabel, savedSessions, liveSessionKey, savedDue, savedDeadline, resumeArgs, ownerHint, revealTarget, hasKid, herdOpen, toggleHerds, countParts, countTip, placeLabel, menuHeader, keepShutAfter, sidebarLayout } from "./model.js";
 import { GitEngine, factsOf, capital, AUTOFETCH_TICK } from "./git.js";
 
 function find(node, id) {
@@ -96,20 +97,20 @@ function logo(program, t) {
   return program.tint ? svg(program.icon).size(13).flex_none().text_color(t.muted) : image(program.icon).w(13).h(13).flex_none();
 }
 
-// The saved sessions of `path`, from cs --list sessions.
-// cd keeps the logical path in $PWD, which cs matches the
+// The saved sessions of `path`, from workbench --list sessions.
+// cd keeps the logical path in $PWD, which workbench matches the
 // sessions against: exec's cwd would give the physical one.
 async function savedOf(path) {
-  const r = await exec("zsh", ["-c", 'cd -- "$1" && "$HOME/.local/bin/cs" --list sessions', "zsh", path]);
-  if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").pop() || `cs exited with ${r.code}`);
+  const r = await exec("zsh", ["-c", 'cd -- "$1" && "$HOME/.local/bin/workbench" --list sessions', "zsh", path]);
+  if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").pop() || `workbench exited with ${r.code}`);
   return savedSessions(r.stdout);
 }
 
 // Each of these opens in a new space, so the tab bar shows only the new
 // session; the session shows under the row that its folder gives, whatever its
-// space. A remote row's "+": `cs --here` in `path` on `machine`, which asks for
+// space. A remote row's "+": `workbench --here` in `path` on `machine`, which asks for
 // the profile or tool to start there, or a saved session of that folder to resume.
-const startHere = (path, machine) => run("space.new", { folder: path, machine, argv: ["cs", "--here"] });
+const startHere = (path, machine) => run("space.new", { folder: path, machine, argv: ["workbench", "--here"] });
 // A local row's terminal button: a shell in `path`.
 const terminalIn = (path) => run("space.new", { folder: path, machine: "" });
 
@@ -235,7 +236,7 @@ function toggleStored(name, key, wasSet) {
   return current;
 }
 
-const sidebar = (sp) => build(sp, panes(), terminals(), home(), stored("repos.order"));
+const sidebar = (sp, pins) => build(sp, panes(), terminals(), home(), stored("repos.order"), pins);
 
 export default class RepoSpaces extends View {
   init(_props, cx) {
@@ -285,6 +286,32 @@ export default class RepoSpaces extends View {
     });
   }
 
+  // Check on first render and after a popup write. A hover also picks up
+  // shell changes, at most once per 30 seconds, even after a failed scan.
+  refreshPins(cx, hover = false) {
+    if (checking() || this.loadingPins) return;
+    const stamp = shared("repo-start.pinsChanged");
+    if (this.pinsAt && this.pinStamp === stamp && (!hover || Date.now() - this.pinsAt < 30_000)) return;
+    this.loadingPins = true;
+    cx.spawn(async (cx) => {
+      const read = () => exec("zsh", ["-f", `${home()}/.local/bin/cs-data.zsh`, "pins"]).catch(() => null);
+      let r = await read();
+      // During installation the sidebar can reload before the new helper is installed.
+      if (!this.pinsAt && r?.code !== 0) {
+        await cx.sleep(2_000);
+        r = await read();
+      }
+      this.loadingPins = false;
+      // A write during discovery invalidates the result. Read again once.
+      if (stamp !== shared("repo-start.pinsChanged")) return this.refreshPins(cx);
+      this.pinStamp = stamp;
+      this.pinsAt = Date.now();
+      if (r?.code !== 0) return;
+      this.pins = pinnedRepos(r.stdout, home());
+      cx.notify();
+    });
+  }
+
   // Profiles are the same in every local folder. Only the popup parses them.
   // On a failed preload the popup retries and shows any error there.
   preloadProfiles(cx) {
@@ -292,7 +319,7 @@ export default class RepoSpaces extends View {
     this.loadingProfiles = true;
     cx.spawn(async () => {
       try {
-        const r = await exec(`${home()}/.local/bin/cs`, ["--list", "profiles"]);
+        const r = await exec(`${home()}/.local/bin/workbench`, ["--list", "profiles"]);
         if (r.code === 0 && r.stdout.trim()) this.profileCache = { tsv: r.stdout, at: Date.now() };
       } catch {
         this.profileCache = null;
@@ -426,6 +453,9 @@ export default class RepoSpaces extends View {
       ["pop", "Pop stash", "mods/repo-spaces/archive-restore.svg", acts.pop],
       ...(acts.abort ? [["abort", `Abort ${git.conflict.op}`, chromeIcon("x"), acts.abort]] : []),
       null,
+      ["copy-path", "Copy worktree path", chromeIcon("folder"), always],
+      ["copy-name", "Copy worktree name", chromeIcon("files"), always],
+      null,
       ["output", "Show git output", chromeIcon("file-text"), always],
       ["settings", "Git settings…", chromeIcon("settings"), always],
     ];
@@ -433,10 +463,11 @@ export default class RepoSpaces extends View {
 
   // Runs the menu item `id` of the checkout `path`, after closing the menu.
   chooseItem(id, path, cx) {
-    const selected = { git: this.engine.git.get(path), stashSha: this.facts?.stashSha };
     this.closeMenu(cx);
-    if (id === "output" || id === "settings") this.engine.openGitFor(id, path);
-    else cx.spawn((cx) => this.engine.request(id, path, cx, selected));
+    if (id === "copy-path" || id === "copy-name") return cx.spawn((cx) => this.engine.copyWorktree(path, id === "copy-name", cx));
+    if (id === "output" || id === "settings") return this.engine.openGitFor(id, path);
+    const selected = { git: this.engine.git.get(path), stashSha: this.facts?.stashSha };
+    cx.spawn((cx) => this.engine.request(id, path, cx, selected));
   }
 
   // The git menu of the row `row` with `git`, styled like the shipped menu
@@ -488,21 +519,22 @@ export default class RepoSpaces extends View {
     if (state?.error) return [savedNote(id, state.error, depth, t)];
     if (!state?.list) return [savedNote(id, "Loading saved sessions…", depth, t)];
     if (!state.list.length) return [savedNote(id, "No saved sessions", depth, t)];
-    return state.list.map((s) => this.savedRow(`${id}-${s.profile}-${s.target}`, s, x.path, depth, t, state));
+    return state.list.map((s) => this.savedRow(`${id}-${s.profile}-${s.target}`, s, x, depth, t, state));
   }
 
   // A saved session: an empty state cell, its tool's logo, its title and its
   // age, all dim. A click resumes it, and a right-click on a Claude one opens
   // the popup to continue it in another Claude profile.
-  savedRow(id, s, path, depth, t, state) {
+  savedRow(id, s, place, depth, t, state) {
+    const { path } = place;
     const claude = s.tool === "claude";
     const owner = ownerHint(s.profile, s.tool);
     const tip = `Resume “${s.title}”${owner ? ` in ${owner}` : ""}${claude ? "\nRight-click to continue with another profile" : ""}`;
     return h_flex().id(id).h(24).flex_none().pl(pad(depth)).pr(8).gap(6).items_center().rounded(6).text_size(12)
-      .tooltip(tip)
+      .tooltip(tip).accessibility_label(tip)
       .hover((st) => st.bg(t.hover))
       .on_click((_e, cx) => {
-        run("space.new", { folder: path, machine: "", argv: resumeArgs(s, `${home()}/.local/bin/cs`) });
+        run("space.new", { folder: path, machine: "", argv: resumeArgs(s, `${home()}/.local/bin/workbench`) });
         // Hide only this result. A refresh or reopening the eye allows a retry.
         if (state.list) state.list = state.list.filter((row) => row !== s);
         cx.notify();
@@ -511,30 +543,31 @@ export default class RepoSpaces extends View {
         openStart({ step: "continue", folder: path, session: { target: s.target, title: s.title, profile: s.profile } })))
       .child(div().flex_none().w(12))
       .child(logo(this.agent(s.tool), t))
-      .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(s.title))
+      .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(sessionLabel(s.title, place)))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(owner ? `${owner} · ${s.age}` : s.age));
   }
 
-  // A repo, checkout or folder row: a click folds it. Folded, it is marked when
-  // the shown session is in it. A `local` checkout or folder shows its git,
-  // with "…" always when `more`; a right-click opens its git menu.
-  foldRow(row, tip, buttons, depth, t, { local = false, more = false } = {}) {
+  // A click folds this row, except on an idle pin where it opens the picker.
+  // A local checkout or folder shows its git, with "…" always when `more`.
+  foldRow(row, tip, buttons, depth, t, { local = false, more = false, start = null } = {}) {
     const id = row.id;
-    const folded = this.folded.has(row.key);
+    const folded = !start && this.folded.has(row.key);
     const selected = row.selected;
     const git = local ? this.engine.git.get(row.path) ?? null : null;
+    const label = local && row.branch?.replaceAll("/", "-") === row.label ? row.branch : row.label;
     return h_flex().id(id).h(depth === 0 ? 28 : 26).flex_none().pl(pad(depth)).pr(8).gap(7).items_center().rounded(8).cursor_pointer()
-      .tooltip(tip)
+      .tooltip(local && row.branch && row.branch !== row.label ? `${row.branch}\n${tip}` : tip)
+      .when(Boolean(start), (el) => el.role("button").accessibility_label(tip))
       .when(local, (el) => el.role("group").accessibility_label(placeLabel(row.label, row.branch, git)))
       .when(Boolean(git), (el) => el.on_mouse_down("right", (_e, cx) => this.openMenu(row, cx)))
       .when(folded && selected, (el) => el.bg(t.selected))
       .when(!(folded && selected), (el) => el.hover((s) => s.bg(t.hover)))
-      .on_click((_e, cx) => this.fold(row.key, cx))
-      .child(chevron(folded, t))
+      .on_click((_e, cx) => start ? start() : this.fold(row.key, cx))
+      .child(start ? svg(chromeIcon("pin")).size(11).flex_none().text_color(t.dim) : chevron(folded, t))
       .child(div().flex_initial().min_w(0).truncate()
         .when(depth === 0, (el) => el.font_semibold())
-        .text_color(depth === 0 || selected ? t.foreground : t.muted).child(row.label))
-      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(row.branch && row.branch !== row.label ? row.branch : ""))
+        .text_color(depth === 0 || selected ? t.foreground : t.muted).child(label))
+      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(row.branch && row.branch !== label ? row.branch : ""))
       .when(folded, (el) => el.children(summary(row, t)))
       .children(git ? this.gitGroup(row, git, more, t) : [])
       .children(buttons.map((b) => rowButton(`${b.name}-${id}`, b, t)));
@@ -585,24 +618,24 @@ export default class RepoSpaces extends View {
   // A session or sub-agent row: its state, its tool's logo and its title, with
   // `left` px before them. `x` has `status`, `program`, `title` and `selected`.
   // A sub-agent row is smaller and has `lines`, its tree lines, before its state.
-  leafRow(id, x, left, lines, onClick, t) {
+  leafRow(id, x, left, lines, onClick, t, label = x.title) {
     const small = Boolean(lines);
     return h_flex().id(id).h(small ? 22 : 24).flex_none().pl(left).pr(8).gap(6).items_center().rounded(6)
       .text_size(small ? 11.5 : 12)
-      .tooltip(x.title)
+      .tooltip(x.title).accessibility_label(x.title)
       .when(x.selected, (el) => el.bg(t.selected))
       .when(!x.selected, (el) => el.hover((st) => st.bg(t.hover)))
       .on_click(onClick)
       .children(small ? treeLines(lines, t) : [])
       .child(div().flex_none().w(12).text_color(tone(t, x.status)).child(icon(x.status)))
       .child(logo(x.program, t))
-      .child(div().flex_1().min_w(0).truncate().text_color(x.selected ? t.foreground : t.muted).child(x.title));
+      .child(div().flex_1().min_w(0).truncate().text_color(x.selected ? t.foreground : t.muted).child(label));
   }
 
   // A session row. With sub-agents, its chip shows their counts and hides or
   // shows them; a press on it neither shows the session nor starts a drag.
-  sessionRow(e, depth, open, target, t) {
-    const row = this.leafRow(e.id, e, pad(depth), null, () => show(e), t)
+  sessionRow(e, place, depth, open, target, t) {
+    const row = this.leafRow(e.id, e, pad(depth), null, () => show(e), t, sessionLabel(e.title, place))
       .on_mouse_down("right", () => openOverlay({ mod: "menu", kind: "popup", width: 200, height: 260, props: { tab: "space", target: { id: e.space } } }));
     if (!e.kids.length) return row;
     return row.child(h_flex().id(`herd-${e.id}`).h(20).min_w(20).flex_none().px(4).gap(4).items_center().rounded(6).cursor_pointer()
@@ -680,9 +713,9 @@ export default class RepoSpaces extends View {
       .on_mouse_up("left", (_e, cx) => {
         if (this.over !== id) return;
         // Another window can reorder or close a row during the drag.
-        // Missing rows can belong to a machine whose layout is offline.
-        const keep = machines().some((m) => m.layout !== "ready") ? stored("repos.order") : [];
-        const order = reorder(sidebar(spaces()).siblings, this.pressed, id, keep);
+        // Missing rows can be pins still loading or belong to an offline machine.
+        const keep = !this.pins || machines().some((m) => m.layout !== "ready") ? stored("repos.order") : [];
+        const order = reorder(sidebar(spaces(), this.pins).siblings, this.pressed, id, keep);
         if (order) {
           localStorage.setItem("repos.order", JSON.stringify(order));
           this.asked = null;
@@ -718,7 +751,7 @@ export default class RepoSpaces extends View {
           const shows = herdOpen(e, this.herds, target, this.keepShut);
           // A collapsed session is marked when it hides the shown sub-agent.
           const row = shows ? e : { ...e, selected: e.selected || e.kids.some((k) => k.selected) };
-          add(row, this.sessionRow(row, depth + 1, shows, target, t), () => {
+          add(row, this.sessionRow(row, x, depth + 1, shows, target, t), () => {
             if (!shows) return;
             for (const k of e.kids) {
               if (k.selected) activeAt = out.length;
@@ -733,11 +766,13 @@ export default class RepoSpaces extends View {
       if (!item.group) { addPlace(item.place, 0); continue; }
       const g = item.group;
       // Repo groups are local only, so a remote row never gets these.
+      const start = () => openStart({ open, repo: g.key, path: g.path });
       const buttons = [
         { name: "worktree", icon: chromeIcon("branch"), tip: `New worktree in ${g.key}`, start: () => openStart({ open, repo: g.key, path: g.path, step: "branch" }) },
-        { name: "new", icon: chromeIcon("plus"), tip: "Start a session in a checkout of this repo", start: () => openStart({ open, repo: g.key, path: g.path }) },
+        { name: "new", icon: chromeIcon("plus"), tip: "Start a session in a checkout of this repo", start },
       ];
-      add(g, this.foldRow(g, g.key, buttons, 0, t), () => {
+      const tip = g.places.length ? g.key : `Choose a checkout of ${g.key}`;
+      add(g, this.foldRow(g, tip, buttons, 0, t, { start: g.places.length ? null : start }), () => {
         if (!this.folded.has(g.key)) for (const x of g.places) addPlace(x, 1, g.key);
       });
     }
@@ -769,7 +804,8 @@ export default class RepoSpaces extends View {
     const key = checking() ? null : keys().find((k) => k.section === "global" && k.action === "app.palette");
     const hint = paletteHint(window(), width, key?.keys);
     const sp = spaces();
-    const { items, siblings, order, open, active, shown, waiting, byId } = sidebar(sp);
+    this.refreshPins(cx);
+    const { items, siblings, order, open, active, shown, waiting, byId } = sidebar(sp, this.pins);
     this.follow(sp.map((s) => s.id), order);
     this.staleAt = Infinity;
     this.engine.refreshDue(collapsed ? [] : open, cx);
@@ -783,7 +819,11 @@ export default class RepoSpaces extends View {
     if (selected != null && selected !== this.revealed) this.scroll.scroll_to_item(activeAt);
     this.revealed = selected;
     return v_flex().id("repo-spaces").size_full().min_h(0).bg(t.chrome).text_size(13)
-      .on_hover((over, cx) => { if (over && !collapsed) this.preloadProfiles(cx); })
+      .on_hover((over, cx) => {
+        if (!over || collapsed) return;
+        this.preloadProfiles(cx);
+        this.refreshPins(cx, true);
+      })
       .on_window_mouse_move((e, cx) => { if (e.pressed_button !== "left") this.cancelDrag(cx); })
       .on_window_mouse_up("left", ({ local_position: p, bounds: b }, cx) => {
         if (!p || !b || p.x < 0 || p.y < 0 || p.x >= b.width || p.y >= b.height) this.cancelDrag(cx);

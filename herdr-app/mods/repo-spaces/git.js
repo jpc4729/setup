@@ -375,6 +375,20 @@ export class GitEngine {
     });
   }
 
+  // A named space can put a subfolder on the row. Resolve the worktree
+  // only when copying, and strip just Git's final newline.
+  async copyWorktree(path, nameOnly, cx) {
+    try {
+      const r = await runGit(path, ["rev-parse", "--show-toplevel"]);
+      if (r.code !== 0) throw new Error(gitError(r, "rev-parse"));
+      const root = r.stdout.replace(/\n$/, "");
+      if (!root.startsWith("/")) throw new Error("Git did not return an absolute worktree path.");
+      cx.write_to_clipboard(nameOnly ? root.split("/").pop() || root : root);
+    } catch (e) {
+      notify({ title: `Could not copy worktree ${nameOnly ? "name" : "path"}`, body: String(e?.message ?? e), level: "error" });
+    }
+  }
+
   // The palette still works in the rail, where no sidebar Git reads run.
   async checkoutDir(path) {
     if (this.git.has(path)) return this.git.get(path)?.gitDir;

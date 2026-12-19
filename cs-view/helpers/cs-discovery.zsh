@@ -1,4 +1,4 @@
-# Records for cs, after the folder, the layout, the extra branch data and a
+# Records for workbench, after the folder, the layout, the extra branch data and a
 # config home that is not ~/.claude or ~/.claude-<name>, or an empty arg: kind,
 # target, empty display text, folder, account, then the fields that _cs_trow
 # lists, which _cs_view makes into the table. Kind c is a
@@ -9,12 +9,12 @@
 # p, only in the tree layout, is a repo folder. The target is the checkout, the
 # herdr pane, the transcript, the Codex thread ID, the agy ID or the repo folder.
 # _cs_tree gives the tree order. The repos layout only needs that order
-# and the checkout paths. The layout here, for cs --here, takes any
+# and the checkout paths. The layout here, for workbench --here, takes any
 # folder as src and itself as the one checkout, and lists only the r, x and a
 # rows of sessions in that folder.
-# cs --list sessions: the saved sessions that cs --here lists for the current
+# workbench --list sessions: the saved sessions that workbench --here lists for the current
 # folder, newest first, one line each with tab-separated fields: kind (r, x or
-# a), target, tool (claude, codex or agy), the profile that owns it as cs --list
+# a), target, tool (claude, codex or agy), the profile that owns it as workbench --list
 # profiles names it, age, folder and title.
 # Transcripts are an internal format: read only the folder, entrypoint, titles
 # and prompts, so a format change hides a row or a title but breaks no resume.
@@ -102,7 +102,7 @@ _cs_git_scan() {
   done
 }
 
-# This process owns all checkout pipes. Only its one output pipe reaches cs.
+# This process owns all checkout pipes. Only its one output pipe reaches workbench.
 _cs_git() {
   local -a info=(${=1}) branches lr note
   shift
@@ -180,7 +180,7 @@ _cs_snapshot() {
   [[ $layout == sessions ]] && layout=here
   local -i i fd
   shift 4
-  # The layout here, of cs --here, has only the saved sessions of the folder src
+  # The layout here, of workbench --here, has only the saved sessions of the folder src
   # itself, which can be anywhere, and no live pane: it runs without herdr.
   local within=${(b)src}/'*'
   [[ $layout == here ]] && within=${(b)src}

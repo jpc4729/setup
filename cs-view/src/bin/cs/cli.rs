@@ -43,7 +43,7 @@ impl Args {
                     list = Some(
                         match args.next().and_then(|v| v.into_string().ok()).as_deref() {
                             Some("profiles") => Mode::Profiles,
-                            // Only here is --refresh an option of cs, so it
+                            // Only here is --refresh an option of workbench, so it
                             // still names a ~/.claude-refresh profile elsewhere.
                             Some("accounts") => Mode::Accounts {
                                 refresh: args.next_if(|v| v == "--refresh").is_some(),
@@ -229,7 +229,7 @@ fn same_file(a: &Path, b: &Path) -> bool {
 }
 
 // The home ~/.codex-<name> of the Codex account codex-<name>, for a name within
-// the characters that the feeds of cs can hold.
+// the characters that the feeds of workbench can hold.
 pub fn codex_home(home: &Path, account: &str) -> Option<PathBuf> {
     let name = account.strip_prefix("codex-")?;
     (!name.is_empty()
@@ -285,7 +285,7 @@ fn installed(program: &str) -> bool {
 }
 
 // As _cs_codex_home_ready of cs-data.zsh: install.sh sets up reserve, which a
-// standalone cs starts with its codex-reserve command. Another home needs a
+// standalone workbench starts with its codex-reserve command. Another home needs a
 // login, a config.toml or the AGENTS.md that agent-home.sh links.
 pub fn codex_ready(home: &Path, account: &str) -> bool {
     let Some(dir) = codex_home(home, account) else {

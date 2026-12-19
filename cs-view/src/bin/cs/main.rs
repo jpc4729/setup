@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::LazyLock;
 
-struct Cs {
+struct Workbench {
     home: PathBuf,
     dir: PathBuf,
     cd_file: Option<PathBuf>,
@@ -146,8 +146,8 @@ fn listed(profiles: &[u8], id: &str) -> bool {
     })
 }
 
-// The row of cs --here for the saved session target, from the lines of
-// cs --list sessions: kind, target, tool, profile, age, folder and title.
+// The row of workbench --here for the saved session target, from the lines of
+// workbench --list sessions: kind, target, tool, profile, age, folder and title.
 // The folder of the line keeps the logical path of the shell.
 fn saved(sessions: &[u8], target: &str, chosen: &str) -> Option<picker::Selection> {
     sessions.split(|b| *b == b'\n').find_map(|line| {
@@ -170,7 +170,7 @@ fn saved(sessions: &[u8], target: &str, chosen: &str) -> Option<picker::Selectio
     })
 }
 
-impl Cs {
+impl Workbench {
     fn data(&self, action: &str) -> Command {
         let mut cmd = command("zsh");
         cmd.arg("-f").arg(self.dir.join("cs-data.zsh")).arg(action);
@@ -202,7 +202,10 @@ impl Cs {
                 let Some(profiles) = self.read_list("profiles", &args.chosen)? else {
                     return Ok(ExitCode::FAILURE);
                 };
-                ensure!(listed(&profiles, &id), "{id} is not a profile of cs --here");
+                ensure!(
+                    listed(&profiles, &id),
+                    "{id} is not a profile of workbench --here"
+                );
                 return self.start(None, &id, &args.claude);
             }
             Mode::Session(target) => {
@@ -230,10 +233,10 @@ fn run() -> Result<ExitCode> {
         Some(path) => std::path::absolute(path)?,
         None => env::current_exe()?
             .parent()
-            .context("missing cs directory")?
+            .context("missing workbench directory")?
             .to_owned(),
     };
-    Cs {
+    Workbench {
         home,
         dir,
         cd_file: env::var_os("CS_CD_FILE")
@@ -245,7 +248,7 @@ fn run() -> Result<ExitCode> {
 
 fn main() -> ExitCode {
     run().unwrap_or_else(|err| {
-        eprintln!("cs: {err:#}");
+        eprintln!("workbench: {err:#}");
         ExitCode::FAILURE
     })
 }

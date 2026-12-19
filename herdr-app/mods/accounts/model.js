@@ -1,6 +1,6 @@
 // The data of the Accounts dialog, with no UI and no herdr import, so that
-// node can test it. `cs --list accounts` gives the accounts of each tool, their
-// login state and the usage cs saved, of any age. Times are in seconds.
+// node can test it. `workbench --list accounts` gives the accounts of each tool, their
+// login state and the usage workbench saved, of any age. Times are in seconds.
 
 // The tools the dialog shows, in its order, with their names. `noun` is what
 // one login of the tool is: a Claude or Codex home, else an account. A tool
@@ -17,7 +17,7 @@ const number = (s) => (s && Number.isFinite(parseFloat(s)) ? parseFloat(s) : nul
 const usage = (used, resets) => ({ used: number(used), resets: number(resets) });
 const NONE = { used: null, resets: null };
 
-// The accounts of `cs --list accounts`, in its order. Its 14 tab-separated
+// The accounts of `workbench --list accounts`, in its order. Its 14 tab-separated
 // fields are tool, id, pool, home, state (ok, out, unreadable or empty before
 // the first probe), account, plan, the 5-hour percent and reset, the weekly
 // percent and reset, saved, tried and shares (another Claude home on the same
@@ -96,25 +96,25 @@ export function emptyNote({ name, noun, accounts: rows }) {
 // "/connect", which no id from a file name can hold.
 export const keyOf = (a) => (a.connect ? `${a.tool}/connect` : `${a.tool}-${a.id}`);
 
-// cs probes an account at most once in this many seconds.
+// workbench probes an account at most once in this many seconds.
 const REFRESH_EVERY = 300;
 // Usage older than this many seconds shows a clock.
 const STALE_AFTER = 900;
-// A Claude probe touches its stamp before it runs, and cs stops it after 22
+// A Claude probe touches its stamp before it runs, and workbench stops it after 22
 // seconds: until then a try that has saved nothing yet may still be running.
 const PROBE_LIMIT = 25;
 
-// Whether `cs --list accounts --refresh` probes the account: a Claude home
-// that is logged in, a Codex home with an auth.json (cs says out without
+// Whether `workbench --list accounts --refresh` probes the account: a Claude home
+// that is logged in, a Codex home with an auth.json (workbench says out without
 // one), agy and Grok.
 const probed = (a) => (a.tool === "claude" ? a.state === "ok" : a.tool !== "codex" || a.state !== "out");
 const recent = (t, now) => t != null && now - t < REFRESH_EVERY;
 
-// Whether cs would probe `a` now: no save and no try in the last 5 minutes.
+// Whether workbench would probe `a` now: no save and no try in the last 5 minutes.
 export const due = (a, now) => probed(a) && !recent(a.saved, now) && !recent(a.tried, now);
 
 // The seconds until the first account of `list` is due, 0 when one is, null
-// when cs probes none of them.
+// when workbench probes none of them.
 export function nextDueIn(list, now) {
   const waits = list.filter(probed).map((a) => Math.max(0, Math.max(a.saved ?? -Infinity, a.tried ?? -Infinity) + REFRESH_EVERY - now));
   return waits.length ? Math.min(...waits) : null;
@@ -172,7 +172,7 @@ export function resetText(resets, now) {
   return `${DAYS[d.getDay()]} ${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-// The age of the usage that cs saved at `saved`: now, 4m, 2h or 3d.
+// The age of the usage that workbench saved at `saved`: now, 4m, 2h or 3d.
 export function ageText(saved, now) {
   if (saved == null) return "–";
   const s = Math.max(0, now - saved);
@@ -288,18 +288,18 @@ export function loginSpace(a, wrapper, homeDir) {
   return { name: `Log in · ${a.id}`, folder, machine: "", argv };
 }
 
-// The account that connecting `name` for `tool` makes, as cs names it: the
+// The account that connecting `name` for `tool` makes, as workbench names it: the
 // Claude home ~/.claude-<name> is the profile <name>, the Codex home
 // ~/.codex-<name> the account codex-<name>. Claude keys its login to the exact
-// spelling of the home, so it is $HOME/.claude-<name>, as cs starts it.
+// spelling of the home, so it is $HOME/.claude-<name>, as workbench starts it.
 export function newAccount(tool, name, homeDir) {
   return { tool, id: tool === "claude" ? name : `codex-${name}`, home: `${homeDir}/.${tool}-${name}`, missing: true };
 }
 
 const NAME = /^[a-z0-9][a-z0-9_-]{0,31}$/;
-// cs's own options, which a profile named like them cannot use as --<name>.
+// workbench's own options, which a profile named like them cannot use as --<name>.
 const CS_OPTIONS = ["here", "list", "start", "session", "config"];
-// Claude Code's long options, which cs passes on, but reads as the profile
+// Claude Code's long options, which workbench passes on, but reads as the profile
 // ~/.claude-<name> when that folder exists: from `claude --help` of Claude Code
 // 2.1.353.
 const CLAUDE_OPTIONS = [
@@ -315,16 +315,16 @@ const CLAUDE_OPTIONS = [
   "tools", "verbose", "version", "worktree",
 ];
 
-// Why `name`, not empty, cannot name a new home of `tool`, else null. cs takes
+// Why `name`, not empty, cannot name a new home of `tool`, else null. workbench takes
 // --codex, --agy and --codex-<name> for those tools when no Claude home has
-// that name, so a Claude home named like them would hide their rows in cs.
+// that name, so a Claude home named like them would hide their rows in workbench.
 export function nameError(tool, name) {
   if (!NAME.test(name)) return "Use up to 32 lowercase letters, digits, - or _. Start with a letter or digit.";
   if (tool !== "claude") return null;
   if (name === "default") return "default is your ~/.claude home.";
   const hidden = name === "agy" ? "agy" : name === "codex" || name.startsWith("codex-") ? "codex" : null;
-  if (hidden) return `A Claude home with this name would hide the ${TOOLS.find((t) => t.tool === hidden).name} row in cs.`;
-  if (CS_OPTIONS.includes(name)) return `cs uses --${name} as an option; pick another name.`;
+  if (hidden) return `A Claude home with this name would hide the ${TOOLS.find((t) => t.tool === hidden).name} row in workbench.`;
+  if (CS_OPTIONS.includes(name)) return `workbench uses --${name} as an option; pick another name.`;
   if (CLAUDE_OPTIONS.includes(name)) return `Claude Code uses --${name} as an option; pick another name.`;
   return null;
 }

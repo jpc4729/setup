@@ -6,6 +6,10 @@ publish = false
 rust-version = "1.88"
 version = "0.1.0"
 
+[[bin]]
+name = "workbench"
+path = "src/bin/cs/main.rs"
+
 [dependencies]
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }

@@ -19,7 +19,7 @@ Enter
 Show
 
 Sleep 800ms
-Type "cs"
+Type "workbench"
 Sleep 500ms
 Enter
 Sleep 3s

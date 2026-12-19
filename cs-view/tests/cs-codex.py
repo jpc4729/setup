@@ -1,4 +1,4 @@
-"""Run the cs Codex thread reader against a fake local app-server."""
+"""Run the workbench Codex thread reader against a fake local app-server."""
 
 import fcntl
 import json
@@ -45,6 +45,8 @@ def fake_server():
 
     init = read()
     assert init["method"] == "initialize"
+    assert init["params"]["clientInfo"]["name"] == "workbench"
+    assert init["params"]["clientInfo"]["title"] == "workbench picker"
     if mode == "slow-page":
         time.sleep(1.2)
     write({"id": init["id"], "result": {}})
@@ -234,7 +236,7 @@ def main():
         assert run("pages", dirs=[]) == ""
         for mode in ("missing", "error"):
             assert run(mode) == "", mode
-    print("cs Codex thread reader: all checks passed")
+    print("workbench Codex thread reader: all checks passed")
 
 
 if __name__ == "__main__":

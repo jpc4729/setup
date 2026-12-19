@@ -1,12 +1,12 @@
-use crate::{Cs, child, cli, env_set, exec, picker::Selection};
+use crate::{Workbench, child, cli, env_set, exec, picker::Selection};
 use anyhow::{Context, Result, bail, ensure};
 use std::ffi::OsString;
 use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::{env, fs};
 
-impl Cs {
-    // The zsh function changes the parent shell's folder after cs exits.
+impl Workbench {
+    // The zsh function changes the parent shell's folder after workbench exits.
     // Standalone Ctrl-T instead starts a shell in that folder.
     fn enter(&self, folder: &Path, mut cmd: Option<Command>) -> Result<ExitCode> {
         env::set_current_dir(folder)

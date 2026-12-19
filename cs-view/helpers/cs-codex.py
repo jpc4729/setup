@@ -154,7 +154,11 @@ def recent_threads(folders, exact):
         try:
             # Bound the whole exchange, including partial reads and blocked writes.
             signal.setitimer(signal.ITIMER_REAL, 2)
-            client = {"name": "cs", "title": "cs picker", "version": "0.1.0"}
+            client = {
+                "name": "workbench",
+                "title": "workbench picker",
+                "version": "0.1.0",
+            }
             request(server, 1, "initialize", {"clientInfo": client})
             send(server, {"method": "initialized", "params": {}})
             for page in thread_pages(server):

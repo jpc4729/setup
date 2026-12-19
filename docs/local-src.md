@@ -24,7 +24,7 @@ git clone https://github.com/<owner>/<repo>.git ~/.local/src/<owner>/<repo>/main
 wt switch -c feat/oauth-refresh   # new branch and worktree, from the default branch
 wt switch pr:123                  # worktree of the branch of pull request 123
 wt switch ^                       # go to the primary clone
-cs                                # choose a checkout or resume a session
+workbench                         # choose a checkout or resume a session
 wt list                           # each worktree of this repo and its state
 wt remove --no-delete-branch      # remove this worktree and keep the branch
 wt remove --delete-branch         # also delete the branch if merged
@@ -32,7 +32,7 @@ wt merge                          # squash into the local default branch, then r
 ls -d ~/.local/src/*/*/*/         # each checkout on this Mac
 ```
 
-In [cs](../README.md#cs), select a repo to see its checkouts or a checkout to see its changes and recent commits. Clear the search and press Ctrl-O to select the next waiting session. In Herdr, press Enter to focus its pane. Ctrl-T opens a shell in the selected folder. Run `exit` to return to the shell that started `cs`.
+In [`workbench`](../README.md#workbench), select a repo to see its checkouts or a checkout to see its changes and recent commits. Clear the search and press Ctrl-O to select the next waiting session. In Herdr, press Enter to focus its pane. Ctrl-T opens a shell in the selected folder. Run `exit` to return to the shell that started `workbench`.
 
 Agents skip cleanup unless you ask. After a merge, you can request a pull in the primary clone, removal of the worktree or both. Removal keeps the local branch unless you also ask to delete it. One request can cover all three actions.
 

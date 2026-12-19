@@ -24,6 +24,16 @@ export function sessionTitle(p) {
   return telling ? live : p.program?.name || "agent";
 }
 
+// Only shorten the displayed title. Remote rows use a space name instead of a folder.
+export function sessionLabel(title, place) {
+  for (const name of [place.branch, place.path && !place.machine && place.label]) {
+    if (!name) continue;
+    const suffix = ` | ${name}`;
+    if (title.endsWith(suffix)) return title.slice(0, -suffix.length).trimEnd() || title;
+  }
+  return title;
+}
+
 // The states, most urgent first.
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
 const urgent = (a, s) => (RANK[s] ?? 0) > (RANK[a] ?? 0) ? s : a;
@@ -151,6 +161,24 @@ function placeOf(e, s, { src, home, roots }) {
   return { key: `dir:${root}:${e.branch ?? ""}`, label: root === home ? "~" : root.split("/").pop() || root, path: root, machine: "" };
 }
 
+// The pins helper emits the same fields as workbench --list repos.
+// Accept only its local checkout layout and the separate ~/.dotfiles clone.
+export function pinnedRepos(tsv, home) {
+  const pins = [], paths = new Set();
+  const part = (s) => s && s !== "." && s !== ".." && !s.includes("/");
+  for (const line of tsv.split("\n")) {
+    const [key, name, path, pinned, extra] = line.split("\t");
+    if (pinned !== "1" || extra != null || !name || paths.has(path)) continue;
+    const parts = key.split("/");
+    if (parts.length !== 2 || !parts.every(part)) continue;
+    const root = `${home}/.local/src/${key}/`;
+    if (path !== `${home}/.dotfiles` && !(path.startsWith(root) && part(path.slice(root.length)))) continue;
+    paths.add(path);
+    pins.push({ key, path });
+  }
+  return pins;
+}
+
 // The sidebar's items in list order: { group } for a repo, { place } for any other
 // place. `sp`, `ps` and `ts` are the app's spaces, panes and terminals; `home`
 // is the local home folder, with no trailing slash. Each agent session goes by
@@ -159,8 +187,9 @@ function placeOf(e, s, { src, home, roots }) {
 // unique to the place, which the UI folds it by; `path`, where its new sessions
 // start on `machine` ("" for this computer), null for none; and `selected` when
 // the shown session is in it. A group's `path` is its main or master checkout,
-// else its first; its "+" lists the repo's checkouts from there.
-export function build(sp, ps, ts, home, saved = []) {
+// else its first. A pinned repo without sessions uses workbench's path and
+// has no places, so it contributes no open checkout or session.
+export function build(sp, ps, ts, home, saved = [], pins = []) {
   const src = `${home}/.local/src/`;
   const spaceOf = new Map(), byId = new Map(), mine = new Map(), paneOf = new Map();
   for (const s of sp) {
@@ -193,6 +222,17 @@ export function build(sp, ps, ts, home, saved = []) {
     if (pane?.focused) focused = row;
   };
   const machines = new Map(), groups = new Map(), places = new Map(), names = new Map();
+  const itemsOf = (machine) => {
+    if (!machines.has(machine)) machines.set(machine, []);
+    return machines.get(machine);
+  };
+  const addGroup = (key, name, path) => {
+    const group = { id: `repo-${key}`, key, name, path, places: [], count: 0, status: null, selected: false };
+    groups.set(key, group);
+    itemsOf("").push({ group });
+    names.set(name, (names.get(name) ?? 0) + 1);
+    return group;
+  };
   for (const e of entries) {
     if (nested.has(e.terminal)) continue;
     e.id = `session-${e.key}`;
@@ -208,27 +248,31 @@ export function build(sp, ps, ts, home, saved = []) {
     const at = placeOf(e, byId.get(e.space), { src, home, roots });
     let place = places.get(at.key);
     if (!place) {
-      if (!machines.has(at.machine)) machines.set(at.machine, []);
-      const items = machines.get(at.machine);
       place = { id: `place-${at.key}`, key: at.key, label: at.label, branch: null, path: at.path, machine: at.machine, entries: [] };
       places.set(at.key, place);
-      let group = at.repo && groups.get(at.repo);
-      if (at.repo && !group) {
-        group = { id: `repo-${at.repo}`, key: at.repo, name: at.name, places: [], count: 0, status: null, selected: false };
-        groups.set(at.repo, group);
-        items.push({ group });
-        names.set(at.name, (names.get(at.name) ?? 0) + 1);
-      }
-      if (group) group.places.push(place);
-      else items.push({ place });
+      if (at.repo) (groups.get(at.repo) ?? addGroup(at.repo, at.name)).places.push(place);
+      else itemsOf(at.machine).push({ place });
     }
     place.branch ??= e.branch;
     place.entries.push(e);
   }
+  const rank = new Map(Array.from(saved, (id, i) => [id, i]));
+  for (const { key, path } of pins) {
+    if (groups.has(key)) continue;
+    // A live ~/.dotfiles row keeps its folder controls and fold key, but
+    // shares a drag ID with the idle pin. Honor an earlier folder drag too.
+    const primary = !path.startsWith(src) && itemsOf("").find(({ place }) => place?.path === path)?.place;
+    if (primary) {
+      const id = `repo-${key}`;
+      if (!rank.has(id) && rank.has(primary.id)) rank.set(id, rank.get(primary.id));
+      primary.id = id;
+      continue;
+    }
+    addGroup(key, key.split("/")[1], path);
+  }
   const shown = focused ?? first;
   if (shown) shown.selected = true;
   // Each sibling list stays together in the map. New rows follow in first-seen order.
-  const rank = new Map(Array.from(saved, (id, i) => [id, i]));
   const siblings = new Map();
   const arrange = (list, row = (x) => x) => {
     const index = (x) => rank.get(row(x).id) ?? rank.size;
@@ -242,7 +286,7 @@ export function build(sp, ps, ts, home, saved = []) {
     arrange(g.places);
     // Two owners with the same repo name show as owner/repo.
     g.label = names.get(g.name) > 1 ? g.key : g.name;
-    g.path = (g.places.find((x) => x.label === "main" || x.label === "master") ?? g.places[0]).path;
+    if (g.places.length) g.path = (g.places.find((x) => x.label === "main" || x.label === "master") ?? g.places[0]).path;
   }
   const items = [...machines.values()].flat();
   return { items, siblings, shown, active: active?.id, byId, ...summarize(items, byId) };
@@ -358,7 +402,7 @@ export function toggleHerds(ids, id, collapse, rows, ready) {
   return kept.slice(-HERDS_MAX);
 }
 
-// Usage and cs's suggested profile can change while the sidebar stays open.
+// Usage and workbench's suggested profile can change while the sidebar stays open.
 export function freshProfiles(cache, now) {
   return cache && now >= cache.at && now - cache.at < 30_000 ? cache.tsv : null;
 }
@@ -368,7 +412,7 @@ const SAVED_MAX = 10;
 // A shown list of saved sessions loads again this long after its last load.
 const SAVED_EVERY = 30_000;
 
-// The saved sessions of a folder from `cs --list sessions`, newest first as cs
+// The saved sessions of a folder from `workbench --list sessions`, newest first as workbench
 // lists them, at most SAVED_MAX. Each line is kind, target, tool, profile, age,
 // folder and title, split by tabs; a blank or short line is skipped.
 export function savedSessions(out) {
@@ -384,7 +428,7 @@ export function savedSessions(out) {
 
 // Several Codex homes can hold the same thread ID. Resume in the home
 // that owns the selected row.
-export const resumeArgs = (s, cs = "cs") => [cs, "--here", "--session", s.target, ...(s.kind === "x" ? [`--${s.profile}`] : [])];
+export const resumeArgs = (s, workbench = "workbench") => [workbench, "--here", "--session", s.target, ...(s.kind === "x" ? [`--${s.profile}`] : [])];
 
 // The owner that a saved row shows: none for the default Claude home, primary
 // Codex and agy, else the profile, or the last folder of a home's path. One

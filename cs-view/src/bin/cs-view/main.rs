@@ -7,7 +7,7 @@ use std::fs;
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-/// Render the cs snapshot for fzf.
+/// Render the workbench snapshot for fzf.
 #[derive(Debug, Parser)]
 struct Args {
     dir: PathBuf,
@@ -49,9 +49,12 @@ impl<'a> Row<'a> {
         let mut fields = record.split('\t');
         let mut columns = [""; 18];
         for col in &mut columns {
-            *col = fields.next().context("short cs snapshot row")?;
+            *col = fields.next().context("short workbench snapshot row")?;
         }
-        ensure!(fields.next().is_none(), "extra field in cs snapshot row");
+        ensure!(
+            fields.next().is_none(),
+            "extra field in workbench snapshot row"
+        );
         let path = columns[17];
         let repo = path
             .match_indices('/')

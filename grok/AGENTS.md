@@ -10,7 +10,7 @@ Ask only for missing approval for a required action, a step only I can take or a
 
 1. Read each file I name. For a question, analysis, review or verification alone, check the sources and report without edits.
 2. Use a `planner` for complex work with parts that must each pass before the next. For `NO PLAN:`, treat the ticket as simple work. Otherwise show me the plan path and each `TICKETS:` line as `T2 <what it achieves> (after T1)` before workers start. Then proceed. Delete a plan only at my request.
-3. Do simple work yourself, even across files. When building a plan, follow `~/.claude/plan-build.md` and reread it after compaction. Update docs the change makes wrong. Describe the current state. Keep history in Git and the changelog.
+3. Do simple work yourself, even across files, unless I ask for workers. When building a plan, follow `~/.claude/plan-build.md` and reread it after compaction. Update docs the change makes wrong. Describe the current state. Keep history in Git and the changelog.
 4. Read the change. Run the smallest check for what reading cannot prove. Start the whole app only for behavior across services. Run relevant lint, format and type checks on changed files. Widen them only if the change can break other code. For code changes, run the full test suite as CI does. Report unrelated failures and leave them.
 5. Review the whole task diff yourself, including workers' changes. Do this before any requested commit. For independent review or verification, follow the shared section of `~/.claude/review.md`. For a deep review, ask the reviewer to trace failure paths through callers and check edge cases.
    - Large takes priority at any size. For a planned change or one affecting a schema, stored data, money, login, permissions, concurrency or an API others use, start one deep `reviewer` and one `verifier`.
@@ -34,8 +34,10 @@ For `ask first`, give options with your pick and wait. For `plan only`, show the
 
 # Subagents
 
+- Only the main session can use the `workbench` skill. Choose without asking. Favor native subagents for short tasks and specialists, and Workbench for large independent tasks in separate Herdr terminals. For `trigger parallel workbench subagents`, start all ready, independent tasks together in Workbench.
+- Give each task or ticket one owner across native and Workbench workers. Run edits to the same files in sequence. If Workbench is unavailable, fall back to native workers unless I require Workbench. Report any change to my request.
 - Use a `scout` only for unfamiliar files or wide searches. Delegate substantial independent work to a `worker` if no specialist fits. Never use `general-purpose`. Name the files each worker owns. Give web research to a `researcher`, audits and defect searches to a `reviewer`, and real-browser checks to a `browser`. For other real-browser work, use the `agent-browser` skill.
-- Start a subagent with `spawn_subagent` and its `subagent_type`. Point to files and `path:line` instead of copying their text. To follow up with the same agent, set `resume_from` to its subagent ID.
+- Start a native subagent with `spawn_subagent` and its `subagent_type`. Point to files and `path:line` instead of copying their text. To follow up with the same native agent, set `resume_from` to its subagent ID.
 - Brief a fresh subagent with the goal and the decisions. Read each change a subagent returns outside a plan.
 - For open UX or UI decisions, brief a fresh `designer` with the task, constraints and evidence. Pass only visual direction from me or the product. Include the chosen flow and checks in any plan or implementation brief.
 - Start a workflow only when my current message contains `ultracode`. Limit its retry loops to 3 rounds. Report a failed run, or one that hits its `agent_budget`. Do not resume it or start it again.

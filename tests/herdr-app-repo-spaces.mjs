@@ -1,12 +1,29 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { build, reorder, moves, counts, nextWaiting, paletteHint, freshProfiles, savedSessions, liveSessionKey, savedDue, resumeArgs, ownerHint, herdOpen, revealTarget, toggleHerds, gitArgv, GIT_READS, trackArgs, gitState, countParts, countTip, placeLabel, fetchArgs, CONFIG_ARGS, repoConfig, autoFetchDue, logPath, logLine, appendLog, repoLabel, gitError, opArgs, GIT_DIR_ARGS, CONFLICT_ARGS, STATUS_ARGS, STASH_ARGS, stashBranch, ago, gitActions, menuHeader, liveAgents, confirmText, doneToast, placeAt, shownPlace, keepShutAfter, configDue, newestStash, stashMoved, incomingArgs, failureAfterRead, sidebarLayout } from "../herdr-app/mods/repo-spaces/model.js";
+import {
+  build, reorder, moves, counts, nextWaiting, savedSessions, resumeArgs, placeAt, shownPlace, sidebarLayout, rowLanes, placeKind,
+  factsPath, startContext, countParts, countTip, placeLabel, menuHeader, repoMenu, remoteMenu, sessionMenu, kidMenu, savedMenu,
+  checkoutMenu, sessionId, MENU_WIDTH, checkoutItems, menuRows, checkoutParts, gitActions, linkedWorktree, srcRepo, withActions,
+  paletteHint, freshProfiles, liveSessionKey, savedDue, ownerHint, herdOpen, revealTarget, toggleHerds, gitArgv, GIT_READS, trackArgs,
+  gitState, fetchArgs, CONFIG_ARGS, repoConfig, autoFetchDue, logPath, logLine, appendLog, repoLabel, gitError, opArgs, GIT_DIR_ARGS,
+  CONFLICT_ARGS, STATUS_ARGS, STASH_ARGS, stashBranch, ago, liveAgents, confirmText, doneToast, keepShutAfter, configDue, newestStash,
+  stashMoved, incomingArgs, failureAfterRead,
+} from "../herdr-app/mods/repo-spaces/model.js";
+import {
+  liveSessions, trackSessions, toolTerminals, sessionIds, SESSION_IDS, closedRow, closedRecord, keptClosed, addClosed, dropLive, closedIn, closedItems,
+  withClosed, CLOSED_HEADER,
+} from "../herdr-app/mods/repo-spaces/closed.js";
+import {
+  worktreeList, worktreeRequestError, worktreeLabel, seenChanged, submoduleNames, removeArgs, deleteRemoteArgs, prArgs, remoteDeleteBlock,
+  removeOutcome, removedToast, wtError, needsApproval, spacesIn, cleanupRemovals, cleanupToast,
+} from "../herdr-app/mods/repo-spaces/worktree.js";
+import { submoduleNames as startSubmoduleNames } from "../herdr-app/mods/repo-start/model.js";
 
 const home = "/Users/me";
 const src = `${home}/.local/src/`;
@@ -53,6 +70,555 @@ test("the windowed Mac sidebar shows the palette shortcut outside the rail", () 
   assert.equal(paletteHint(win, 210, "cmd-P"), "⌘⇧P");
   assert.equal(paletteHint(win, 159, "cmd-p"), null);
   assert.equal(paletteHint({ ...win, fullscreen: true }, 400), null);
+});
+
+test("the sidebar is the rail below 200 px and shows inline actions from 300 px", () => {
+  assert.deepEqual(sidebarLayout(199), { rail: true, inline: false });
+  assert.deepEqual(sidebarLayout(200), { rail: false, inline: false });
+  assert.deepEqual(sidebarLayout(299), { rail: false, inline: false });
+  assert.deepEqual(sidebarLayout(300), { rail: false, inline: true });
+  assert.deepEqual(sidebarLayout(Infinity), { rail: false, inline: true });
+});
+
+test("each row kind shows its inline actions only on hover from 300 px, and \"…\" always on containers", () => {
+  const wide = sidebarLayout(300).inline, narrow = sidebarLayout(299).inline;
+  const show = (kind, opts) => {
+    const { actions, more } = rowLanes(kind, opts);
+    return { actions, more };
+  };
+  const expected = {
+    repo: ["worktree", "new"], pinned: ["worktree", "new"], checkout: ["terminal", "new"], folder: ["terminal", "new"],
+    remote: ["new"], session: [], kid: [], saved: [],
+  };
+  const containers = ["repo", "pinned", "checkout", "folder", "remote"];
+  for (const [kind, actions] of Object.entries(expected)) {
+    const container = containers.includes(kind);
+    assert.deepEqual(show(kind, { inline: wide }), { actions: [], more: container }, `${kind} at rest`);
+    assert.deepEqual(show(kind, { inline: wide, hovered: true }), { actions, more: true }, `${kind} on hover`);
+    assert.deepEqual(show(kind, { inline: narrow, hovered: true }), { actions: [], more: true }, `${kind} on hover below 300 px`);
+    assert.deepEqual(show(kind, { inline: narrow }), { actions: [], more: container }, `${kind} at rest below 300 px`);
+    assert.deepEqual(show(kind, { inline: wide, menuOpen: true }), { actions: [], more: true }, `${kind} with its menu open`);
+  }
+  assert.deepEqual(show("space", { inline: wide, hovered: true }), { actions: [], more: false }, "a place without a folder has nothing to start or copy");
+});
+
+test("the status lane reads alert, counts, changes, summary, sub-agents, and only the alert stays under inline actions", () => {
+  const parts = ["herd", "summary", "changes", "counts", "alert"];
+  assert.deepEqual(rowLanes("checkout", { inline: true, parts }).status, ["alert", "counts", "changes", "summary", "herd"]);
+  assert.deepEqual(rowLanes("checkout", { inline: true, hovered: true, parts }).status, ["alert"]);
+  assert.deepEqual(rowLanes("checkout", { inline: false, hovered: true, parts }).status, ["alert", "counts", "changes", "summary", "herd"]);
+  assert.deepEqual(rowLanes("session", { inline: true, hovered: true, parts: ["herd"] }).status, ["herd"], "a row with no inline actions keeps its status");
+  assert.deepEqual(rowLanes("repo", { inline: true, parts: ["summary"] }).status, ["summary"]);
+});
+
+test("counts read ↑n ↓m in the chip, its tooltip, the screen reader label and the menu caption", () => {
+  const git = { branch: "main", upstream: "origin/main", gone: false, behind: 3, ahead: 1 };
+  assert.deepEqual(countParts(git), ["↑1", "↓3"]);
+  assert.deepEqual(countParts({ ...git, ahead: 0 }), ["↓3"]);
+  assert.equal(countTip(git), "1 commit to push to origin/main, 3 commits to pull, as of the last fetch");
+  assert.equal(countTip({ ...git, ahead: 0 }), "3 commits to pull from origin/main, as of the last fetch");
+  assert.equal(placeLabel("main", "main", git), "main, 1 to push, 3 to pull");
+  assert.equal(menuHeader(git, null), "main → origin/main · ↑1 ↓3");
+});
+
+const labels = (items) => items.map((item) => item?.[1] ?? "|");
+
+test("each row kind's menu has its items in order", () => {
+  assert.equal(MENU_WIDTH, 260);
+  assert.deepEqual(labels(repoMenu({ pinned: false })), ["New session in a checkout…", "New worktree…", "Clean up merged…", "|", "Fetch all remotes", "|", "Copy repo path", "|", "Pin repo", "|", "Open git settings…"]);
+  assert.deepEqual(labels(repoMenu({ pinned: true }))[8], "Unpin repo");
+  assert.deepEqual(labels(remoteMenu({ machine: "studio", path: "/w" })), ["New or saved session…", "Terminal on studio", "|", "Copy path"]);
+  assert.deepEqual(labels(sessionMenu({ kids: 0, herdOpen: true })), ["Show", "Rename space…", "|", "Close space"]);
+  assert.deepEqual(labels(sessionMenu({ kids: 2, herdOpen: true })), ["Show", "Rename space…", "Hide sub-agents", "|", "Close space"]);
+  assert.deepEqual(labels(sessionMenu({ kids: 2, herdOpen: false }))[2], "Show sub-agents");
+  assert.deepEqual(labels(kidMenu({ kept: false })), ["Show", "Peek"]);
+  assert.deepEqual(labels(kidMenu({ kept: true })), ["Show", "Peek", "Send back to parent"]);
+  assert.deepEqual(labels(savedMenu({ claude: true })), ["Resume in a new space", "Continue in another profile…", "|", "Copy session ID"]);
+  assert.deepEqual(labels(savedMenu({ claude: false })), ["Resume in a new space", "|", "Copy session ID"]);
+  const git = { conflict: null };
+  const primary = { conflict: null, gitDir: "/r/.git", common: "/r/.git" };
+  for (const items of [checkoutMenu(null), checkoutMenu(git), checkoutMenu(primary)]) {
+    assert.equal(items.some((item) => item?.[1].startsWith("Remove")), false, "a folder outside git or the primary checkout has no Remove worktree…");
+  }
+  const linked = checkoutMenu({ conflict: null, gitDir: "/r/.git/worktrees/feat-x", common: "/r/.git" });
+  assert.deepEqual(linked.slice(-2), [null, ["remove", "Remove worktree…", "mods/repo-spaces/trash-2.svg"]], "a linked worktree's menu ends with Remove worktree…");
+  for (const items of [repoMenu({ pinned: false }), sessionMenu({ kids: 1, herdOpen: true }), savedMenu({ claude: true }), linked]) {
+    for (const item of items.filter(Boolean)) assert.match(item[2], /^mods\/.+\.svg$/, `${item[1]} has an icon`);
+  }
+});
+
+test("a checkout's menu has the start, sync, stash, clipboard and git settings groups in order; a folder's only start and clipboard", () => {
+  const keys = (items) => items.map((item) => item?.[0] ?? "|");
+  assert.deepEqual(labels(checkoutMenu(null)), ["New session…", "Terminal here", "Saved sessions", "|", "Copy path", "Copy name"]);
+  assert.deepEqual(keys(checkoutMenu(null)), ["new", "terminal", "saved", "|", "copy-path", "copy-name"]);
+  assert.deepEqual(labels(checkoutMenu({ conflict: null })), [
+    "New session…", "Terminal here", "Saved sessions", "|",
+    "Fetch all remotes", "Pull", "Push", "Sync", "|",
+    "Stash changes", "Pop stash", "|",
+    "Copy path", "Copy name", "|",
+    "Show git output", "Open git settings…",
+  ]);
+  assert.deepEqual(keys(checkoutMenu({ conflict: null })).slice(4, 8), ["fetch", "pull", "push", "sync"]);
+  const stopped = checkoutMenu({ conflict: { op: "merge", files: 1 } });
+  assert.deepEqual(labels(stopped).slice(9, 13), ["Stash changes", "Pop stash", "Abort merge", "|"]);
+  assert.equal(stopped[11][0], "abort");
+  assert.equal(labels(checkoutMenu({ conflict: { op: "rebase", files: 1 } }))[11], "Abort rebase");
+});
+
+test("a checkout's menu keeps each item that is off, with its reason at its right, where the arrows reach it", () => {
+  const git = {
+    branch: "main", upstream: "origin/main", gone: false, behind: 0, ahead: 0, detached: false, conflict: null, common: "/r/.git", gitDir: "/r/.git",
+    pushTarget: { remote: "origin", remoteRef: "refs/heads/main", commit: "c1" },
+  };
+  const acts = gitActions({ git, config: { ffOnly: false }, net: null, busy: null, path: "/r", repo: "demo/r", facts: { dirty: false, stash: "" }, fetchedAgo: null });
+  const rows = menuRows(checkoutItems(git, acts, true));
+  assert.deepEqual(rows.map((row) => row && row.key), [
+    "new", "terminal", "saved", null, "fetch", "pull", "push", "sync", null, "stash", "pop", null, "copy-path", "copy-name", null, "output", "settings",
+  ]);
+  assert.deepEqual(rows.filter(Boolean).map((row) => [row.stop, row.said]), [
+    [0, "New session…"], [1, "Terminal here"], [2, "Saved sessions, on"],
+    [3, "Fetch all remotes"], [4, "Pull"], [5, "Push, nothing to push"], [6, "Sync"],
+    [7, "Stash changes, clean"], [8, "Pop stash, no stash"],
+    [9, "Copy path"], [10, "Copy name"], [11, "Show git output"], [12, "Open git settings…"],
+  ]);
+  const pop = rows.find((row) => row?.key === "pop");
+  assert.deepEqual([pop.action.enabled, pop.action.hint], [false, "no stash"], "an item that is off shows its reason as its meta");
+  assert.equal(rows.find((row) => row?.key === "saved").action.hint, "✓");
+  const folder = menuRows(checkoutItems(null, null, false));
+  assert.deepEqual(folder.map((row) => row && [row.key, row.said, row.action.enabled]), [
+    ["new", "New session…", true], ["terminal", "Terminal here", true], ["saved", "Saved sessions", true], null,
+    ["copy-path", "Copy path", true], ["copy-name", "Copy name", true],
+  ]);
+});
+
+test("the palette names each action as the menu does, after its area", () => {
+  const { palette } = JSON.parse(readFileSync(new URL("../herdr-app/mods/repo-spaces/mod.json", import.meta.url), "utf8"));
+  assert.deepEqual(palette.map((entry) => [entry.command, entry.title]), [
+    ["repo-spaces.next-waiting", "Agents: Go to next waiting"],
+    ["repo-spaces.reopen-closed", "Agents: Reopen last closed session"],
+    ["repo-spaces.accounts", "Accounts: Show usage…"],
+    ["repo-spaces.show-panels", "Workbench: Show Files and Changes buttons"],
+    ["repo-spaces.git-fetch", "Git: Fetch all remotes"],
+    ["repo-spaces.git-pull", "Git: Pull"],
+    ["repo-spaces.git-push", "Git: Push"],
+    ["repo-spaces.git-sync", "Git: Sync"],
+    ["repo-spaces.git-stash", "Git: Stash changes"],
+    ["repo-spaces.git-pop", "Git: Pop stash"],
+    ["repo-spaces.git-output", "Git: Show git output"],
+    ["repo-spaces.git-settings", "Git: Open git settings…"],
+    ["repo-spaces.worktree-remove", "Worktree: Remove worktree…"],
+    ["repo-spaces.worktree-cleanup", "Worktree: Clean up merged…"],
+  ]);
+  const menu = new Map(checkoutMenu({ conflict: null, gitDir: "/r/.git/worktrees/x", common: "/r/.git" }).filter(Boolean).map(([id, label]) => [id, label]));
+  for (const { command, title } of palette.filter((entry) => entry.command.startsWith("repo-spaces.git-"))) {
+    const label = menu.get(command.slice("repo-spaces.git-".length));
+    assert.equal(title, `Git: ${label}`, command);
+  }
+  assert.equal(palette.at(-2).title, `Worktree: ${menu.get("remove")}`);
+  const repoItems = new Map(repoMenu({ pinned: false }).filter(Boolean).map(([id, label]) => [id, label]));
+  assert.equal(palette.at(-1).title, `Worktree: ${repoItems.get("cleanup")}`);
+  assert.equal(palette.find((entry) => entry.command === "repo-spaces.reopen-closed").title, "Agents: Reopen last closed session");
+});
+
+test("pane navigation can give the sidebar the keyboard", () => {
+  const mod = JSON.parse(readFileSync(new URL("../herdr-app/mods/repo-spaces/mod.json", import.meta.url), "utf8"));
+  assert.equal(mod.focusable, true);
+});
+
+test("both mods read the same submodule names from git config's records, names with spaces and dots too", () => {
+  const outs = ["", "submodule.lib.path\nlib\0", "submodule.my lib.path\nvendor/my lib\0submodule.a.b.path\nx\0"];
+  for (const out of outs) assert.deepEqual(submoduleNames(out), startSubmoduleNames(out), JSON.stringify(out));
+  assert.deepEqual(submoduleNames(outs[2]), ["my lib", "a.b"]);
+});
+
+test("only a linked worktree is one, and a repo row's key is owner/repo under src", () => {
+  assert.equal(linkedWorktree({ gitDir: "/r/.git/worktrees/x", common: "/r/.git" }), true);
+  assert.equal(linkedWorktree({ gitDir: "/r/.git", common: "/r/.git" }), false);
+  assert.equal(linkedWorktree(null), false);
+  assert.equal(srcRepo(`${atlas}/feat-x`, home), "demo/atlas");
+  assert.equal(srcRepo(`${home}/.dotfiles`, home), null);
+});
+
+test("git worktree list gives each worktree's folder and branch, the primary first, and whether its folder is gone", () => {
+  const out = ["worktree /r", "HEAD a1", "branch refs/heads/main", "", "worktree /r-x", "HEAD b2", "branch refs/heads/feat/x", "locked on a disk", "", "worktree /r-d", "HEAD c3", "detached", "locked", "",
+    "worktree /r-p", "HEAD d4", "branch refs/heads/feat/p", "prunable gitdir file points to non-existent location", "", ""].join("\0");
+  assert.deepEqual(worktreeList(out), [
+    { path: "/r", branch: "main", detached: false, locked: null, prunable: false },
+    { path: "/r-x", branch: "feat/x", detached: false, locked: "on a disk", prunable: false },
+    { path: "/r-d", branch: null, detached: true, locked: "", prunable: false },
+    { path: "/r-p", branch: "feat/p", detached: false, locked: null, prunable: true },
+  ]);
+});
+
+const removal = (fields = {}) => ({
+  at: 1, primary: "/r", branch: "feat/x", path: "/r-x", action: "remove", deleteBranch: false, remote: "origin",
+  accept: { changes: false, unmerged: false }, seen: { head: "a1", status: "" }, ...fields,
+});
+
+test("a worktree request with a name that a command could read as an option, or without what the popup saw, is refused", () => {
+  assert.equal(worktreeRequestError(removal()), null);
+  assert.equal(worktreeRequestError(removal({ path: null, deleteBranch: true, seen: { head: "a1" } })), null);
+  assert.equal(worktreeRequestError(removal({ action: "delete-remote", path: null, seen: { remoteHead: "a1" } })), null);
+  for (const [fields, why] of [
+    [{ branch: "-D" }, "not a branch name"], [{ branch: "--yes" }, "not a branch name"], [{ branch: "a..b" }, "not a branch name"], [{ branch: "x y" }, "not a branch name"],
+    [{ action: "prune" }, "unknown action"], [{ primary: "r" }, "no primary checkout"], [{ path: "../x" }, "not a folder"], [{ path: "/r/../x" }, "not a folder"],
+    [{ path: null }, "nothing to remove"], [{ seen: { head: "a1" } }, "no status seen"], [{ seen: { status: "" } }, "no commit seen"],
+    [{ action: "delete-remote", remote: "--all", seen: { remoteHead: "a1" } }, "not a remote name"], [{ action: "delete-remote" }, "no remote commit seen"],
+  ]) assert.equal(worktreeRequestError(removal(fields)), why, JSON.stringify(fields));
+  assert.equal(worktreeRequestError(null), "no request");
+});
+
+// A cleanup request of the popup: one merged worktree and one branch with none.
+const cleanup = (branches = [{ branch: "feat/x", path: "/r-x", seen: { head: "a1", status: "" } }, { branch: "topic", path: null, seen: { head: "b2", status: null } }]) =>
+  ({ at: 1, primary: "/r", action: "cleanup", branches });
+
+test("a cleanup is one remove request per branch, each deleting its branch with no -f or -D, and checked as a remove is", () => {
+  assert.deepEqual(cleanupRemovals(cleanup()), [
+    { at: 1, primary: "/r", branch: "feat/x", path: "/r-x", action: "remove", deleteBranch: true, remote: null, accept: { changes: false, unmerged: false }, seen: { head: "a1", status: "" } },
+    { at: 1, primary: "/r", branch: "topic", path: null, action: "remove", deleteBranch: true, remote: null, accept: { changes: false, unmerged: false }, seen: { head: "b2", status: null } },
+  ]);
+  const smuggled = cleanup([{ branch: "feat/x", path: "/r-x", seen: { head: "a1", status: " M f\n" }, accept: { changes: true, unmerged: true }, deleteBranch: false }]);
+  const [only] = cleanupRemovals(smuggled);
+  assert.deepEqual(removeArgs("/r", only, true), ["-C", "/r", "remove", "--delete-branch", "--foreground", "--format", "json", "--", "/r-x"], "a branch's own accept never reaches wt");
+  assert.equal(worktreeRequestError(cleanup()), null);
+  for (const [req, why] of [
+    [{ ...cleanup(), primary: "r" }, "no primary checkout"],
+    [cleanup([]), "no branches"], [{ ...cleanup(), branches: "feat/x" }, "no branches"],
+    [cleanup([{ branch: "-D", path: null, seen: { head: "a1" } }]), "not a branch name"],
+    [cleanup([{ branch: "feat/x", path: "../x", seen: { head: "a1", status: "" } }]), "not a folder"],
+    [cleanup([{ branch: "feat/x", path: "/r-x", seen: { head: "a1" } }]), "no status seen"],
+    [cleanup([{ branch: "feat/x", path: null }]), "no commit seen"],
+    [cleanup([null]), "not a branch name"],
+  ]) assert.equal(worktreeRequestError(req), why, JSON.stringify(req));
+});
+
+test("a cleanup's toast counts what it removed and names each branch it kept with why", () => {
+  const done = (branch, path, outcome = "deleted") => ({ branch, path, outcome });
+  const kept = (branch, path, reason) => ({ branch, path, reason });
+  assert.deepEqual(cleanupToast([done("feat/a", "/r-a"), done("feat/b", "/r-b")]), { title: "Removed 2 worktrees", body: "Removed feat/a and feat/b", level: "success" });
+  assert.deepEqual(cleanupToast([done("feat/a", "/r-a"), done("feat/b", "/r-b"), kept("feat/c", "/r-c", "an agent works there")]),
+    { title: "Removed 2 worktrees, kept 1", body: "Removed feat/a and feat/b\nKept feat/c: an agent works there", level: "warning" });
+  assert.deepEqual(cleanupToast([done("feat/a", "/r-a"), done("topic", null), done("old", null)]), { title: "Removed 1 worktree and 2 branches", body: "Removed feat/a, topic and old", level: "success" });
+  assert.deepEqual(cleanupToast([done("feat/a", "/r-a", "retained_unmerged")]),
+    { title: "Removed 1 worktree, kept 1", body: "Kept feat/a: its worktree is removed, Worktrunk says unmerged", level: "warning" });
+  assert.deepEqual(cleanupToast([kept("feat/a", "/r-a", "a session is open there"), kept("topic", null, "it changed since the list showed")]),
+    { title: "Removed nothing, kept 2", body: "Kept feat/a: a session is open there\nKept topic: it changed since the list showed", level: "warning" });
+});
+
+test("wt removes with -f only for changes the request accepts and -D only for an unmerged branch it accepts, never with --yes or --no-hooks", () => {
+  const tail = ["--foreground", "--format", "json", "--"];
+  assert.deepEqual(removeArgs("/r", removal(), false), ["-C", "/r", "remove", "--no-delete-branch", ...tail, "/r-x"]);
+  assert.deepEqual(removeArgs("/r", removal(), true), ["-C", "/r", "remove", "--no-delete-branch", ...tail, "/r-x"], "changes without accept.changes take no -f");
+  assert.deepEqual(removeArgs("/r", removal({ accept: { changes: true, unmerged: true } }), false), ["-C", "/r", "remove", "--no-delete-branch", ...tail, "/r-x"], "no -f without changes, no -D while the branch stays");
+  assert.deepEqual(removeArgs("/r", removal({ deleteBranch: true, accept: { changes: true, unmerged: true } }), true), ["-C", "/r", "remove", "--delete-branch", "-f", "-D", ...tail, "/r-x"]);
+  assert.deepEqual(removeArgs("/r", removal({ path: null, deleteBranch: true, accept: { changes: "yes", unmerged: 1 } }), true), ["-C", "/r", "remove", "--delete-branch", ...tail, "feat/x"], "only true accepts");
+  assert.deepEqual(deleteRemoteArgs(true, "origin", "feat/x", "a1"), ["push", "--force-with-lease=refs/heads/feat/x:a1", "--", "origin", ":refs/heads/feat/x"]);
+  assert.deepEqual(deleteRemoteArgs(false, "origin", "feat/x", "a1").slice(0, 2), ["-c", "core.sshCommand=ssh -o BatchMode=yes"]);
+});
+
+test("a request runs only while the engine's fresh read matches what the popup showed and accepts its changes", () => {
+  assert.equal(seenChanged(removal(), { head: "a1", status: "" }), false);
+  assert.equal(seenChanged(removal(), { head: "b2", status: "" }), true, "a moved head");
+  assert.equal(seenChanged(removal(), { head: "", status: "" }), true, "a deleted branch");
+  assert.equal(seenChanged(removal(), { head: "a1", status: " M f\n" }), true, "new changes");
+  assert.equal(seenChanged(removal({ seen: { head: "a1", status: " M f\n" } }), { head: "a1", status: " M f\n" }), true, "changes that accept.changes does not name");
+  assert.equal(seenChanged(removal({ seen: { head: "a1", status: " M f" }, accept: { changes: true } }), { head: "a1", status: " M f\n" }), false);
+  assert.equal(seenChanged(removal({ seen: { head: "a1", status: " M f" }, accept: { changes: true } }), { head: "a1", status: " M f\n?? g\n" }), true, "more changes than accepted");
+  assert.equal(seenChanged(removal(), { head: "a1", status: "", submodules: ["lib"] }), true, "a submodule commit on no remote that the popup did not show");
+  assert.equal(seenChanged(removal({ seen: { head: "a1", status: "", submodules: ["lib"] } }), { head: "a1", status: "", submodules: ["lib"] }), true, "one that accept.submodules does not name");
+  assert.equal(seenChanged(removal({ seen: { head: "a1", status: "", submodules: ["lib"] }, accept: { submodules: true } }), { head: "a1", status: "", submodules: ["lib"] }), false);
+  assert.equal(seenChanged(removal({ seen: { head: "a1", status: "", submodules: ["lib"] }, accept: { submodules: true } }), { head: "a1", status: "", submodules: ["lib", "web"] }), true, "more than accepted");
+  assert.equal(seenChanged(removal(), { head: "a1", status: "", submodules: [] }), false);
+  assert.equal(worktreeRequestError(removal({ seen: { head: "a1", status: "", submodules: "lib" } })), "no submodules seen");
+  const remote = removal({ action: "delete-remote", seen: { remoteHead: "a1" } });
+  assert.equal(seenChanged(remote, { remoteHead: "a1" }), false);
+  assert.equal(seenChanged(remote, { remoteHead: "b2" }), true);
+  assert.equal(seenChanged(remote, { remoteHead: "" }), true);
+});
+
+test("a remote branch goes only when merged or a merged or closed PR ends at its commit, and never while a PR is open", () => {
+  assert.deepEqual(prArgs("feat/x"), ["pr", "list", "--head", "feat/x", "--state", "all", "--json", "number,state,headRefOid", "--limit", "100"]);
+  assert.equal(remoteDeleteBlock([], true, "a1"), null);
+  assert.equal(remoteDeleteBlock([{ number: 3, state: "CLOSED", headRefOid: "a1" }], false, "a1"), null);
+  assert.equal(remoteDeleteBlock([{ number: 3, state: "MERGED", headRefOid: "a1" }], false, "a1"), null);
+  assert.equal(remoteDeleteBlock([{ number: 3, state: "MERGED", headRefOid: "old" }], false, "a1"), "it is not merged and has no closed PR at its commit", "a reused branch name: the PR ended at an older commit");
+  assert.equal(remoteDeleteBlock([{ number: 3, state: "CLOSED" }], false, "a1"), "it is not merged and has no closed PR at its commit", "a PR without its head commit is not sure");
+  assert.equal(remoteDeleteBlock([], false, "a1"), "it is not merged and has no closed PR at its commit");
+  assert.equal(remoteDeleteBlock([{ number: 3, state: "MERGED", headRefOid: "a1" }, { number: 4, state: "OPEN", headRefOid: "a1" }], true, "a1"), "PR #4 is open");
+});
+
+test("each removal names what it removed, and a branch that wt kept is a warning", () => {
+  const out = (outcome) => JSON.stringify([{ kind: "worktree", branch: "feat/x", branch_outcome: outcome }]);
+  assert.equal(removeOutcome(out("deleted")), "deleted");
+  assert.equal(removeOutcome("not json"), null);
+  assert.deepEqual(removedToast(removal(), "not_attempted"), { title: "Removed r-x · branch kept", level: "success" });
+  assert.deepEqual(removedToast(removal({ deleteBranch: true }), "deleted"), { title: "Removed feat/x and its branch", level: "success" });
+  assert.deepEqual(removedToast(removal({ deleteBranch: true }), "retained_unmerged"), { title: "Removed r-x · branch kept", body: "Worktrunk kept feat/x: unmerged.", level: "warning" });
+  assert.deepEqual(removedToast(removal({ path: null, deleteBranch: true }), "deleted"), { title: "Deleted branch feat/x", level: "success" });
+  assert.equal(removedToast(removal({ path: null, deleteBranch: true }), "retained_unmerged").level, "warning");
+  assert.equal(worktreeLabel(removal({ action: "delete-remote" })), "origin/feat/x");
+  assert.equal(wtError({ stderr: "▲ x\n✗ Cannot remove worktree: feat/z has uncommitted changes\n  ?? u\n", stdout: "" }), "Cannot remove worktree: feat/z has uncommitted changes");
+  assert.equal(needsApproval({ stderr: "✗ Cannot prompt for approval in non-interactive environment" }), true);
+});
+
+test("a remove closes the spaces whose terminals are all in the worktree, and none when one also has a terminal elsewhere", () => {
+  const sp = [
+    { id: "s1", name: "Fix", machine: null, tabs: [{ id: "s1-t" }] },
+    { id: "s2", name: "Other", machine: null, tabs: [{ id: "s2-t" }] },
+    { id: "s3", name: "Far", machine: "box", tabs: [{ id: "s3-t" }] },
+  ];
+  const ps = [
+    { tab: "s1-t", terminal: "t1", cwd: "/r-x" }, { tab: "s1-t", terminal: "t2", cwd: "/r-x/web" }, { tab: "s1-t", terminal: null, cwd: null },
+    { tab: "s2-t", terminal: "t3", cwd: "/r-xy" }, { tab: "s3-t", terminal: "t4", cwd: "/r-x" },
+  ];
+  assert.deepEqual(spacesIn(sp, ps, "/r-x"), { close: [{ id: "s1", terminals: ["t1", "t2"] }], blocker: null });
+  assert.deepEqual(spacesIn(sp, [...ps, { tab: "s1-t", terminal: "t5", cwd: "/r" }], "/r-x"), { close: [], blocker: { space: "Fix", cwd: "/r" } });
+});
+
+test("a checkout with changes to tracked files shows the changes dot after its counts, and says so", () => {
+  const git = { branch: "main", upstream: "origin/main", gone: false, behind: 3, ahead: 1, dirty: true };
+  assert.deepEqual(checkoutParts(git, false), ["counts", "changes"]);
+  assert.deepEqual(checkoutParts(git, true), ["alert", "changes"], "an alert takes the counts' place, not the dot's");
+  assert.deepEqual(checkoutParts({ ...git, dirty: false }, false), ["counts"]);
+  assert.deepEqual(checkoutParts({ ...git, ahead: 0, behind: 0, dirty: null }, false), [], "no dot while the read failed");
+  assert.deepEqual(rowLanes("checkout", { inline: true, parts: ["herd", ...checkoutParts(git, false)] }).status, ["counts", "changes", "herd"]);
+  assert.equal(placeLabel("main", "main", git), "main, 1 to push, 3 to pull, uncommitted changes");
+});
+
+test("a row's kind follows its machine, folder and git", () => {
+  assert.equal(placeKind({ machine: "studio", path: "/w" }, null), "remote");
+  assert.equal(placeKind({ machine: "studio", path: null }, null), "space");
+  assert.equal(placeKind({ machine: "", path: null }, null), "space");
+  assert.equal(placeKind({ machine: "", path: "/w" }, { branch: "main" }), "checkout");
+  assert.equal(placeKind({ machine: "", path: "/w" }, null), "folder");
+  assert.equal(placeKind({ machine: "", path: "/w" }, undefined), "folder");
+});
+
+test("a place row's menu loads Stash and Pop facts unless its folder is outside git", () => {
+  const x = { path: "/w" };
+  assert.equal(factsPath(x, null), null, "a folder outside git loads none");
+  assert.equal(factsPath(x, undefined), "/w", "a checkout not read yet loads them, for when its read lands");
+  assert.equal(factsPath(x, { branch: "main" }), "/w");
+});
+
+test("a focused session, sub-agent or saved session shows its \"…\" as a hovered one does, and focus shows no inline actions", () => {
+  const show = (kind, opts) => {
+    const { actions, more } = rowLanes(kind, opts);
+    return { actions, more };
+  };
+  for (const kind of ["session", "kid", "saved"]) {
+    assert.deepEqual(show(kind, { inline: true, focused: true }), { actions: [], more: true }, kind);
+  }
+  assert.deepEqual(show("checkout", { inline: true, focused: true }), { actions: [], more: true });
+  assert.deepEqual(show("space", { inline: true, focused: true }), { actions: [], more: false });
+});
+
+test("the popup gets each session in a local folder and each working or blocked agent there", () => {
+  const { items } = sidebar([
+    agent("Lead", main, { status: "working" }),
+    agent("Idle", `${atlas}/feat-x`, { branch: "feat/x", status: "idle" }),
+    agent("Far", main, { machine: "box", status: "working" }),
+    space("e", [], { name: "empty" }),
+  ], [{ address: "K", parent: "Lead-t0", state: "live", name: "worker", status: "error" }]);
+  assert.deepEqual(startContext(items), {
+    sessions: [
+      { path: main, title: "Lead", status: "working", pane: "Lead-p0", space: "Lead" },
+      { path: `${atlas}/feat-x`, title: "Idle", status: "idle", pane: "Idle-p0", space: "Idle" },
+    ],
+    busy: [{ path: main, cwd: main, status: "working", title: "Lead" }, { path: main, cwd: null, status: "blocked", title: "worker" }],
+  });
+  assert.deepEqual(startContext([]), { sessions: [], busy: [] });
+});
+
+test("Copy session ID copies the ID, not a transcript path", () => {
+  const [claude, codex] = savedSessions("r\t/h/.claude/projects/x/0b9c-41.jsonl\tclaude\tdefault\t1m\t/w\tFix\nx\t0194\tcodex\tcodex\t2m\t/w\tReview");
+  assert.equal(sessionId(claude), "0b9c-41");
+  assert.equal(sessionId(codex), "0194");
+});
+
+// A Claude session in its own space, in `terminal`.
+const claudeIn = (id, cwd, terminal, props = {}) =>
+  space(id, [[{ cwd, branch: "main", title: id, agent: true, terminal, program: { agent: true, key: "claude", name: "Claude Code" } }]], props);
+const feat = `${atlas}/feat-x`;
+const DAY = 24 * 60 * 60_000;
+// A recently closed record of the session `id`, closed at `at`.
+const closedRec = (id, at, { repo = "demo/atlas", path = main } = {}) => ({
+  id, kind: "r", target: `${home}/.claude/projects/x/${id}.jsonl`, tool: "claude", profile: "default",
+  title: id, folder: path, path, repo, checkout: path.split("/").pop(), at,
+});
+
+// A Codex session in its own space, in `terminal`.
+const codexIn = (id, cwd, terminal, props = {}) =>
+  space(id, [[{ cwd, branch: "main", title: id, agent: true, terminal, program: { agent: true, key: "codex", name: "Codex" } }]], props);
+
+test("a session closes when its terminal runs its agent in no space, not when it moves to another space", () => {
+  const agy = space("Plan", [[{ cwd: main, title: "Plan", agent: true, terminal: "t3", program: { agent: true, key: "antigravity", name: "Antigravity" } }]]);
+  const first = liveSessions(run([claudeIn("Fix", feat, "t1"), codexIn("Audit", feat, "t2"), agy, agent("Other", main)]), new Map([["t2", 500]]));
+  assert.deepEqual([...first.values()], [
+    { terminal: "t1", tool: "claude", title: "Fix", cwd: feat, path: feat, repo: "demo/atlas", checkout: "feat-x", activeAt: null },
+    { terminal: "t2", tool: "codex", title: "Audit", cwd: feat, path: feat, repo: "demo/atlas", checkout: "feat-x", activeAt: 500 },
+    { terminal: "t3", tool: "agy", title: "Plan", cwd: main, path: main, repo: "demo/atlas", checkout: "main", activeAt: null },
+  ], "only local Claude, Codex and agy sessions are followed, each with when its state last changed");
+  assert.equal(liveSessions(run([claudeIn("Far", "/w", "t9", { machine: "studio" })])).size, 0, "a remote one is not followed");
+  let { tracked, gone } = trackSessions(null, first);
+  assert.deepEqual(gone, [], "the first render, as after a mod reload, closes none");
+  Object.assign(tracked.get("t1"), { id: "s1", home: `${home}/.claude`, folder: feat, tried: true });
+  ({ tracked, gone } = trackSessions(tracked, liveSessions(run([claudeIn("Elsewhere", feat, "t1")]))));
+  assert.deepEqual(gone.map((s) => s.terminal), ["t2", "t3"], "a session that moved to another space keeps its terminal");
+  assert.deepEqual([tracked.get("t1").id, tracked.get("t1").folder, tracked.get("t1").tried], ["s1", feat, true], "and its session ID and folder");
+  assert.deepEqual(trackSessions(tracked, liveSessions(run([space("Fix", [[{ cwd: feat, terminal: "t1" }]])]))).gone.map((s) => [s.terminal, s.id]), [["t1", "s1"]], "its agent exited, its shell stays");
+  assert.deepEqual(trackSessions(tracked, liveSessions(run([]))).gone.map((s) => s.id), ["s1"], "its space closed");
+});
+
+test("a Claude's session ID is read again after each change of its state, as after a /clear", () => {
+  const live = (at) => liveSessions(run([claudeIn("Fix", feat, "t1"), codexIn("Audit", feat, "t2")]), new Map([["t1", at], ["t2", at]]));
+  let { tracked } = trackSessions(null, live(100));
+  for (const s of tracked.values()) Object.assign(s, { id: s.tool === "claude" ? "s1" : "c1", tried: true, idAt: 150 });
+  ({ tracked } = trackSessions(tracked, live(100)));
+  assert.deepEqual([...tracked.values()].map((s) => [s.id, s.tried, s.idAt]), [["s1", true, 150], ["c1", true, 150]], "no change, no read");
+  ({ tracked } = trackSessions(tracked, live(200)));
+  assert.deepEqual([...tracked.values()].map((s) => [s.id, s.tried, s.idAt, s.activeAt]), [["s1", false, 150, 200], ["c1", true, 150, 200]], "a Claude's changed state reads its ID again; a Codex's is in its arguments");
+});
+
+test("the session lookup names a Claude's session ID, and a resumed Codex's or agy's ID from its arguments", () => {
+  const ids = sessionIds([
+    `t1\targv\tclaude\t--resume\told`, `t1\tclaude\t${home}/.claude-reserve\ts1\t${feat}`, `t2\tclaude\t${home}/.claude\t\t${feat}`, "t3\tclaude\tnot-a-home\ts3\t/w",
+    "t4\targv\tcodex\t--no-daemon\tresume\tc1", "t5\targv\t/opt/bin/agy\t--conversation\ta1", "t6\targv\tcodex\t--no-daemon", "t7\targv\tcodex\tresume\t--last", "short", "",
+  ].join("\n"));
+  assert.deepEqual([...ids], [
+    ["t1", { id: "s1", home: `${home}/.claude-reserve`, folder: feat }],
+    ["t4", { id: "c1", home: null, folder: null }],
+    ["t5", { id: "a1", home: null, folder: null }],
+  ]);
+});
+
+test("a closed Claude session is kept as the saved session workbench lists in its own Claude home", () => {
+  const older = Array.from({ length: 11 }, (_, i) => `r\t${home}/.claude/projects/x/o${i}.jsonl\tclaude\tdefault\t1h\t${feat}\tOld ${i}`);
+  const others = [`x\ts1\tcodex\tcodex\t1m\t${feat}\tA Codex thread`, `r\t${home}/.claude/projects/x/s1.jsonl\tclaude\tdefault\t1m\t${feat}\tIn another home`];
+  const own = `r\t${home}/.claude-reserve/projects/x/s1.jsonl\tclaude\treserve\t1m\t${feat}\t`;
+  const snap = { id: "s1", tool: "claude", home: `${home}/.claude-reserve`, folder: feat, title: "Fix login", path: feat, repo: "demo/atlas", checkout: "feat-x" };
+  assert.equal(closedRow([...older, ...others].join("\n"), snap), null, "not while workbench does not list it, as while it runs");
+  assert.equal(closedRow(`r\t${home}/.claude/projects/x/n.jsonl\tclaude\tdefault\t0m\t${feat}\tNew`, { ...snap, id: null }), null, "a Claude without its ID is never guessed");
+  assert.equal(closedRow([...older, ...others, own.replace("\t1m\t", "\t10m\t")].join("\n"), snap)?.target, `${home}/.claude-reserve/projects/x/s1.jsonl`, "one idle for 10 minutes before it closed");
+  assert.equal(closedRow([...older, ...others, own].join("\n"), { ...snap, idAt: 900, activeAt: 1000 }), null, "not with an ID read before its last state change, as the old ID right after a /clear");
+  assert.equal(closedRow([...older, ...others, own].join("\n"), { ...snap, idAt: 1000, activeAt: 1000 })?.target, `${home}/.claude-reserve/projects/x/s1.jsonl`, "an ID read after it is trusted");
+  const row = closedRow([...older, ...others, own].join("\n"), snap);
+  assert.equal(row?.target, `${home}/.claude-reserve/projects/x/s1.jsonl`, "found past the ten that Saved sessions shows");
+  const record = closedRecord(row, snap, 1000);
+  assert.deepEqual(record, {
+    id: "s1", kind: "r", target: `${home}/.claude-reserve/projects/x/s1.jsonl`, tool: "claude", profile: "reserve",
+    title: "Fix login", folder: feat, path: feat, repo: "demo/atlas", checkout: "feat-x", at: 1000,
+  }, "an untitled saved session keeps its live title");
+  assert.deepEqual(resumeArgs(record), ["workbench", "--here", "--session", `${home}/.claude-reserve/projects/x/s1.jsonl`]);
+});
+
+test("a closed Codex or agy session is the one of its tool listed as active when it last changed state, never a guess", () => {
+  const now = 100 * 60_000;
+  // Active `m` minutes and 20 s before `now`, as workbench gives it: "<m>m".
+  const minutesAgo = (m) => now - m * 60_000 - 20_000;
+  const row = (id, age, { tool = "codex", profile = "codex-reserve", title = id } = {}) => [tool === "agy" ? "a" : "x", id, tool, profile, age, feat, title].join("\t");
+  const snap = { id: null, tool: "codex", cwd: feat, folder: null, title: "Audit", path: feat, repo: "demo/atlas", checkout: "feat-x", activeAt: minutesAgo(1) };
+  const listing = [row("c1", "1m"), row("c2", "5m"), row("c0", "12m"), row("c9", "2h"), row("r1", "0m", { tool: "claude", profile: "default" })].join("\n");
+  const match = closedRow(listing, snap, new Set(), [], now);
+  assert.equal(match?.target, "c1", "the Codex thread listed as active when the closed session last changed state");
+  const record = closedRecord(match, snap, 1000);
+  assert.deepEqual([record.id, record.kind, record.profile, record.folder, record.title], ["c1", "x", "codex-reserve", feat, "c1"]);
+  assert.deepEqual(resumeArgs(record), ["workbench", "--here", "--session", "c1", "--codex-reserve"]);
+  assert.equal(closedRow(listing, { ...snap, activeAt: minutesAgo(12) }, new Set(), [], now)?.target, "c0", "one idle for 12 minutes before it closed");
+  assert.equal(closedRow(listing, { ...snap, activeAt: minutesAgo(5) }, new Set(["c2"]), [], now), null, "a recorded or live one is not it");
+  assert.equal(closedRow(listing, { ...snap, activeAt: minutesAgo(3) }, new Set(), [], now), null, "another session's activity, not its own, is not it");
+  assert.equal(closedRow(listing, { ...snap, activeAt: now - 2 * 60 * 60_000 }, new Set(), [], now), null, "an age in hours is too coarse to tell");
+  assert.equal(closedRow(listing, { ...snap, activeAt: null }, new Set(), [], now), null, "one whose last state change the sidebar never saw");
+  assert.equal(closedRow("", snap, new Set(), [], now), null, "none listed");
+  assert.equal(closedRow([row("c1", "1m"), row("c3", "2m")].join("\n"), snap, new Set(), [], now), null, "two that fit are not told apart");
+  const others = (live, at = minutesAgo(1)) => closedRow(listing, { ...snap, activeAt: at }, new Set(live.map((s) => s.id).filter(Boolean)), live, now);
+  assert.equal(others([{ terminal: "t6", tool: "codex", cwd: feat, id: null }]), null, "another Codex running there with no known ID could be the one listed");
+  assert.equal(others([{ terminal: "t8", tool: "codex", cwd: `${feat}/web`, id: null }]), null, "a sub-agent's child terminal below the folder counts too");
+  assert.equal(others([{ terminal: "t9", tool: "codex", cwd: null, id: null }]), null, "one whose folder is unknown could be there");
+  assert.equal(others([{ terminal: "t6", tool: "codex", cwd: feat, id: "c2" }], minutesAgo(5)), null, "a resumed one running there is known, so it is not it");
+  assert.equal(others([{ terminal: "t6", tool: "codex", cwd: main, id: null }, { terminal: "t7", tool: "agy", cwd: feat, id: null }])?.target, "c1", "others elsewhere or of another tool do not count");
+  assert.equal(closedRow([row("c5", "1h"), row("c6", "0m")].join("\n"), { ...snap, id: "c5" }, new Set(), [], now)?.target, "c5", "a resumed one is found by its ID");
+  const agy = closedRow([row("a1", "0m", { tool: "agy", profile: "agy" }), row("c1", "0m")].join("\n"), { ...snap, tool: "agy", activeAt: minutesAgo(0) }, new Set(), [], now);
+  assert.deepEqual([agy?.target, agy?.kind], ["a1", "a"]);
+});
+
+test("every live terminal here running Claude, Codex or agy counts as one running there, a sub-agent's child terminal too", () => {
+  const ts = [
+    { address: "t1", state: "live", parent: null, machine: null, cwd: feat, program: { key: "codex" } },
+    { address: "t2", state: "live", parent: "t1", machine: null, cwd: `${feat}/web`, program: { key: "codex" } },
+    { address: "t3", state: "live", parent: null, machine: null, cwd: feat, program: { key: "shell" } },
+    { address: "t4", state: "exited", parent: null, machine: null, cwd: feat, program: { key: "codex" } },
+    { address: "studio/t5", state: "live", parent: null, machine: "studio", cwd: feat, program: { key: "codex" } },
+    { address: "t6", state: "live", parent: null, machine: null, cwd: main, program: { key: "antigravity" } },
+  ];
+  assert.deepEqual(toolTerminals(ts, new Map([["t1", { id: "c1" }]])), [
+    { terminal: "t1", tool: "codex", cwd: feat, id: "c1" },
+    { terminal: "t2", tool: "codex", cwd: `${feat}/web`, id: null },
+    { terminal: "t6", tool: "agy", cwd: main, id: null },
+  ]);
+});
+
+test("the session lookup script reads hc's foreground process and a Claude's config home", () => {
+  const dir = mkdtempSync(join(tmpdir(), "closed-"));
+  try {
+    mkdirSync(join(dir, "bin"));
+    mkdirSync(join(dir, ".claude-reserve/sessions"), { recursive: true });
+    mkdirSync(join(dir, ".claude/sessions"), { recursive: true });
+    const fg = { t1: { pid: 4242, argv: ["claude"] }, t2: { pid: 4343, argv: ["claude"] }, t4: { pid: 4444, argv: ["codex", "--no-daemon", "resume", "c1"] } };
+    writeFileSync(join(dir, "bin/hc"), `#!/bin/sh\ncase "$2" in\n${Object.entries(fg).map(([t, f]) => `${t}) echo '${JSON.stringify({ foreground: f })}' ;;`).join("\n")}\n*) exit 1 ;;\nesac\n`, { mode: 0o755 });
+    writeFileSync(join(dir, ".claude-reserve/sessions/4242.json"), JSON.stringify({ pid: 4242, sessionId: "s1", cwd: feat }));
+    const out = execFileSync("zsh", ["-c", SESSION_IDS, "zsh", "t1", "t2", "t3", "t4"], { env: { ...process.env, HOME: dir, PATH: `${join(dir, "bin")}:${process.env.PATH}` }, encoding: "utf8" });
+    assert.deepEqual([...sessionIds(out)], [
+      ["t1", { id: "s1", home: join(dir, ".claude-reserve"), folder: feat }],
+      ["t4", { id: "c1", home: null, folder: null }],
+    ], "t2 runs no Claude session and t3 is not live");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("recently closed keeps one record per session, 30 per repo, for 7 days, until it is live again", () => {
+  const now = 100 * DAY;
+  let list = addClosed([], closedRec("a", now - 3000), now);
+  list = addClosed(list, closedRec("b", now - 2000), now);
+  list = addClosed(list, closedRec("a", now - 1000), now);
+  assert.deepEqual(list.map((r) => [r.id, r.at]), [["a", now - 1000], ["b", now - 2000]], "newest first, one per session ID");
+  let many = [];
+  for (let i = 0; i < 31; i++) many = addClosed(many, closedRec(`s${i}`, now - 40_000 + i * 1000), now);
+  many = addClosed(many, closedRec("other", now - 50_000, { repo: "demo/setup", path: setup }), now);
+  many = addClosed(many, closedRec("loose", now - 60_000, { repo: null, path: "/w" }), now);
+  assert.equal(many.filter((r) => r.repo === "demo/atlas").length, 30);
+  assert.equal(many.some((r) => r.id === "s0"), false, "the repo's oldest goes");
+  assert.deepEqual(many.filter((r) => r.repo !== "demo/atlas").map((r) => r.id), ["other", "loose"], "other repos and folders keep theirs");
+  assert.deepEqual(keptClosed([closedRec("old", now - 7 * DAY), closedRec("new", now - 7 * DAY + 1), { id: "broken" }, null], now).map((r) => r.id), ["new"]);
+  assert.deepEqual(keptClosed({ not: "a list" }, now), []);
+  assert.deepEqual(addClosed([closedRec("old", now - 8 * DAY)], closedRec("c", now), now).map((r) => r.id), ["c"], "an expired one goes on the next write");
+  assert.deepEqual(dropLive(list, new Set(["a"])).map((r) => r.id), ["b"]);
+});
+
+test("a checkout's and a repo's menu show their recently closed sessions after the starts, a removed folder's off", () => {
+  const now = 100 * DAY, h = 60 * 60_000;
+  const list = keptClosed([
+    ...Array.from({ length: 6 }, (_, i) => ({ ...closedRec(`f${i}`, now - (i + 2) * h, { path: feat }), title: `Feat ${i}` })),
+    { ...closedRec("m", now - 90 * 60_000), title: "Fix login" },
+  ], now);
+  assert.deepEqual(closedIn(list, { path: feat }).map((r) => r.id), ["f0", "f1", "f2", "f3", "f4"], "the 5 newest of the folder");
+  assert.deepEqual(closedIn(list, { repo: "demo/atlas" }).map((r) => r.id), ["m", "f0", "f1", "f2", "f3"], "the 5 newest of the repo");
+  assert.deepEqual(closedIn(list, { repo: "demo/setup" }), []);
+  const checkout = menuRows(withClosed(checkoutItems(null, null, false), closedItems(closedIn(list, { path: main }), { now })));
+  assert.deepEqual(checkout.map((row) => row && (row.header ?? [row.key, row.said, row.action.hint, row.stop])), [
+    ["new", "New session…", "", 0], ["terminal", "Terminal here", "", 1], ["saved", "Saved sessions", "", 2], null,
+    CLOSED_HEADER, ["closed:m", "Fix login", "1h", 3], null,
+    ["copy-path", "Copy path", "", 4], ["copy-name", "Copy name", "", 5],
+  ]);
+  assert.equal(checkout[5].icon, "mods/repo-spaces/history.svg");
+  const repo = withClosed(withActions(repoMenu({ pinned: false })), closedItems(closedIn(list, { repo: "demo/atlas" }).slice(0, 2), { now, repo: true, missing: new Set([feat]) }));
+  assert.deepEqual(repo.slice(0, 8).map((item) => (typeof item === "string" ? item : item?.[1] ?? "|")), ["New session in a checkout…", "New worktree…", "Clean up merged…", "|", "Recently closed", "Fix login", "Feat 0", "|"]);
+  const [fix, removed] = menuRows(repo).filter((row) => row?.key?.startsWith("closed:"));
+  assert.deepEqual([fix.action.enabled, fix.action.hint], [true, "main · 1h"], "a repo's names the checkout");
+  assert.deepEqual([removed.action.enabled, removed.action.hint, removed.said], [false, "folder removed", "Feat 0, folder removed"]);
+  const plain = checkoutItems(null, null, false);
+  assert.equal(withClosed(plain, []), plain, "no group without closed sessions");
 });
 
 test("each tab follows its own checkout and a focused shell leaves its tab's agent selected", () => {
@@ -498,31 +1064,24 @@ test("a checkout's git state reads its branch, upstream and counts", () => {
   assert.equal(gitState("refs/heads/new\n", "").upstream, null, "an unborn branch has no upstream");
 });
 
-test("the count chip shows incoming then outgoing commits, and nothing without counts", () => {
+test("the count chip shows outgoing then incoming commits, and nothing without counts", () => {
   const at = (behind, ahead, more = {}) => ({ branch: "main", detached: false, upstream: "origin/main", gone: false, behind, ahead, ...more });
   assert.deepEqual(countParts(at(3, 0)), ["↓3"]);
-  assert.deepEqual(countParts(at(3, 1)), ["↓3", "↑1"]);
+  assert.deepEqual(countParts(at(3, 1)), ["↑1", "↓3"]);
   assert.deepEqual(countParts(at(0, 1)), ["↑1"]);
   assert.deepEqual(countParts(at(0, 0)), []);
   assert.deepEqual(countParts(at(0, 0, { upstream: null })), []);
   assert.deepEqual(countParts(at(0, 0, { gone: true })), []);
   assert.deepEqual(countParts({ ...at(0, 0), branch: null, detached: true, upstream: null }), []);
   assert.deepEqual(countParts(null), []);
-  assert.equal(countTip(at(3, 1)), "3 commits to pull from origin/main, 1 commit to push, as of the last fetch");
+  assert.equal(countTip(at(3, 1)), "1 commit to push to origin/main, 3 commits to pull, as of the last fetch");
   assert.equal(countTip(at(1, 0)), "1 commit to pull from origin/main, as of the last fetch");
   assert.equal(countTip(at(0, 2)), "2 commits to push to origin/main, as of the last fetch");
 });
 
-test("Fetch and Pull always show outside the rail, and \"…\" from 300 px", () => {
-  assert.deepEqual(sidebarLayout(249), { rail: true, more: false }, "no room for the git group: the rail");
-  assert.deepEqual(sidebarLayout(250), { rail: false, more: false });
-  assert.deepEqual(sidebarLayout(268), { rail: false, more: false }, "the default width: right-click and the palette reach the menu");
-  assert.deepEqual(sidebarLayout(300), { rail: false, more: true });
-});
-
 test("a checkout row's label carries its git summary", () => {
   const git = { branch: "main", detached: false, upstream: "origin/main", gone: false, behind: 3, ahead: 1 };
-  assert.equal(placeLabel("main", "main", git), "main, 3 to pull, 1 to push");
+  assert.equal(placeLabel("main", "main", git), "main, 1 to push, 3 to pull");
   assert.equal(placeLabel("feat-x", "feat/x", { ...git, behind: 0, ahead: 0 }), "feat-x, feat/x");
   assert.equal(placeLabel("feat-x", "feat/x", { ...git, behind: 0, ahead: 0, upstream: null }), "feat-x, feat/x, no upstream branch");
   assert.equal(placeLabel("feat-x", "feat/x", { ...git, behind: 0, ahead: 0, gone: true }), "feat-x, feat/x, upstream branch deleted");
@@ -674,7 +1233,7 @@ test("Pull's state and words follow the checkout's counts, upstream and strategy
   assert.equal(act({ ahead: 1 }).pull.tip, "Nothing to pull as of last fetch · 1 to push");
   assert.deepEqual(look(act({ behind: 3, ahead: 1 }).pull), [true, false, "Pull 3 commits from origin/main", "↓3"]);
   assert.deepEqual(look(act({ behind: 3, ahead: 1 }, { config: { ...defaults, ffOnly: true } }).pull),
-    [false, false, "Can't fast-forward: 1 local commit isn't on origin/main. Change the pull strategy in Git settings.", "can't fast-forward"]);
+    [false, false, "Can't fast-forward: 1 local commit isn't on origin/main. Change the pull strategy in the Git dialog.", "can't fast-forward"]);
   assert.deepEqual(look(act({ upstream: null, branch: "feat-x" }).pull), [false, false, "feat-x has no upstream branch", "no upstream"]);
   assert.deepEqual(look(act({ upstream: "origin/feat-x", gone: true }).pull), [false, false, "origin/feat-x was deleted upstream", "upstream deleted"]);
   assert.deepEqual(look(act({ branch: null, detached: true, upstream: null }).pull), [false, false, "Detached HEAD: not on a branch", "detached HEAD"]);
@@ -700,7 +1259,7 @@ test("Push, Sync, Stash, Pop and Abort say why they are off", () => {
   assert.equal(act({}).push.hint, "nothing to push");
   assert.equal(act({ ahead: 1, behind: 2 }).push.hint, "pull first");
   assert.equal(act({ ahead: 1, upstream: null }).push.hint, "no upstream");
-  assert.deepEqual(look(act({ ahead: 1, behind: 2 }).sync), [true, false, "Pull from origin/main, then push if the pull works", "↓2 ↑1"]);
+  assert.deepEqual(look(act({ ahead: 1, behind: 2 }).sync), [true, false, "Pull from origin/main, then push if the pull works", "↑1 ↓2"]);
   assert.equal(act({ upstream: null }).sync.enabled, false);
   assert.equal(act({}, { facts: { dirty: false, stash: "" } }).stash.hint, "clean");
   assert.equal(act({}, { facts: null }).stash.hint, "checking");
@@ -719,7 +1278,7 @@ test("Push, Sync, Stash, Pop and Abort say why they are off", () => {
 });
 
 test("the menu's header names the branch, its upstream, its counts and the last fetch", () => {
-  assert.equal(menuHeader(checkout({ behind: 3, ahead: 1 }), "12 min ago"), "main → origin/main · ↓3 ↑1 · fetched 12 min ago");
+  assert.equal(menuHeader(checkout({ behind: 3, ahead: 1 }), "12 min ago"), "main → origin/main · ↑1 ↓3 · fetched 12 min ago");
   assert.equal(menuHeader(checkout({ branch: "feat-x", upstream: null }), null), "feat-x · no upstream");
   assert.equal(menuHeader(checkout({ upstream: "origin/x", gone: true }), null), "main · upstream deleted");
   assert.equal(menuHeader(checkout({ branch: null, detached: true, upstream: null }), null), "Detached HEAD");
@@ -733,16 +1292,19 @@ test("the confirm lists the working and blocked agents of the checkout, and only
   assert.equal(shownPlace(items, place.entries[1].kids[0]), place, "a shown sub-agent is in its session's checkout");
   assert.equal(placeAt(items, "/nowhere"), null);
   const agents = liveAgents(place);
-  assert.deepEqual(agents, [{ path: main, status: "working", title: "A" }, { path: main, status: "blocked", title: "Update docs" }]);
+  assert.deepEqual(agents, [{ path: main, cwd: main, status: "working", title: "A" }, { path: main, cwd: null, status: "blocked", title: "Update docs" }]);
   const git = checkout({ behind: 3 });
   assert.deepEqual(confirmText("pull", { label: "main", shownPath: "~/.local/src/demo/atlas/main", git, config: defaults, agents }), {
     title: "Pull into main while 2 agents work there?",
-    detail: "Merges 3 commits from origin/main into ~/.local/src/demo/atlas/main. Files can change under: ◐ A, × Update docs. Agents may act on what they read before the pull.",
+    detail: "Merges 3 commits from origin/main into ~/.local/src/demo/atlas/main.",
+    lines: ["◐ A", "× Update docs"],
+    verb: "Pull anyway",
+    destructive: false,
   });
   assert.equal(confirmText("stash", { label: "main", shownPath: "~/x", git, config: defaults, agents: agents.slice(0, 1) }).title, "Stash the changes in main while 1 agent works there?");
   assert.match(confirmText("pull", { label: "main", shownPath: "~/x", git, config: { ...defaults, rebase: true }, agents }).detail, /^Rebases onto 3 commits/);
   assert.match(confirmText("sync", { label: "main", shownPath: "~/x", git, config: { ...defaults, rebase: true }, agents }).detail, /^Rebases onto 3 commits from origin\/main into ~\/x, then pushes\./);
-  assert.deepEqual(liveAgents(placeAt(items, setup)), [{ path: setup, status: "blocked", title: "C" }]);
+  assert.deepEqual(liveAgents(placeAt(items, setup)), [{ path: setup, cwd: setup, status: "blocked", title: "C" }]);
 });
 
 test("pull, push and sync toast what they moved; other operations stay quiet", () => {
@@ -889,7 +1451,10 @@ test("in scratch repos, the operations' argv pull, push, stash, pop and leave a 
 // below with their own HOME and git config, files are real files, a folder
 // watch fails at once, as one that the app drops, and notify and openOverlay
 // only record what they get.
-const app = { env: null, home: null, notes: [], overlays: [], shared: new Map() };
+const warningIcon = "mods/repo-spaces/toast-warning.svg";
+// A sidebar row at `path` with one working agent, whose live folder is `cwd`.
+const working = (path, cwd = path) => ({ place: { path, machine: "", label: "main", entries: [{ status: "working", title: "Fix", kids: [], cwd }] } });
+const app = { env: null, home: null, notes: [], overlays: [], runs: [], starts: [], shared: new Map() };
 globalThis.herdrStandIn = {
   exec: (command, args = [], { cwd, timeout } = {}) => new Promise((resolve, reject) => {
     execFile(command, args, { cwd, env: app.env, timeout, encoding: "utf8", maxBuffer: 1 << 24 }, (e, stdout, stderr) => {
@@ -914,35 +1479,49 @@ globalThis.herdrStandIn = {
   openOverlay: (spec) => { app.overlays.push(spec); return "overlay"; },
   props: () => ({ overlay: "popup" }),
   closeOverlay: (id) => { app.closed = id; },
-  run: (command, args) => app.launches.push([command, args]),
+  run: (command, args) => { app.runs.push([command, args]); },
+  panes: () => [],
+  terminals: () => [],
   home: () => app.home,
   checking: () => false,
   window: () => ({ active: true, visible: true }),
   shared: (key) => app.shared.get(key) ?? null,
   setShared: (key, value) => app.shared.set(key, value),
+  settings: () => ({}),
   spaces: () => [],
+  machines: () => [],
+  agents: () => [],
+  focused: () => null,
 };
 const standIn = Object.keys(globalThis.herdrStandIn).map((name) => `export const ${name} = (...a) => globalThis.herdrStandIn.${name}(...a);`).join("\n");
 const host = `
   ${standIn}
   export class View {}
-  export const image = null, v_flex = null, Popup = null, ScrollHandle = null;
+  export const image = null, ScrollHandle = null;
   export const InputState = null, Input = null, v_virtual_list = null, VirtualListScrollHandle = null, Scrollbar = null;
-  export const div = () => Button.new(), h_flex = div;
-  export const svg = (src) => Object.assign(div(), { src });
-  export const Button = { new() {
-    return new Proxy([], { get: (button, key, self) => key in button ? button[key] : (arg, fn) => {
-      if (key === "when" && arg) return fn(self);
-      if (key === "children") button.push(...arg);
-      if (key === "child") button.push(arg);
-      if (key === "on_click") button.click = arg;
-      if (key === "accessibility_label") button.label = arg;
-      if (key === "tooltip") button.tip = arg;
+  export const div = () => new Proxy([], {
+    get: (row, key, self) => key in row ? row[key] : (arg, handler) => {
+      if (key === "id") row.id = arg;
+      if (key === "child") row.push(arg);
+      if (key === "on_click") row.click = arg;
+      if (key === "tooltip") row.tip = arg;
+      if (key === "accessibility_label") row.label = arg;
+      if (key === "on_key_down") row.keyDown = arg;
+      if (key === "focus") row.ring = arg;
+      if (key === "text_color") row.color = arg;
+      if (key === "children") row.kids = arg;
+      if (key === "on_mouse_up") row.releases = { ...row.releases, [arg]: [...(row.releases?.[arg] ?? []), handler] };
+      if (key === "on_mouse_move") row.moves = [...(row.moves ?? []), arg];
+      if (key === "on_mouse_down") row.presses = { ...row.presses, [arg]: [...(row.presses?.[arg] ?? []), handler] };
       return self;
-    } });
-  } };
-  export const machines = null, panes = null, terminals = null, theme = null, layout = null, nextCommand = null, keys = null, knownAgents = null;
+    },
+  });
+  export const h_flex = div, v_flex = div, svg = (src) => Object.assign(div(), { src }), Button = { new: div }, Popup = { new: div };
+  export const theme = null, layout = null, nextCommand = null, keys = null, knownAgents = null;
 `;
+// The view's localStorage, which Node has only behind a flag.
+const storage = new Map();
+globalThis.localStorage = { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, String(value)) };
 registerHooks({
   resolve: (name, ctx, next) => ["gpui-kit", "gpui-base", "herdr"].includes(name)
     ? { url: `data:text/javascript,${encodeURIComponent(host)}`, shortCircuit: true } : next(name, ctx),
@@ -950,6 +1529,7 @@ registerHooks({
 const { GitEngine, factsOf } = await import("../herdr-app/mods/repo-spaces/git.js");
 const { default: RepoSpaces } = await import("../herdr-app/mods/repo-spaces/main.js");
 const { default: RepoStart } = await import("../herdr-app/mods/repo-start/main.js");
+const { RowFocus } = await import("../herdr-app/mods/repo-spaces/focus.js");
 
 // The view's cx as the engine uses it; settle waits until every task, also
 // those that tasks started, has ended, and throws the first failure.
@@ -962,11 +1542,24 @@ function context() {
       tasks.push(task);
       return task;
     },
+    // Lets the other tasks run; a test that needs time to pass moves Date.now.
+    sleep: () => new Promise((resolve) => setImmediate(resolve)),
     async settle() {
       while (tasks.length) for (const r of await Promise.allSettled(tasks.splice(0))) if (r.status === "rejected") throw r.reason;
     },
   };
   return cx;
+}
+
+// Runs `fn` with the herdr stand-in `name` replaced by `standIn`.
+async function withStandIn(name, standIn, fn) {
+  const original = globalThis.herdrStandIn[name];
+  globalThis.herdrStandIn[name] = standIn;
+  try {
+    return await fn();
+  } finally {
+    globalThis.herdrStandIn[name] = original;
+  }
 }
 
 async function testAsync(name, fn) {
@@ -991,14 +1584,14 @@ test("Spaces shows a matching branch once and keeps full titles for live and sav
   ]);
   const checkout = view.items[0].group.places[1];
   const list = savedSessions(`x\tid\tcodex\tcodex\t1h\t${path}\tSaved work | feat-responsive-web-app`);
-  const panel = new RepoSpaces();
+  const panel = panelOf();
   panel.engine = new GitEngine();
   panel.folded = new Set();
   panel.herds = new Set();
   panel.agents = [];
   panel.eyes = new Set([checkout.key]);
   panel.saved = new Map([[checkout.key, { list, loading: true }]]);
-  const { out } = panel.rows(view.items, view.siblings, view.open, null, true, context(), {});
+  const { out } = panel.rows(view.items, view.siblings, null, true, context(), {});
   const text = out.map((row) => row.flat(Infinity).filter((s) => s && s !== "·"));
   assert.deepEqual(text, [
     ["atlas"], ["main"], ["Debug the displayed issue"], ["main"], ["Action Required | Assess RFC compliance"],
@@ -1007,7 +1600,7 @@ test("Spaces shows a matching branch once and keeps full titles for live and sav
     ["feat-responsive-web-app", "feat/responsive-web-app"], ["Remote | feat-responsive-web-app"],
   ]);
   assert.equal(out[2].tip, "Debug the displayed issue | main");
-  assert.equal(out[5].tip, `${branch}\n${path}`);
+  assert.equal(out[5].tip, `${branch}\n${path}\nHold to copy path`);
   assert.equal(out[6].label, "Review | feature | feat-responsive-web-app");
   assert.equal(out[9].tip, "Resume “Saved work | feat-responsive-web-app”");
   assert.equal(out[9].label, out[9].tip);
@@ -1015,21 +1608,34 @@ test("Spaces shows a matching branch once and keeps full titles for live and sav
   assert.equal(list[0].title, "Saved work | feat-responsive-web-app");
 });
 
-test("an idle pin opens the checkout picker from its row or plus, and offers a new worktree even if previously folded", () => {
-  const panel = new RepoSpaces();
+test("an idle pin opens the checkout picker from its row or inline actions, and offers a new worktree even if previously folded", () => {
+  app.overlays = [];
+  const panel = panelOf();
+  panel.engine = { copyId: "c1" };
   panel.folded = new Set(["demo/atlas"]);
-  const { items, siblings, open } = sidebar([], [], [], [atlasPin]);
-  const { out, activeAt } = panel.rows(items, siblings, open, null, true, context(), {});
+  const { items, siblings } = sidebar([], [], [], [atlasPin]);
+  panel.hovered = items[0].group.id;
+  const { out, activeAt } = panel.rows(items, siblings, null, true, context(), {});
   assert.equal(activeAt, -1);
   assert.equal(out.length, 1);
   const [row] = out;
   assert.equal(row[0].src, "mods/workspace-chrome/pin.svg");
   assert.deepEqual(row.flat(Infinity).filter(Boolean), ["atlas"]);
-  assert.match(row.label, /demo\/atlas/);
-  for (const target of [row, row.at(-1), row.at(-2)]) target.click(null, { stop_propagation() {} });
-  const props = { repo: "demo/atlas", path: main, open: [] };
-  assert.deepEqual(app.overlays.map((o) => [o.mod, o.props]), [
-    ["repo-start", props], ["repo-start", props], ["repo-start", { ...props, step: "branch" }],
+  assert.equal(row.tip, "Choose a checkout of demo/atlas");
+  // The hovered row's inline actions, by their tooltips.
+  const buttons = [];
+  const visit = (el) => {
+    if (!Array.isArray(el)) return;
+    if (Object.hasOwn(el, "tip") && Object.hasOwn(el, "click") && el !== row) buttons.push(el);
+    for (const kid of [...el, ...(Object.hasOwn(el, "kids") ? el.kids : [])]) visit(kid);
+  };
+  visit(row);
+  const byTip = (tip) => buttons.find((button) => button.tip === tip);
+  const cx = { stop_propagation() {} };
+  for (const target of [row, byTip("New session in a checkout…"), byTip("New worktree…")]) target.click(null, cx);
+  const props = { repo: "demo/atlas", path: main };
+  assert.deepEqual(app.overlays.map((o) => [o.mod, o.props.repo, o.props.path, o.props.step]), [
+    ["repo-start", props.repo, props.path, undefined], ["repo-start", props.repo, props.path, undefined], ["repo-start", props.repo, props.path, "branch"],
   ]);
 });
 
@@ -1124,18 +1730,16 @@ await testAsync("pin writes refresh the sidebar without overlapping scans, stale
 
 test("the popup starts local sessions with the installed workbench and remote rows use the remote command", () => {
   app.home = home;
-  app.launches = [];
-  const popup = new RepoStart(), panel = new RepoSpaces(), cx = context();
-  popup.target = { folder: main };
-  popup.rows = [{ profile: { id: "team1" } }, { action: "saved" }];
-  popup.choose(0, cx);
-  popup.choose(1, cx);
-  popup.step = "continue";
-  popup.session = { target: "/h/a.jsonl" };
-  popup.choose(0, cx);
-  panel.placeButtons({ path: "/remote", machine: "box" })[0].start();
+  app.runs = [];
+  const panel = new RepoSpaces(), cx = context();
+  // A popup starts one space, so each start gets its own.
+  const popup = (more = {}) => Object.assign(new RepoStart(), { target: { folder: main }, rows: [{ profile: { id: "team1" } }, { action: "saved" }] }, more);
+  popup().choose(0, cx);
+  popup().choose(1, cx);
+  popup({ step: "continue", session: { target: "/h/a.jsonl" } }).choose(0, cx);
+  panel.placeActions({ path: "/remote", machine: "box", label: "remote" }).new.start();
   const script = `${home}/.local/bin/workbench`;
-  assert.deepEqual(app.launches, [
+  assert.deepEqual(app.runs, [
     ["space.new", { folder: main, machine: "", argv: [script, "--here", "--start", "team1"] }],
     ["space.new", { folder: main, machine: "", argv: [script, "--here"] }],
     ["space.new", { folder: main, machine: "", argv: [script, "--here", "--session", "/h/a.jsonl", "--config", `${home}/.claude-team1`] }],
@@ -1143,13 +1747,486 @@ test("the popup starts local sessions with the installed workbench and remote ro
   ]);
 });
 
+// A sidebar view without init: no row has a focus handle yet.
+function panelOf() {
+  const panel = new RepoSpaces();
+  panel.focus = new RowFocus({ focus() {}, is_focused: () => false });
+  Object.assign(panel, { tracked: null, resolving: false, closed: [], missing: new Set() });
+  return panel;
+}
+
+await testAsync("the sidebar keeps a closed Claude session once workbench lists it, never a moved or live one, and drops it when live again", async () => {
+  storage.clear();
+  const target = `${home}/.claude/projects/x/s1.jsonl`;
+  let listing = `r\t${target}\tclaude\tdefault\t0m\t${feat}\tFix login\n`;
+  const looks = [];
+  const exec = async (_cmd, args) => {
+    if (args[1] === SESSION_IDS) return { code: 0, stdout: args.slice(3).includes("t1") ? `t1\tclaude\t${home}/.claude\ts1\t${feat}\n` : "", stderr: "" };
+    if (args[0] === "-fc") return { code: 0, stdout: "", stderr: "" }; // no folder is gone
+    looks.push(args.at(-1));
+    return { code: 0, stdout: listing, stderr: "" };
+  };
+  await withStandIn("exec", exec, async () => {
+    const panel = panelOf(), cx = context();
+    const open = run([claudeIn("Fix", feat, "t1")]);
+    await withStandIn("machines", () => [{ name: null, layout: "loading" }], () => panel.followClosed(run([]), cx));
+    assert.equal(panel.tracked, null, "nothing is followed before this computer's layout is ready");
+    panel.followClosed(open, cx);
+    await cx.settle();
+    assert.equal(panel.tracked.get("t1").id, "s1");
+    panel.followClosed(run([claudeIn("Elsewhere", feat, "t1")]), cx);
+    await cx.settle();
+    assert.deepEqual([looks, storage.get("repos.closed")], [[], undefined], "a session that moved to another space is not closed");
+    listing = "";
+    panel.followClosed(run([]), cx);
+    await cx.settle();
+    assert.deepEqual([looks, storage.get("repos.closed")], [[feat, feat, feat], undefined], "one that workbench never lists is not kept");
+    panel.followClosed(open, cx);
+    await cx.settle();
+    listing = `r\t${target}\tclaude\tdefault\t0m\t${feat}\tFix login\n`;
+    panel.tracked.set("t2", { terminal: "t2", id: "s1", tried: true });
+    panel.confirmClosed({ ...panel.tracked.get("t1") }, cx);
+    await cx.settle();
+    assert.equal(storage.get("repos.closed"), undefined, "one that is live again in another terminal is not closed");
+    panel.tracked.delete("t2");
+    panel.followClosed(run([]), cx);
+    await cx.settle();
+    const [kept] = JSON.parse(storage.get("repos.closed"));
+    assert.deepEqual([kept.id, kept.target, kept.title, kept.folder, kept.path, kept.repo, kept.checkout], ["s1", target, "Fix login", feat, feat, "demo/atlas", "feat-x"]);
+    panel.engine = { copyId: "c1" };
+    app.runs = [];
+    panel.chooseClosed("closed:s1", [kept], cx);
+    panel.followClosed(open, cx);
+    await cx.settle();
+    assert.deepEqual(JSON.parse(storage.get("repos.closed")), [], "live again, it leaves the list");
+    panel.followClosed(run([]), cx);
+    await cx.settle();
+    panel.reopenLast(cx);
+    await cx.settle();
+    assert.equal(app.runs.length, 2, "reopened, live and closed again, it is offered again");
+  });
+});
+
+await testAsync("the sidebar reads a Claude's session ID again when its state changes, and keeps one idle for minutes under the ID read after that", async () => {
+  storage.clear();
+  let id = "s1", reads = 0, since = Date.now();
+  const listing = [`r\t${home}/.claude/projects/x/s1.jsonl\tclaude\tdefault\t10m\t${feat}\tBefore the clear`, `r\t${home}/.claude/projects/x/s2.jsonl\tclaude\tdefault\t10m\t${feat}\tAfter it`].join("\n");
+  const exec = async (_cmd, args) => {
+    if (args[1] !== SESSION_IDS) return { code: 0, stdout: listing, stderr: "" };
+    reads++;
+    return { code: 0, stdout: `t1\tclaude\t${home}/.claude\t${id}\t${feat}\n`, stderr: "" };
+  };
+  await withStandIn("exec", exec, () => withStandIn("agents", () => [{ address: "t1", since }], async () => {
+    const panel = panelOf(), cx = context();
+    const open = run([claudeIn("Fix", feat, "t1")]);
+    panel.followClosed(open, cx);
+    await cx.settle();
+    panel.followClosed(open, cx);
+    await cx.settle();
+    assert.deepEqual([reads, panel.tracked.get("t1").id], [1, "s1"], "no state change, no read");
+    // A /clear: the state changes, and with it the session, after the last read.
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    id = "s2";
+    since = Date.now();
+    panel.followClosed(open, cx);
+    await cx.settle();
+    assert.deepEqual([reads, panel.tracked.get("t1").id], [2, "s2"]);
+    panel.followClosed(run([]), cx);
+    await cx.settle();
+    assert.deepEqual(JSON.parse(storage.get("repos.closed")).map((r) => r.id), ["s2"], "idle for 10 minutes, kept under the ID read after its last state change");
+    storage.clear();
+    panel.followClosed(open, cx);
+    await cx.settle();
+    await new Promise((resolve) => setTimeout(resolve, 5));
+    id = "s3";
+    since = Date.now();
+    panel.followClosed(open, cx);
+    panel.followClosed(run([]), cx);
+    await cx.settle();
+    assert.equal(storage.get("repos.closed"), undefined, "one closed before its ID was read again is not kept");
+  }));
+});
+
+await testAsync("the sidebar keeps a closed Codex session matched by its last activity, and drops it once it runs resumed", async () => {
+  storage.clear();
+  let listing = "", argv = "codex\t--no-daemon";
+  const exec = async (_cmd, args) => {
+    if (args[1] === SESSION_IDS) return { code: 0, stdout: args.slice(3).map((t) => `${t}\targv\t${t === "t5" ? argv : "codex\t--no-daemon"}\n`).join(""), stderr: "" };
+    return { code: 0, stdout: listing, stderr: "" };
+  };
+  // When each one's state last changed: Fresh in the minute before last, the others just now.
+  const agents = () => ["t5", "t6", "t7", "t8"].map((address) => ({ address, since: Date.now() - (address === "t7" ? 80_000 : 20_000) }));
+  await withStandIn("exec", exec, () => withStandIn("agents", agents, async () => {
+    const panel = panelOf(), cx = context();
+    panel.followClosed(run([codexIn("Audit", feat, "t5"), codexIn("Review", feat, "t6")]), cx);
+    await cx.settle();
+    listing = `x\tc1\tcodex\tcodex-reserve\t0m\t${feat}\tAudit the API\n`;
+    panel.followClosed(run([codexIn("Review", feat, "t6")]), cx);
+    await cx.settle();
+    assert.equal(storage.get("repos.closed"), undefined, "not while another Codex runs there that could be the one listed");
+    panel.followClosed(run([]), cx);
+    await cx.settle();
+    const [kept] = JSON.parse(storage.get("repos.closed"));
+    assert.deepEqual([kept.id, kept.kind, kept.profile, kept.title, kept.folder, kept.checkout], ["c1", "x", "codex-reserve", "Audit the API", feat, "feat-x"]);
+    argv = "codex\t--no-daemon\tresume\tc1";
+    panel.followClosed(run([codexIn("Audit", feat, "t5")]), cx);
+    await cx.settle();
+    assert.deepEqual(JSON.parse(storage.get("repos.closed")), [], "resumed, it leaves the list");
+    panel.followClosed(run([codexIn("Audit", feat, "t5"), codexIn("Fresh", feat, "t7")]), cx);
+    await cx.settle();
+    localStorage.setItem("repos.closed", JSON.stringify([{ ...kept, id: "c0", target: "c0", at: Date.now() - 60_000 }]));
+    listing = `x\tc0\tcodex\tcodex\t0m\t${feat}\tKept before\nx\tc2\tcodex\tcodex\t1m\t${feat}\tFresh work\n`;
+    panel.followClosed(run([codexIn("Audit", feat, "t5")]), cx);
+    await cx.settle();
+    assert.deepEqual(JSON.parse(storage.get("repos.closed")).map((r) => r.id), ["c2", "c0"], "an already recorded session is not it");
+    panel.followClosed(run([codexIn("Audit", feat, "t5"), codexIn("Child", feat, "t8")]), cx);
+    await cx.settle();
+    listing = `x\tc3\tcodex\tcodex\t0m\t${feat}\tA sub-agent's thread\n`;
+    const child = [{ address: "t9", state: "live", parent: "t5", machine: null, cwd: `${feat}/web`, program: { key: "codex" } }];
+    await withStandIn("terminals", () => child, async () => {
+      panel.followClosed(run([codexIn("Audit", feat, "t5")]), cx);
+      await cx.settle();
+    });
+    assert.deepEqual(JSON.parse(storage.get("repos.closed")).map((r) => r.id), ["c2", "c0"], "not while a sub-agent's child terminal, which the sidebar does not follow, runs Codex there");
+  }));
+});
+
+await testAsync("a closed session reopens as a saved session does, from its menu item or the palette, unless its folder is gone", async () => {
+  storage.clear();
+  app.home = home;
+  app.runs = [];
+  app.notes = [];
+  let gone = "";
+  const exec = async () => ({ code: 0, stdout: gone, stderr: "" });
+  await withStandIn("exec", exec, async () => {
+    const copy = (copyId) => Object.assign(panelOf(), { engine: { copyId } });
+    // A copy that runs a later palette command, after the last one's claim.
+    const later = (copyId) => { storage.delete("repos.reopen"); return copy(copyId); };
+    const panel = copy("c1"), cx = context();
+    panel.reopenLast(cx);
+    copy("c0").reopenLast(cx);
+    await cx.settle();
+    assert.deepEqual(app.notes.map((n) => [n.title, n.level]), [["No recently closed session", "info"]], "one command, which every shown copy gets, says so once");
+    const record = { ...closedRec("s1", Date.now() - 60_000, { path: feat }), title: "Fix login" };
+    const older = { ...closedRec("s0", Date.now() - 120_000, { path: feat }), title: "Older" };
+    const resume = (r) => ["space.new", { folder: feat, machine: "", argv: [`${home}/.local/bin/workbench`, "--here", "--session", r.target] }];
+    localStorage.setItem("repos.closed", JSON.stringify([record]));
+    assert.equal(panel.chooseClosed("copy-path", [record], cx), false, "another item is the menu's own");
+    assert.equal(panel.chooseClosed("closed:s1", [record], cx), true);
+    assert.deepEqual(app.runs, [resume(record)]);
+    panel.reopenLast(cx);
+    await cx.settle();
+    assert.deepEqual([app.runs.length, app.notes.length], [1, 2], "a resumed one does not reopen twice");
+    app.runs = [];
+    localStorage.setItem("repos.closed", JSON.stringify([record, older]));
+    const one = later("c2");
+    one.reopenLast(cx);
+    one.reopenLast(cx);
+    await cx.settle();
+    assert.deepEqual(app.runs, [resume(record), resume(older)], "two runs in one copy resume the newest once, then the next");
+    app.runs = [];
+    localStorage.setItem("repos.closed", JSON.stringify([record, older]));
+    const [first, second] = [later("c3"), copy("c4")];
+    first.reopenLast(cx);
+    second.reopenLast(cx);
+    await cx.settle();
+    assert.deepEqual(app.runs, [resume(record)], "the one command, which every shown copy gets, resumes once");
+    app.runs = [];
+    localStorage.setItem("repos.closed", JSON.stringify([{ ...record, reopened: { by: "c3", at: Date.now() - 301_000 } }]));
+    later("c7").reopenLast(cx);
+    await cx.settle();
+    assert.deepEqual(app.runs, [resume(record)], "a resume that never went live within 5 minutes is offered again");
+    localStorage.setItem("repos.closed", JSON.stringify([record]));
+    gone = `${feat}\n`;
+    later("c5").reopenLast(cx);
+    await cx.settle();
+    assert.deepEqual(app.notes.at(-1), { title: "Can't reopen “Fix login”: folder removed", body: feat, level: "warning", icon: warningIcon });
+    assert.deepEqual([app.runs.length, JSON.parse(storage.get("repos.closed"))], [1, [record]], "a removed folder leaves the record offered");
+    await withStandIn("exec", async () => { throw new Error("spawn zsh ENOENT"); }, async () => {
+      later("c8").reopenLast(cx);
+      await cx.settle();
+    });
+    assert.deepEqual(app.notes.at(-1), { title: "Couldn't reopen “Fix login”", body: "spawn zsh ENOENT", level: "error" }, "a folder check that fails says so");
+    const fresh = copy("c6");
+    fresh.openMenu("repo-demo/atlas", cx, null, [feat]);
+    await cx.settle();
+    assert.deepEqual([...fresh.missing], [feat], "a menu with closed sessions finds the removed folders");
+  });
+});
+
+test("a focused row's Enter does what a click does, the menu keys open its menu, and Esc gives the keyboard back to the row", () => {
+  app.runs = [];
+  const [place] = run([agent("Fix", main)])[0].group.places;
+  const e = place.entries[0];
+  let focused = false, focusCalls = 0;
+  const handle = { is_focused: () => focused, focus() { focusCalls++; } };
+  const panel = panelOf();
+  panel.focus.handles.set(e.id, handle);
+  const row = panel.sessionRow(e, place, 0, true, null, {});
+  assert.deepEqual([...panel.focus.drawn], [e.id], "the row asks for its focus handle");
+  const cx = { stop_propagation() {}, notify() {} };
+  row.keyDown({ keystroke: "enter" }, cx);
+  assert.deepEqual(app.runs, [], "a key from the row's \"…\" or menu is theirs");
+  focused = true;
+  row.keyDown({ keystroke: "enter" }, cx);
+  row.keyDown({ keystroke: "enter", is_held: true }, cx);
+  assert.deepEqual(app.runs, [["pane.focus", { pane: e.pane }]], "Enter shows the session once, as a click does");
+  for (const keystroke of ["shift-f10", "menu"]) {
+    panel.menu = null;
+    row.keyDown({ keystroke }, cx);
+    assert.equal(panel.menu?.id, e.id, `${keystroke} opens the row's menu`);
+  }
+  panel.closeMenu(cx);
+  assert.equal(focusCalls, 1, "closing the menu gives the keyboard back to the row");
+  panel.openMenu(e.id, cx);
+  panel.closeMenu(cx, false);
+  assert.equal(focusCalls, 1, "a press outside the menu leaves the keyboard where it went");
+});
+
+test("a focused row shows its ring after Tab or an arrow moved the keyboard, not after a click", () => {
+  const [place] = run([agent("Fix", main)])[0].group.places;
+  const panel = panelOf();
+  const t = { accent: "accent" };
+  const ringOf = (row) => row.ring({ border_color: (color) => color });
+  const cx = { notify() {} };
+  let row = panel.sessionRow(place.entries[0], place, 0, true, null, t);
+  assert.equal(ringOf(row), "#00000000", "no ring before a key moved the keyboard");
+  panel.focus.keyMoved({ keystroke: "a" }, cx);
+  assert.equal(ringOf(panel.sessionRow(place.entries[0], place, 0, true, null, t)), "#00000000", "typing is no move");
+  for (const [keystroke, press] of [["tab", "left"], ["down", "right"]]) {
+    panel.focus.keyMoved({ keystroke }, cx);
+    row = panel.sessionRow(place.entries[0], place, 0, true, null, t);
+    assert.equal(ringOf(row), "accent", `${keystroke} shows the ring`);
+    for (const handler of row.presses[press]) handler(null, { ...cx, stop_propagation() {}, timer: { after() {} } });
+    panel.menu = null; // a right press also opened the row's menu
+    assert.equal(ringOf(panel.sessionRow(place.entries[0], place, 0, true, null, t)), "#00000000", `a ${press} press hides it`);
+  }
+});
+
+test("a menu item that is off draws its icon in the dim color of its label", () => {
+  const t = { foreground: "fg", muted: "muted", dim: "dim" };
+  const items = () => [["on", "On", "on.svg", { enabled: true, busy: false }], ["off", "Off", "off.svg", { enabled: false, busy: false, hint: "why" }]];
+  const menu = panelOf().rowMenu("r", { label: "R", items }, t);
+  const colors = (key) => {
+    const item = menu.kids.find((el) => el?.id === `menu-${key}-r`);
+    return [item.color, item[0].color];
+  };
+  assert.deepEqual([colors("on"), colors("off")], [["fg", "muted"], ["dim", "dim"]]);
+});
+
+// The cx of a press, whose 0 ms timers run when the test calls `cx.timers.run()`.
+function pressContext() {
+  const timers = [];
+  return { notify() {}, stop_propagation() {}, timer: { after: (_ms, fn) => timers.push(fn) }, timers: { run: () => timers.splice(0).forEach((fn) => fn()) } };
+}
+
+await testAsync("a press gives the keyboard back to the focused pane once it is over, as an Agents row does, unless the click moved it", async () => {
+  const [place] = run([agent("Fix", main)])[0].group.places;
+  const e = place.entries[0];
+  const { div } = await import("gpui-kit");
+  const { RowFocus } = await import("../herdr-app/mods/repo-agents/focus.js");
+  // What herdr says has the keyboard, and whether the pressed row still has it after the press.
+  const cases = [[{ pane: "p1", terminal: "t1" }, true], [{ pane: null, terminal: "t2" }, true], [{ pane: "p1", terminal: "t1" }, false]];
+  const pressed = (focused, kept, row) => withStandIn("focused", () => focused, () => {
+    app.runs = [];
+    const cx = pressContext();
+    for (const handler of row(kept).presses.left) handler(null, cx);
+    assert.deepEqual(app.runs, [], "nothing moves during the press");
+    cx.timers.run();
+    return app.runs;
+  });
+  const spacesRow = (kept) => {
+    const panel = panelOf();
+    panel.focus.handles.set(e.id, { is_focused: () => kept, focus() {} });
+    return panel.sessionRow(e, place, 0, true, null, {});
+  };
+  const agentsRow = (kept) => {
+    const focus = new RowFocus();
+    focus.handles.set("agent-a1", { is_focused: () => kept, focus() {} });
+    return focus.focusable(div(), "agent-a1", { activate() {} }, {});
+  };
+  const expected = [[["pane.focus", { pane: "p1" }]], [["pane.focus", { terminal: "t2" }]], []];
+  for (const [i, [focused, kept]] of cases.entries()) {
+    assert.deepEqual(await pressed(focused, kept, spacesRow), expected[i], `Spaces, case ${i}`);
+    assert.deepEqual(await pressed(focused, kept, agentsRow), expected[i], `Agents, case ${i}`);
+  }
+});
+
+await testAsync("a right press that opens a row's menu leaves the keyboard in the menu, though GPUI gave it to the row", async () => {
+  const [place] = run([agent("Fix", main)])[0].group.places;
+  const e = place.entries[0];
+  const panel = panelOf();
+  const moves = [];
+  panel.focus.menuFocus = { focus() { moves.push("menu"); }, is_focused: () => false };
+  panel.focus.handles.set(e.id, { is_focused: () => true, focus() { moves.push("row"); } });
+  await withStandIn("focused", () => ({ pane: "p1", terminal: "t1" }), () => {
+    app.runs = [];
+    const cx = pressContext();
+    for (const handler of panel.sessionRow(e, place, 0, true, null, {}).presses.right) handler(null, cx);
+    cx.timers.run();
+    assert.equal(panel.menu?.id, e.id);
+    assert.deepEqual([app.runs, moves.at(-1)], [[], "menu"]);
+  });
+});
+
+await testAsync("a menu that a press opened gives the keyboard back to the focused pane when it closes, one opened from a focused row back to the row", async () => {
+  const [place] = run([agent("Fix", main)])[0].group.places;
+  const e = place.entries[0];
+  let rowHas = false, rowFocused = 0;
+  const panel = panelOf();
+  panel.focus.handles.set(e.id, { is_focused: () => rowHas, focus() { rowFocused++; } });
+  const cx = { notify() {} };
+  await withStandIn("focused", () => ({ pane: "p1", terminal: "t1" }), () => {
+    app.runs = [];
+    panel.openMenu(e.id, cx);
+    panel.closeMenu(cx);
+    assert.deepEqual([app.runs, rowFocused], [[["pane.focus", { pane: "p1" }]], 0], "Esc or a pick hands the keyboard back to the pane");
+    app.runs = [];
+    rowHas = true;
+    panel.openMenu(e.id, cx);
+    panel.closeMenu(cx);
+    assert.deepEqual([app.runs, rowFocused], [[], 1]);
+  });
+});
+
+await testAsync("the focus command takes the keyboard after pane navigation, or after any overlay the sidebar opened while a row had it, not after one opened while it was elsewhere", () => engineRepos(async ({ a, b, git, commit, cx, view }) => {
+  let rowHas = false, focusCalls = 0;
+  const panel = panelOf();
+  panel.focus.listed = ["repo-x"];
+  panel.engine = new GitEngine(() => view, () => {}, (props) => panel.openStart(props), (spec) => panel.showOverlay(spec));
+  panel.focus.handles.set("repo-x", { is_focused: () => rowHas, focus() { focusCalls++; } });
+  commit(b, "theirs");
+  git(b, ["push", "-q"]);
+  git(a, ["fetch", "-q"]);
+  view.items = [working(a)];
+  panel.focusCommand();
+  assert.equal(focusCalls, 1, "pane navigation");
+  const overlays = {
+    "repo-start": () => panel.openStart({}),
+    "repo-git": () => panel.engine.openGitFor("settings", a),
+    "repo-confirm": () => panel.engine.request("pull", a, cx),
+    accounts: () => panel.openAccounts(),
+  };
+  for (const [mod, open] of Object.entries(overlays)) {
+    for (const had of [false, true]) {
+      rowHas = had;
+      app.overlays = [];
+      const before = focusCalls;
+      await open();
+      await cx.settle();
+      assert.deepEqual(app.overlays.map((o) => o.mod), [mod]);
+      panel.focusCommand();
+      assert.equal(focusCalls - before, had ? 1 : 0, `${mod} opened while ${had ? "a row" : "nothing here"} had the keyboard`);
+      panel.focusCommand();
+      assert.equal(focusCalls - before, had ? 2 : 1, `then pane navigation, after ${mod}`);
+    }
+  }
+}));
+
+test("Rename space… and Close space, whose prompts are Herdr's, leave the keyboard after them where an overlay of the sidebar's would", () => {
+  const [place] = run([agent("Fix", main)])[0].group.places;
+  const e = place.entries[0];
+  for (const [item, command] of [["rename", "space.rename"], ["close", "space.close"]]) {
+    for (const had of [false, true]) {
+      const panel = panelOf();
+      let focusCalls = 0, menu = null;
+      panel.focus.listed = [e.id];
+      panel.focus.handles.set(e.id, { is_focused: () => had, focus() { focusCalls++; } });
+      panel.more = (_id, m) => { menu = m; return []; };
+      panel.hovered = e.id;
+      panel.sessionRow(e, place, 0, true, null, {});
+      app.runs = [];
+      menu.choose(item, { notify() {} });
+      assert.deepEqual(app.runs, [[command, { id: e.space }]]);
+      panel.focusCommand();
+      assert.equal(focusCalls, had ? 1 : 0, `the "focus" after ${command}'s prompt, opened while ${had ? "a row" : "nothing here"} had the keyboard`);
+    }
+  }
+});
+
+test("← folds and → unfolds a focused row, and a repo, remote, session or saved session row keeps its click", () => {
+  app.home = home;
+  app.runs = [];
+  storage.clear();
+  const { group } = run([agent("Fix", main)])[0];
+  const [checkout] = group.places;
+  const remote = { id: "remote-w", key: "remote-w", label: "w", path: "/w", machine: "studio", branch: null, entries: [] };
+  const panel = panelOf();
+  Object.assign(panel, { folded: new Set(), agents: [], engine: { git: new Map() } });
+  const cx = { notify() {}, stop_propagation() {} };
+  const rows = [["repo", group, () => panel.repoRow(group, false, {})], ["checkout", checkout, () => panel.placeRow(checkout, 1, group.key, false, {})], ["remote", remote, () => panel.placeRow(remote, 0, null, false, {})]];
+  for (const [name, x, draw] of rows) {
+    panel.focus.handles.set(x.id, { is_focused: () => true, focus() {} });
+    for (const [keystroke, folded] of [["left", true], ["left", true], ["right", false], ["right", false]]) {
+      draw().keyDown({ keystroke }, cx);
+      assert.equal(panel.folded.has(x.key), folded, `${keystroke} on the ${name} row`);
+    }
+  }
+  for (const [name, x, draw] of rows.filter(([name]) => name !== "checkout")) {
+    draw().click({ click_count: 1 }, cx);
+    assert.equal(panel.folded.has(x.key), true, `a click folds the ${name} row`);
+    draw().click({ click_count: 1 }, cx);
+    assert.equal(panel.folded.has(x.key), false, `a second click unfolds the ${name} row`);
+  }
+  assert.equal(rows[2][2]().tip, "/w", "a remote row's tooltip is its folder, with no copy hint");
+  const e = checkout.entries[0];
+  panel.sessionRow(e, checkout, 2, true, null, {}).click({ click_count: 1 }, cx);
+  const s = { kind: "r", target: "/t/old.jsonl", tool: "claude", profile: "default", age: "2h", folder: main, title: "Old" };
+  panel.savedRow("saved-old", s, checkout, 2, {}, { list: [s] }).click({ click_count: 1 }, cx);
+  assert.deepEqual(app.runs, [["pane.focus", { pane: e.pane }], ["space.new", { folder: main, machine: "", argv: [`${home}/.local/bin/workbench`, "--here", "--session", "/t/old.jsonl"] }]]);
+});
+
+await testAsync("pane navigation gives the keyboard to the shown session's row, else the first row, with its ring", async () => {
+  app.home = home;
+  const handles = new Map();
+  const handle = (id) => ({ focus() { handles.set(id, (handles.get(id) ?? 0) + 1); } });
+  const focusWith = (list) => withStandIn("spaces", () => list.map((x) => x.s), () => withStandIn("panes", () => list.flatMap((x) => x.ps), () => {
+    const ids = sidebar(list).items[0].group.places[0].entries.map((e) => e.id);
+    const panel = panelOf();
+    panel.focus.listed = ["repo-x", ...ids];
+    for (const id of panel.focus.listed) panel.focus.handles.set(id, handle(id));
+    panel.focusCommand();
+    assert.equal(panel.focus.keyboard, true);
+    return ids;
+  }));
+  const [, shown] = await focusWith([agent("A", main), agent("B", main, { active: true })]);
+  assert.deepEqual([...handles], [[shown, 1]]);
+  handles.clear();
+  await focusWith([agent("A", main), agent("B", main)]);
+  assert.deepEqual([...handles], [["repo-x", 1]], "with no session shown, the first row");
+});
+
+await testAsync("every popup the sidebar opens gets the open folders, the sessions, the busy agents and the engine's copy", async () => {
+  app.home = home;
+  app.overlays = [];
+  const list = [agent("Lead", main, { status: "working" })];
+  await withStandIn("spaces", () => list.map((x) => x.s), () => withStandIn("panes", () => list.flatMap((x) => x.ps), () => {
+    const panel = panelOf();
+    panel.engine = { copyId: "c1" };
+    panel.openStart({ repo: "demo/atlas", path: main, step: "branch" });
+  }));
+  assert.deepEqual(app.overlays, [{
+    mod: "repo-start", kind: "popup", width: 420, height: 440,
+    props: {
+      repo: "demo/atlas", path: main, step: "branch", open: [main],
+      sessions: [{ path: main, title: "Lead", status: "working", pane: "Lead-p0", space: "Lead" }],
+      busy: [{ path: main, cwd: main, status: "working", title: "Lead" }],
+      engine: "c1",
+    },
+  }]);
+});
+
 // A scratch bare remote, its clone `a` with one pushed commit of the file f,
 // and a second clone `b`, all with their own HOME and git config, never a
-// repo of the user's; and a GitEngine whose sidebar shows `view`.
+// repo of the user's; and a GitEngine whose sidebar shows `view` and whose
+// popups go to app.starts. gh is a stand-in that prints $HOME/prs.json, and
+// fails as signed out without it.
 async function engineRepos(fn) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "repo-spaces-engine-")));
-  Object.assign(app, { home: dir, notes: [], overlays: [] });
-  app.env = gitEnv(dir);
+  Object.assign(app, { home: dir, notes: [], overlays: [], runs: [], starts: [], shared: new Map() });
+  mkdirSync(join(dir, "bin"));
+  writeFileSync(join(dir, "bin/gh"), '#!/bin/sh\necho "$*" >> "$HOME/gh-args"\n[ -f "$HOME/prs.json" ] || { echo "To get started with GitHub CLI, please run: gh auth login" >&2; exit 4; }\ncat "$HOME/prs.json"\n', { mode: 0o755 });
+  app.env = { ...gitEnv(dir), PATH: `${join(dir, "bin")}:${process.env.PATH}` };
   const git = (cwd, args) => {
     const r = spawnSync("env", gitArgv(args), { cwd, env: app.env, encoding: "utf8" });
     assert.equal(r.status, 0, `${args.join(" ")}: ${r.stderr}`);
@@ -1172,7 +2249,7 @@ async function engineRepos(fn) {
   };
   const view = { items: [], shown: null };
   const done = [];
-  const engine = new GitEngine(() => view, (path) => done.push(path));
+  const engine = new GitEngine(() => view, (path) => done.push(path), (props) => app.starts.push(props), (spec) => app.overlays.push(spec));
   const cx = context();
   try {
     git(dir, ["init", "-q", "--bare", "-b", "main", "remote.git"]);
@@ -1208,39 +2285,32 @@ await testAsync("the worktree menu copies the root from a nested session even wh
   const panel = new RepoSpaces();
   panel.engine = engine;
   panel.engine.net.set(state.common, { op: "fetch", path });
-  const items = panel.menuItems(path, state);
-  const at = items.findIndex((item) => item?.[1] === "Copy worktree path");
-  assert.equal(items[at - 1], null);
-  assert.equal(items[at + 1][1], "Copy worktree name");
+  panel.eyes = new Set([path]);
+  const items = panel.menuItems({ path, key: path }, state);
+  assert.deepEqual(labels(items), labels(checkoutMenu(state)), "the checkout menu puts its actions on the model's items");
+  assert.deepEqual(items.find((item) => item?.[0] === "saved")[3].hint, "✓", "Saved sessions shows whether it is on");
+  assert.equal(items.find((item) => item?.[0] === "fetch")[3].busy, true, "a git item takes its gitActions");
   const copied = [];
   cx.write_to_clipboard = (text) => copied.push(text);
-  let focused = 0;
-  panel.moreFocus = { focus() { focused++; } };
-  for (const [id, , , action] of items.slice(at, at + 2)) {
+  for (const label of ["Copy path", "Copy name"]) {
+    const [id, , , action] = items.find((item) => item?.[1] === label);
     assert.equal(action.enabled, true);
-    panel.menu = { path };
-    panel.chooseItem(id, path, cx);
-    assert.equal(panel.menu, null);
+    panel.choosePlace(id, { path, key: path }, {}, cx);
     await cx.settle();
   }
-  assert.equal(focused, 2);
   assert.deepEqual(copied, [root, "review folder "]);
-  panel.chooseItem("copy-path", dir, cx);
+  assert.deepEqual(app.notes.map((n) => [n.title, n.body, n.level]), [["Copied path", root, "success"], ["Copied name", "review folder ", "success"]]);
+  await engine.copyWorktree(dir, false, cx);
   await cx.settle();
   assert.deepEqual(copied, [root, "review folder "], "failed lookup leaves the clipboard unchanged");
-  assert.equal(app.notes.at(-1).level, "error");
-  assert.deepEqual(logged(), []);
-}));
-
-await testAsync("Pull refuses a branch change after the button was drawn", () => engineRepos(async ({ a, git, engine, cx, logged }) => {
-  const panel = new RepoSpaces();
-  panel.engine = engine;
-  const [[, pull]] = panel.gitGroup({ id: "place", path: a }, engine.git.get(a), false, {});
-  git(a, ["switch", "-qc", "other", "--track", "origin/main"]);
-  pull.click(null, { ...cx, stop_propagation() {} });
+  assert.deepEqual([app.notes.at(-1).title, app.notes.at(-1).level], ["Couldn't copy path", "error"]);
+  const folder = join(dir, "notes");
+  panel.choosePlace("copy-name", { path: folder, key: folder }, {}, cx);
+  panel.choosePlace("copy-path", { path: folder, key: folder }, {}, cx);
   await cx.settle();
+  assert.deepEqual(copied.slice(2), ["notes", folder], "a folder outside git copies its own path and name");
+  assert.deepEqual(app.notes.slice(-2).map((n) => n.title), ["Copied name", "Copied path"]);
   assert.deepEqual(logged(), []);
-  assert.match(app.notes[0].body, /branch or upstream changed/);
 }));
 
 await testAsync("a pull and a stash exclude each other across folders of one checkout", () => engineRepos(async ({ a, engine, cx }) => {
@@ -1260,6 +2330,100 @@ await testAsync("a pull and a stash exclude each other across folders of one che
   await cx.settle();
   assert.deepEqual([stashEnabled, pullEnabled], [false, false]);
 }));
+
+await testAsync("a click or Enter on a checkout or folder row folds it, and a steady held press copies its path with the toast", () => engineRepos(async ({ a, dir, git, engine, cx }) => {
+  const root = join(dir, "review");
+  git(a, ["worktree", "add", "-q", "-b", "feat/review", root]);
+  const folder = join(dir, "notes");
+  mkdirSync(folder);
+  const places = run([
+    agent("Primary", a, { named: true }), agent("Review", root, { named: true, branch: "feat/review" }), agent("Notes", folder, { named: true, branch: null }),
+  ]).map((item) => item.place);
+  assert.deepEqual(places.map((x) => x.path), [a, root, folder]);
+  engine.refreshDue([root, folder], cx);
+  await cx.settle();
+  assert.equal(engine.git.get(folder), null, "the notes folder is outside git");
+  storage.clear();
+  app.notes = [];
+  const panel = panelOf();
+  Object.assign(panel, { folded: new Set(), engine });
+  const copied = [];
+  // The timers of a press, which run when the test says so, unless cancelled.
+  const timers = [];
+  Object.assign(cx, {
+    write_to_clipboard: (text) => copied.push(text), stop_propagation() {},
+    timer: { after: (ms, fn) => { const task = { ms, fn, cancel() { task.off = true; } }; timers.push(task); return task; } },
+  });
+  const elapse = () => timers.splice(0).filter((task) => !task.off).forEach((task) => task.fn(cx));
+  const press = (row, at = { x: 10, y: 10 }) => row.presses.left.forEach((handler) => handler({ position: at }, cx));
+  for (const x of places) {
+    panel.focus.handles.set(x.id, { is_focused: () => true, focus() {} });
+    const row = () => panel.placeRow(x, 0, null, false, {});
+    assert.equal(row().tip.split("\n").at(-1), "Hold to copy path", "the tooltip says what a held press does");
+    row().click({ click_count: 1 }, cx);
+    assert.equal(panel.folded.has(x.key), true, "a click folds it");
+    row().keyDown({ keystroke: "enter" }, cx);
+    assert.equal(panel.folded.has(x.key), false, "Enter unfolds it");
+    // A press released before HOLD_MS, also outside the row with the pointer back over it, copies nothing.
+    press(row());
+    panel.windowMouseUp({ local_position: { x: 300, y: 10 }, bounds: { width: 240, height: 600 } }, cx);
+    panel.hovered = x.id;
+    elapse();
+    // A press that moves more than HOLD_SLOP is no hold either.
+    press(row());
+    panel.windowMouseMove({ position: { x: 15, y: 10 }, pressed_button: "left" }, cx);
+    elapse();
+    assert.deepEqual(copied, [], "a short or moving press copies nothing");
+    // A steady press copies its path, also with jitter under HOLD_SLOP and
+    // while GPUI says the row is not hovered, and the click that ends it does not fold.
+    panel.hovered = null;
+    press(row());
+    panel.windowMouseMove({ position: { x: 12, y: 11 }, pressed_button: "left" }, cx);
+    assert.deepEqual(timers.filter((task) => !task.off).map((task) => task.ms).filter((ms) => ms > 0), [500]);
+    elapse();
+    await cx.settle();
+    row().click({ click_count: 1 }, cx);
+    assert.equal(panel.folded.has(x.key), false, "the click that ends a hold does not fold it");
+    row().click({ click_count: 1 }, cx);
+    assert.equal(panel.folded.has(x.key), true, "the next click folds it again");
+    row().click({ click_count: 1 }, cx);
+    copied.splice(0).forEach((path) => app.notes.push({ copied: path }));
+  }
+  assert.deepEqual(app.notes.filter((n) => n.copied).map((n) => n.copied), [a, root, folder]);
+  assert.deepEqual(app.notes.filter((n) => n.title).map((n) => [n.title, n.body, n.level]), [a, root, folder].map((path) => ["Copied path", path, "success"]));
+}));
+
+await testAsync("a checkout's read finds its changes to tracked files", () => engineRepos(async ({ a, write, engine, cx }) => {
+  assert.equal(engine.git.get(a).dirty, false);
+  write(a, "2");
+  engine.refreshGit([a], cx);
+  await cx.settle();
+  assert.equal(engine.git.get(a).dirty, true);
+}));
+
+await testAsync("a git action that is off warns with its menu label and reason", () => engineRepos(async ({ a, b, git, commit, engine, cx }) => {
+  await engine.request("pop", a, cx);
+  await engine.request("push", a, cx);
+  commit(b, "2");
+  git(b, ["push", "-q"]);
+  git(a, ["fetch", "-q"]);
+  commit(a, "3");
+  await engine.request("push", a, cx);
+  assert.deepEqual(app.notes.map((n) => [n.title, n.body, n.level]), [
+    ["Can't pop stash in a: no stash", undefined, "warning"],
+    ["Can't push in a: nothing to push", undefined, "warning"],
+    ["Can't push in a: pull first", "Pull first: origin/main has 1 commit this branch lacks", "warning"],
+  ]);
+}));
+
+test("an inline action's tooltip is its menu label", () => {
+  const panel = new RepoSpaces();
+  const local = panel.placeActions({ path: "/w", label: "w", branch: "main", machine: "" }, null);
+  const menu = new Map(checkoutMenu(null).filter(Boolean).map(([id, label]) => [id, label]));
+  assert.deepEqual([local.terminal.tip, local.new.tip], [menu.get("terminal"), menu.get("new")]);
+  const remote = panel.placeActions({ path: "/w", label: "w", branch: null, machine: "studio" }, null);
+  assert.deepEqual([remote.new.tip, remote.terminal.tip], labels(remoteMenu({ machine: "studio" })).slice(0, 2));
+});
 
 await testAsync("a selected worker uses its own checkout for commands and warnings", () => engineRepos(async ({ a, b, engine }) => {
   const worker = agent("Worker", b, { status: "blocked", active: true });
@@ -1285,10 +2449,10 @@ await testAsync("a non-repo outside the checkout cannot block Pull under a trans
 }));
 
 function menuFor(path, engine, cx) {
-  const sidebar = new RepoSpaces();
+  const sidebar = panelOf();
   sidebar.engine = engine;
-  sidebar.menuFocus = sidebar.moreFocus = { focus() {} };
-  sidebar.openMenu({ id: "place", path }, cx);
+  sidebar.eyes = new Set();
+  sidebar.openMenu("place", cx, path);
   return sidebar;
 }
 
@@ -1312,7 +2476,7 @@ await testAsync("a stale status read cannot replace a newer one for the same ope
   await next.settle();
   release.resolve();
   await first.settle();
-  assert.equal(sidebar.menuItems(a, engine.git.get(a)).find((item) => item?.[0] === "stash")[3].enabled, true);
+  assert.equal(sidebar.menuItems({ path: a, key: a }, engine.git.get(a)).find((item) => item?.[0] === "stash")[3].enabled, true);
 }));
 
 await testAsync("Pop uses the stash selected in the menu or stops if it changed", () => engineRepos(async ({ a, git, write, engine, cx, logged }) => {
@@ -1333,7 +2497,7 @@ await testAsync("Abort merge from a stale menu cannot abort a later rebase", () 
   await conflictedPull(repos);
   const sidebar = menuFor(a, engine, cx);
   await cx.settle();
-  assert.equal(sidebar.menuItems(a, engine.git.get(a)).find((item) => item?.[0] === "abort")[1], "Abort merge");
+  assert.equal(sidebar.menuItems({ path: a, key: a }, engine.git.get(a)).find((item) => item?.[0] === "abort")[1], "Abort merge");
   git(a, ["merge", "--abort"]);
   const rebase = spawnSync("git", ["rebase", "origin/main"], { cwd: a, env: app.env, encoding: "utf8" });
   assert.equal(rebase.status, 1, rebase.stderr);
@@ -1404,51 +2568,7 @@ await testAsync("Sync leaves matching branches other than the shown one alone", 
   assert.equal(git(join(dir, "remote.git"), ["rev-parse", "main"]), git(a, ["rev-parse", "HEAD"]));
 }));
 
-const working = (path) => ({ place: { path, machine: "", label: "main", entries: [{ status: "working", title: "Fix", kids: [] }] } });
 const answer = (overlay) => overlay.props.command.name.slice("repo-spaces.".length);
-
-await testAsync("a session that starts during the git read gets a confirmation", () => engineRepos(async ({ a, engine, cx, view, logged }) => {
-  const request = engine.request("pull", a, cx);
-  view.items = [working(a)];
-  await request;
-  await cx.settle();
-  assert.deepEqual(logged(), []);
-  assert.equal(app.overlays[0]?.mod, "confirm");
-}));
-
-await testAsync("a session in another folder of the checkout also needs confirmation", () => engineRepos(async ({ a, b, engine, cx, view, logged }) => {
-  const sub = join(a, "sub");
-  mkdirSync(sub);
-  engine.refreshDue([a, sub], cx);
-  await cx.settle();
-  view.items = [working(sub), working(b)];
-  await engine.request("pull", a, cx);
-  await cx.settle();
-  assert.deepEqual(logged(), []);
-  assert.equal(app.overlays[0]?.mod, "confirm");
-  engine.refreshDue([], cx); // The rail hides Git controls, but the palette still works.
-  await engine.request("pull", a, cx);
-  await cx.settle();
-  assert.deepEqual(logged(), []);
-  assert.match(app.overlays[1]?.props.title, /1 agent works there/);
-  writeFileSync(join(sub, ".git"), "broken");
-  await engine.request("pull", a, cx);
-  await cx.settle();
-  assert.deepEqual(logged(), []);
-  assert.match(app.notes[0].body, /Could not check the agents/);
-}));
-
-await testAsync("an old confirmation cannot run a newer operation in a different checkout", () => engineRepos(async ({ a, b, engine, cx, view, logged }) => {
-  view.items = [working(a), working(b)];
-  await engine.request("pull", a, cx);
-  await engine.request("pull", b, cx);
-  engine.gitCommand(answer(app.overlays[0]), cx);
-  await cx.settle();
-  assert.deepEqual(logged(), []);
-  engine.gitCommand(answer(app.overlays[1]), cx);
-  await cx.settle();
-  assert.deepEqual(logged(), ["pull"]);
-}));
 
 await testAsync("Pop keeps a replacement stash from the same branch made after its prompt", () => engineRepos(async ({ a, git, write, engine, cx, view, logged }) => {
   view.items = [working(a)];
@@ -1473,6 +2593,7 @@ await testAsync("a changed upstream cancels the pending pull", () => engineRepos
   await cx.settle();
   assert.deepEqual(logged(), []);
   assert.match(app.notes[0].body, /changed/);
+  assert.equal(app.notes[0].icon, warningIcon, "a warning shows its icon, not the gray working dot");
 }));
 
 await testAsync("a local upstream disables Push and Sync before any pull", () => engineRepos(async ({ a, git, commit, engine, cx, logged }) => {
@@ -1520,13 +2641,13 @@ await testAsync("the engine fetches a repo once at a time, logs it, reads its co
   assert.deepEqual(countParts(engine.git.get(a)), ["↓2"]);
   assert.equal(engine.fetched.get(common).error, null);
   assert.equal(engine.net.size, 0);
-  assert.deepEqual(app.notes, []);
+  assert.deepEqual(toasts(), ["Fetched a"], "the one fetch that ran says so once");
 
   git(a, ["remote", "set-url", "origin", "/nowhere/remote.git"]);
   await engine.request("fetch", a, cx);
   await cx.settle();
   assert.deepEqual(logged(), ["fetch --all", "fetch --all"]);
-  assert.deepEqual(toasts(), ["Fetch failed in a"]);
+  assert.deepEqual(toasts(), ["Fetched a", "Fetch failed in a"]);
   assert.match(engine.fetched.get(common).error, /nowhere/);
   engine.gitCommand("git-output", cx);
   assert.deepEqual(app.overlays.map((o) => [o.mod, o.props.tab, o.props.path]), [["repo-git", "output", a]], "the toast's action shows the failed checkout's output");
@@ -1559,11 +2680,11 @@ await testAsync("the engine pulls with the repo's strategy: merge, rebase, and f
       git(a, ["fetch", "-q"]);
       engine.refreshGit([a], cx);
       await cx.settle();
-      assert.deepEqual(countParts(engine.git.get(a)), ["↓2", "↑1"], strategy);
+      assert.deepEqual(countParts(engine.git.get(a)), ["↑1", "↓2"], strategy);
       await engine.request("pull", a, cx);
       await cx.settle();
       if (strategy === "ff-only") {
-        assert.deepEqual(toasts(), ["Can't pull in a"]);
+        assert.deepEqual(toasts(), ["Can't pull in a: can't fast-forward"]);
         assert.match(app.notes[0].body, /Can't fast-forward/);
         assert.deepEqual(logged(), [], "a refused pull runs nothing");
         git(a, ["reset", "-q", "--hard", "HEAD~1"]);
@@ -1609,10 +2730,18 @@ await testAsync("a pull asks first while an agent works in the checkout, and its
   git(a, ["config", "pull.rebase", "false"]);
   commit(b, "2");
   git(b, ["push", "-q"]);
-  view.items = [{ place: { path: a, machine: "", label: "main", entries: [{ status: "working", title: "Fix", kids: [] }] } }];
+  view.items = [working(a)];
   await engine.request("pull", a, cx);
-  assert.deepEqual(app.overlays.map((o) => [o.mod, o.props.title]), [["confirm", "Pull into main while 1 agent works there?"]]);
-  assert.match(app.overlays[0].props.command.name, /^repo-spaces\.pull-\d+-confirmed$/);
+  const { mod, props: { title, detail, lines, verb, destructive } } = app.overlays[0];
+  assert.deepEqual({ mod, title, detail, lines, verb, destructive }, {
+    mod: "repo-confirm",
+    title: "Pull into main while 1 agent works there?",
+    detail: "Merges new commits from origin/main into ~/a.",
+    lines: ["◐ Fix"],
+    verb: "Pull anyway",
+    destructive: false,
+  });
+  assert.match(app.overlays[0].props.command.name, /^repo-spaces\.pull-\w+-confirmed$/);
   assert.deepEqual(logged(), []);
   engine.gitCommand("stash-confirmed", cx);
   await cx.settle();
@@ -1622,6 +2751,9 @@ await testAsync("a pull asks first while an agent works in the checkout, and its
   await cx.settle();
   assert.deepEqual(logged(), ["pull"]);
   assert.deepEqual(toasts(), ["Pulled 1 commit into main"]);
+  engine.gitCommand(answer(app.overlays[1]), cx);
+  await cx.settle();
+  assert.deepEqual(app.notes.filter((n) => n.level !== "success"), [], "the same answer again is ignored, with no toast");
 }));
 
 // A merge conflict in f: b and a each change f, and a pulls with merge.
@@ -1656,6 +2788,7 @@ await testAsync("Abort ends a stopped merge and clears its failure", () => engin
   const { a, git, logged, engine, cx } = repos;
   await conflictedPull(repos);
   await engine.request("abort", a, cx);
+  engine.gitCommand(answer(app.overlays.at(-1)), cx);
   await cx.settle();
   assert.deepEqual(logged(), ["pull", "merge --abort"]);
   assert.deepEqual([engine.git.get(a).conflict, engine.failed.get(a)], [null, undefined]);
@@ -1691,7 +2824,647 @@ await testAsync("Stash and Pop run in the checkout, and Pop refuses a stash that
   assert.equal(git(a, ["stash", "list"]).split("\n").filter(Boolean).length, 2);
   app.notes.length = 0;
   await engine.request("pop", a, cx);
-  assert.deepEqual(toasts(), ["Can't pop in a"], "a fresh check finds the sibling's stash on top");
+  assert.deepEqual(toasts(), ["Can't pop stash in a: newest stash is from feat"], "a fresh check finds the sibling's stash on top");
 }));
 
-console.log(`herdr-app repo-spaces: ${cases} cases passed`);
+await testAsync("a confirm answered after its window runs nothing and says so", () => engineRepos(async ({ a, b, git, commit, engine, cx, view }) => {
+  commit(b, "2");
+  git(b, ["push", "-q"]);
+  view.items = [working(a)];
+  await engine.request("pull", a, cx);
+  const now = Date.now;
+  Date.now = () => now() + 61_000;
+  try {
+    engine.gitCommand(answer(app.overlays[0]), cx);
+    await cx.settle();
+  } finally {
+    Date.now = now;
+  }
+  assert.equal(readFileSync(join(a, "f"), "utf8"), "1\n");
+  assert.deepEqual(app.notes.map((n) => [n.title, n.level, n.icon]), [["Confirmation expired. Nothing ran.", "warning", warningIcon]]);
+}));
+
+await testAsync("Abort merge always asks first with a destructive named verb, and its confirm aborts", () => engineRepos(async ({ a, b, git, commit, engine, cx }) => {
+  git(a, ["config", "pull.rebase", "false"]);
+  commit(b, "theirs");
+  git(b, ["push", "-q"]);
+  commit(a, "mine");
+  assert.throws(() => git(a, ["pull", "-q"]), "the pull stops on a conflict");
+  await engine.request("abort", a, cx);
+  const { mod, props: { title, detail, lines, verb, destructive } } = app.overlays[0];
+  assert.deepEqual({ mod, title, detail, lines, verb, destructive }, {
+    mod: "repo-confirm",
+    title: "Abort the merge in a?",
+    detail: "Puts ~/a back as it was before the merge and drops the conflict fixes made so far.",
+    lines: [],
+    verb: "Abort merge",
+    destructive: true,
+  });
+  assert.equal(existsSync(join(a, ".git/MERGE_HEAD")), true, "nothing runs before the answer");
+  engine.gitCommand(answer(app.overlays[0]), cx);
+  await cx.settle();
+  assert.equal(existsSync(join(a, ".git/MERGE_HEAD")), false);
+  assert.equal(readFileSync(join(a, "f"), "utf8"), "mine\n");
+}));
+
+await testAsync("a git action and the sync's check read no git status, which only the sidebar's read runs", () => engineRepos(async ({ a, commit, engine, cx }) => {
+  const statuses = [];
+  const { exec } = globalThis.herdrStandIn;
+  const spy = (command, args, opts) => {
+    if (args.includes("status")) statuses.push(args);
+    return exec(command, args, opts);
+  };
+  await withStandIn("exec", spy, async () => {
+    const refreshGit = engine.refreshGit;
+    engine.refreshGit = () => {};
+    commit(a, "2");
+    await engine.request("sync", a, cx);
+    await cx.settle();
+    assert.deepEqual(statuses, [], "pull, the check before the push and the push wait for no status");
+    engine.refreshGit = refreshGit;
+    engine.refreshGit([a], cx);
+    await cx.settle();
+    assert.equal(statuses.length, 1, "the sidebar's read finds the changes dot");
+  });
+}));
+
+await testAsync("the git folder watch ignores fsmonitor's cookies, which each git status writes", () => engineRepos(async ({ a, engine, cx }) => {
+  const common = engine.git.get(a).common;
+  const batches = [[`${common}/fsmonitor--daemon/cookies/4242-1`], [`${common}/refs/heads/main`]];
+  const watch = () => {
+    const next = batches.shift();
+    const pending = next ? Promise.resolve(next) : Promise.reject(new Error("no watch here"));
+    pending.catch(() => {});
+    return Object.assign(pending, { cancel() {} });
+  };
+  const reads = [];
+  engine.refreshGit = (paths) => reads.push(paths);
+  await withStandIn("watchFolder", watch, async () => {
+    engine.watch(common, cx);
+    await cx.settle();
+  });
+  assert.deepEqual(reads, [[a]], "only the ref change reads the checkout again");
+}));
+
+await testAsync("Copy repo path copies the main worktree, never a linked one", () => engineRepos(async ({ a, dir, git, engine, cx }) => {
+  const linked = join(dir, "feat");
+  git(a, ["worktree", "add", "-q", "-b", "feat", linked]);
+  const panel = new RepoSpaces();
+  panel.engine = engine;
+  const copied = [];
+  cx.write_to_clipboard = (text) => copied.push(text);
+  panel.chooseRepo("copy-path", { key: "demo/a", label: "a", path: linked }, {}, false, cx);
+  await cx.settle();
+  assert.deepEqual(copied, [a]);
+  assert.deepEqual(app.notes.map((n) => [n.title, n.body, n.level]), [["Copied repo path", a, "success"]]);
+}));
+
+await testAsync("Fetch all remotes says when it worked, and an auto-fetch stays quiet", () => engineRepos(async ({ a, engine, cx }) => {
+  await engine.request("fetch", a, cx);
+  await engine.fetchRepo(engine.git.get(a).common, a, cx, true);
+  await cx.settle();
+  assert.deepEqual(app.notes.map((n) => [n.title, n.level]), [["Fetched a", "success"]]);
+}));
+
+await testAsync("an answer to a confirm that a newer one replaced runs nothing and says so", () => engineRepos(async ({ a, b, git, commit, write, engine, cx, view }) => {
+  commit(b, "2");
+  git(b, ["push", "-q"]);
+  view.items = [working(a)];
+  await engine.request("pull", a, cx);
+  write(a, "mine");
+  await engine.request("stash", a, cx);
+  engine.gitCommand(answer(app.overlays[0]), cx);
+  await cx.settle();
+  assert.equal(readFileSync(join(a, "f"), "utf8"), "mine\n", "neither the pull nor the stash ran");
+  assert.deepEqual(app.notes.map((n) => [n.title, n.level, n.icon]), [["Confirmation expired. Nothing ran.", "warning", warningIcon]]);
+  engine.gitCommand(answer(app.overlays[1]), cx);
+  await cx.settle();
+  assert.equal(git(a, ["stash", "list"]).trim().split("\n").length, 1, "the newer confirm still runs");
+}));
+
+await testAsync("another sidebar copy stays quiet on an answer to a confirm it did not open", () => engineRepos(async ({ a, git, write, engine, cx, view }) => {
+  const other = new GitEngine(() => view, () => {}, () => {}, (spec) => app.overlays.push(spec));
+  view.items = [working(a)];
+  write(a, "theirs");
+  await other.request("stash", a, cx);
+  write(a, "mine");
+  await engine.request("stash", a, cx);
+  other.gitCommand(answer(app.overlays[1]), cx);
+  await cx.settle();
+  assert.deepEqual(app.notes, [], "the copy with its own open confirm says nothing");
+  assert.equal(git(a, ["stash", "list"]).trim(), "", "and runs nothing");
+}));
+
+await testAsync("a menu never shows another checkout's Stash and Pop facts", () => engineRepos(async ({ a, b, write, engine, cx }) => {
+  const panel = new RepoSpaces();
+  panel.engine = engine;
+  panel.focus = new RowFocus({ focus() {}, is_focused: () => false });
+  write(a, "2");
+  panel.openMenu("place-a", cx, a);
+  await cx.settle();
+  assert.equal(panel.facts.dirty, true);
+  panel.closeMenu(cx);
+  panel.openMenu("place-b", cx, null);
+  assert.equal(panel.facts, null, "a menu opened before its checkout's first read shows no facts");
+  panel.openMenu("place-b", cx, b);
+  await cx.settle();
+  assert.equal(panel.facts.dirty, false);
+}));
+
+// The worktree engine runs real wt; without it on PATH its cases say so and skip.
+const hasWt = (() => {
+  try {
+    execFileSync("wt", ["--version"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+// The real wt, for a stand-in on the scratch PATH that hands it the rest.
+const realWt = hasWt ? execFileSync("sh", ["-c", "command -v wt"], { encoding: "utf8" }).trim() : null;
+let skipped = 0;
+// The app's spaces, panes and live terminals as `list` (of space) and `live` give them, while `fn` runs.
+const withSpaces = (list, live, fn) => withStandIn("spaces", () => list.map((x) => x.s), () => withStandIn("panes", () => list.flatMap((x) => x.ps), () => withStandIn("terminals", () => live, fn)));
+async function withWt(name, fn) {
+  if (!hasWt) {
+    skipped++;
+    console.log(`skipped, as wt is not on PATH: ${name}`);
+    return;
+  }
+  await testAsync(name, () => engineRepos(async (repos) => {
+    // A linked worktree of `branch` beside `a`, and what the popup shows of it.
+    const worktree = (branch, folder = branch.replaceAll("/", "-")) => {
+      const path = join(repos.dir, folder);
+      repos.git(repos.a, ["worktree", "add", "-q", "-b", branch, path]);
+      return path;
+    };
+    const head = (branch) => repos.git(repos.a, ["rev-parse", `refs/heads/${branch}`]).trim();
+    const status = (path) => repos.git(path, ["status", "--porcelain"]);
+    const removal = (branch, path, fields = {}) => ({
+      at: Date.now(), primary: repos.a, branch, path, action: "remove", deleteBranch: false, remote: "origin",
+      accept: { changes: false, unmerged: false }, seen: { head: head(branch), status: path ? status(path) : undefined }, ...fields,
+    });
+    const log = join(repos.dir, ".local/state/herdr-app/repo-git.log");
+    const logged = () => (existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
+    const notes = () => app.notes.map((n) => [n.title, n.level]);
+    const run = async (req) => {
+      await repos.engine.runWorktreeRequest(req, repos.cx);
+      await repos.cx.settle();
+    };
+    await fn({ ...repos, worktree, head, status, removal, logged, notes, run });
+  }));
+}
+
+await withWt("a remove keeps the branch, logs one wt line, toasts and frees the lock", async ({ a, git, engine, worktree, removal, logged, notes, run }) => {
+  const path = worktree("feat/x");
+  await run(removal("feat/x", path));
+  assert.equal(existsSync(path), false);
+  assert.match(git(a, ["branch", "--list", "feat/x"]), /feat\/x/);
+  assert.deepEqual(notes(), [["Removed feat-x · branch kept", "success"]]);
+  const [line, ...more] = logged();
+  assert.deepEqual([more.length, line.argv.slice(0, 6), line.argv.includes("--no-delete-branch"), line.argv.includes("-f"), line.argv.includes("--yes")], [0, ["env", "GIT_TERMINAL_PROMPT=0", "wt", "-C", a, "remove"], true, false, false]);
+  assert.equal(engine.net.size, 0);
+});
+
+await withWt("a remove deletes a merged branch", async ({ a, git, worktree, removal, notes, run }) => {
+  const path = worktree("feat/x");
+  await run(removal("feat/x", path, { deleteBranch: true }));
+  assert.equal(existsSync(path), false);
+  assert.equal(git(a, ["branch", "--list", "feat/x"]), "");
+  assert.deepEqual(notes(), [["Removed feat/x and its branch", "success"]]);
+});
+
+await withWt("Delete branch refuses while a worktree holds the branch, and deletes it once that worktree's folder was deleted by hand", async ({ a, git, worktree, removal, notes, run }) => {
+  const path = worktree("feat/x");
+  await run(removal("feat/x", null, { deleteBranch: true }));
+  assert.match(git(a, ["branch", "--list", "feat/x"]), /feat\/x/);
+  rmSync(path, { recursive: true, force: true });
+  await run(removal("feat/x", null, { deleteBranch: true }));
+  assert.equal(git(a, ["branch", "--list", "feat/x"]), "");
+  assert.equal(git(a, ["worktree", "list", "--porcelain"]).includes(path), false, "wt prunes its entry");
+  assert.deepEqual(notes(), [["Can't delete feat/x: it is checked out in ~/feat-x", "warning"], ["Deleted branch feat/x", "success"]]);
+});
+
+await withWt("an unmerged branch stays without accept.unmerged and goes with it", async ({ a, git, commit, worktree, removal, logged, notes, run }) => {
+  const path = worktree("feat/y");
+  commit(path, "y");
+  await run(removal("feat/y", path, { deleteBranch: true }));
+  assert.equal(existsSync(path), false);
+  assert.match(git(a, ["branch", "--list", "feat/y"]), /feat\/y/, "the unmerged branch stays");
+  assert.deepEqual(app.notes.map((n) => [n.title, n.body, n.level, n.icon]), [["Removed feat-y · branch kept", "Worktrunk kept feat/y: unmerged.", "warning", warningIcon]]);
+  await run(removal("feat/y", null, { deleteBranch: true, accept: { changes: false, unmerged: true } }));
+  assert.equal(git(a, ["branch", "--list", "feat/y"]), "");
+  assert.deepEqual(notes().at(-1), ["Deleted branch feat/y", "success"]);
+  assert.deepEqual(logged().map((l) => l.argv.includes("-D")), [false, true], "-D only with accept.unmerged");
+});
+
+await withWt("changes refuse without accept.changes, and with it wt saves them to refs/wt-backup/<branch>", async ({ a, git, write, worktree, removal, logged, notes, run }) => {
+  const path = worktree("feat/z");
+  write(path, "dirty");
+  await run(removal("feat/z", path));
+  assert.equal(existsSync(path), true, "nothing ran");
+  assert.deepEqual(notes(), [["feat-z changed. Check it again.", "warning"]]);
+  assert.deepEqual(app.starts, [{ step: "actions", repo: null, path: a, worktree: path, branch: "feat/z" }], "the popup opens at the actions again");
+  assert.deepEqual(logged(), []);
+  await run(removal("feat/z", path, { accept: { changes: true, unmerged: false } }));
+  assert.equal(existsSync(path), false);
+  assert.match(git(a, ["for-each-ref", "refs/wt-backup/"]), /refs\/wt-backup\/feat\/z/);
+  assert.deepEqual(logged().map((l) => l.argv.includes("-f")), [true]);
+});
+
+await withWt("the primary checkout, the default branch, a working agent, a moved head and a held lock refuse and run nothing", async ({ a, git, commit, engine, worktree, head, removal, logged, notes, run, view }) => {
+  await run(removal("main", a));
+  const path = worktree("feat/x");
+  await run({ ...removal("feat/x", null, { action: "delete-remote", seen: { remoteHead: head("main") } }), branch: "main" });
+  view.items = [working(path)];
+  await run(removal("feat/x", path));
+  assert.deepEqual(app.notes.at(-1).body, "◐ Fix", "the warning names each agent");
+  // A repo of its own inside the worktree, such as a gitignored clone.
+  const nested = join(path, "vendor/lib");
+  mkdirSync(nested, { recursive: true });
+  git(nested, ["init", "-q"]);
+  view.items = [working(nested)];
+  await withSpaces([space("Idle", [[{ cwd: path }]])], [], () => run(removal("feat/x", path, { accept: { changes: true, unmerged: false } })));
+  assert.deepEqual([app.runs, existsSync(nested)], [[], true], "an agent in a repo nested in the worktree refuses too, and no space closes");
+  // A worktree inside its own checkout, as Claude Code makes them: the row is
+  // the checkout's, and only the agent's live folder is in the worktree.
+  view.items = [working(a, join(path, "src"))];
+  await withSpaces([space("Fix", [[{ cwd: join(path, "src") }]])], [], () => run(removal("feat/x", path, { accept: { changes: true, unmerged: false } })));
+  assert.deepEqual([app.runs, existsSync(path), app.notes.at(-1).title], [[], true, "Can't remove feat-x: an agent works there"], "an agent whose live folder is in the worktree refuses, though its row is elsewhere");
+  view.items = [];
+  const seen = removal("feat/x", path);
+  commit(path, "moved");
+  await run(seen);
+  engine.net.set(engine.git.get(a).common, { op: "fetch", path: a });
+  await run(removal("feat/x", path));
+  assert.deepEqual(notes(), [
+    ["Can't remove a: it is the primary checkout", "warning"],
+    ["Can't delete origin/main: it is the default branch", "warning"],
+    ["Can't remove feat-x: an agent works there", "warning"],
+    ["Can't remove feat-x: an agent works there", "warning"],
+    ["Can't remove feat-x: an agent works there", "warning"],
+    ["feat-x changed. Check it again.", "warning"],
+    ["Can't remove feat-x: another git operation runs in this repo", "warning"],
+  ]);
+  assert.equal(existsSync(path), true);
+  assert.deepEqual(logged(), []);
+});
+
+await withWt("a remove closes the idle spaces there first, and refuses while one also has a terminal elsewhere or they don't stop", async ({ a, worktree, removal, notes, run }) => {
+  const path = worktree("feat/x");
+  const idle = space("Idle", [[{ cwd: path }, { cwd: join(path, "web") }]]);
+  const mixed = space("Mixed", [[{ cwd: path }, { cwd: a }]]);
+  await withSpaces([idle, mixed], [], () => run(removal("feat/x", path)));
+  assert.deepEqual(app.runs, [], "no space closes");
+  const now = Date.now;
+  let clock = now();
+  Date.now = () => (clock += 1000);
+  try {
+    await withSpaces([idle], [{ address: "Idle-t0", state: "live" }], () => run(removal("feat/x", path, { at: now() })));
+  } finally {
+    Date.now = now;
+  }
+  assert.equal(existsSync(path), true);
+  await withSpaces([idle], [], () => run(removal("feat/x", path)));
+  assert.deepEqual(app.runs, [["space.close", { id: "Idle", confirmed: true }], ["space.close", { id: "Idle", confirmed: true }]]);
+  assert.equal(existsSync(path), false);
+  assert.deepEqual(notes(), [
+    ["Can't remove feat-x: its space Mixed also has a terminal in ~/a", "warning"],
+    ["Can't remove feat-x: its sessions haven't stopped yet", "warning"],
+    ["Removed feat-x · branch kept", "success"],
+  ]);
+});
+
+await withWt("an agent that starts working after the check refuses before any space closes, and after the closes before wt runs", async ({ worktree, removal, logged, notes, run, view }) => {
+  const path = worktree("feat/x");
+  const idle = space("Idle", [[{ cwd: path }]]);
+  let reads = 0;
+  Object.defineProperty(view, "items", { configurable: true, get: () => (reads++ ? [working(path)] : []) });
+  await withSpaces([idle], [], () => run(removal("feat/x", path)));
+  assert.deepEqual(app.runs, [], "no space closes");
+  Object.defineProperty(view, "items", { configurable: true, get: () => (app.runs.length ? [working(path)] : []) });
+  await withSpaces([idle], [], () => run(removal("feat/x", path)));
+  assert.deepEqual(app.runs, [["space.close", { id: "Idle", confirmed: true }]]);
+  assert.equal(existsSync(path), true);
+  assert.deepEqual(logged(), [], "wt never ran");
+  assert.deepEqual(notes(), [["Can't remove feat-x: an agent works there", "warning"], ["Can't remove feat-x: an agent works there", "warning"]]);
+});
+
+await withWt("a submodule commit on no remote is a loss: Remove runs only when the request names and accepts it, Clean up keeps it", async ({ a, dir, git, worktree, head, status, removal, logged, notes, run }) => {
+  git(dir, ["config", "--global", "protocol.file.allow", "always"]);
+  git(dir, ["init", "-q", "--bare", "-b", "main", "lib.git"]);
+  git(dir, ["clone", "-q", "lib.git", "lib"]);
+  const lib = join(dir, "lib");
+  writeFileSync(join(lib, "l"), "1\n");
+  git(lib, ["add", "l"]);
+  git(lib, ["commit", "-qm", "l"]);
+  git(lib, ["push", "-q", "origin", "main"]);
+  git(a, ["submodule", "add", "-q", "../lib.git", "lib"]);
+  git(a, ["commit", "-qm", "lib"]);
+  const path = worktree("feat/s");
+  git(path, ["submodule", "update", "-q", "--init"]);
+  // A commit in the worktree's submodule that its branch pins and no remote has.
+  writeFileSync(join(path, "lib/l"), "local\n");
+  git(join(path, "lib"), ["commit", "-qam", "local"]);
+  git(path, ["commit", "-qam", "bump lib"]);
+  assert.equal(status(path), "", "the worktree looks clean");
+  await run(removal("feat/s", path));
+  assert.equal(existsSync(path), true, "nothing ran");
+  assert.deepEqual(app.notes.map((n) => [n.title, n.body]), [["feat-s changed. Check it again.", "Submodule lib has commits on no remote."]]);
+  assert.deepEqual(app.starts, [{ step: "actions", repo: null, path: a, worktree: path, branch: "feat/s" }]);
+  await run({ at: Date.now(), primary: a, action: "cleanup", branches: [{ branch: "feat/s", path, seen: { head: head("feat/s"), status: "" } }] });
+  assert.equal(existsSync(path), true);
+  assert.deepEqual([notes().at(-1), app.notes.at(-1).body], [["Removed nothing, kept 1", "warning"], "Kept feat/s: submodule lib has commits on no remote"]);
+  assert.deepEqual(logged(), []);
+  await run(removal("feat/s", path, { accept: { changes: false, unmerged: false, submodules: true }, seen: { head: head("feat/s"), status: "", submodules: ["lib"] } }));
+  assert.equal(existsSync(path), false, "the loss step named it");
+  assert.equal(logged().length, 1);
+});
+
+await withWt("a nested submodule's commit on no remote counts too, named under its parent", async ({ a, dir, git, worktree, removal, status, notes, run }) => {
+  git(dir, ["config", "--global", "protocol.file.allow", "always"]);
+  const bare = (name, file) => {
+    git(dir, ["init", "-q", "--bare", "-b", "main", `${name}.git`]);
+    git(dir, ["clone", "-q", `${name}.git`, name]);
+    const clone = join(dir, name);
+    writeFileSync(join(clone, file), "1\n");
+    git(clone, ["add", file]);
+    git(clone, ["commit", "-qm", file]);
+    return clone;
+  };
+  const deep = bare("deep", "d");
+  git(deep, ["push", "-q", "origin", "main"]);
+  const lib = bare("lib", "l");
+  git(lib, ["submodule", "add", "-q", "../deep.git", "my deep"]);
+  git(lib, ["commit", "-qm", "deep"]);
+  git(lib, ["push", "-q", "origin", "main"]);
+  git(a, ["submodule", "add", "-q", "../lib.git", "lib"]);
+  git(a, ["commit", "-qm", "lib"]);
+  const path = worktree("feat/n");
+  git(path, ["submodule", "update", "-q", "--init", "--recursive"]);
+  // Only the nested submodule holds a commit that no remote has; its parents pin it.
+  writeFileSync(join(path, "lib/my deep/d"), "local\n");
+  git(join(path, "lib/my deep"), ["commit", "-qam", "local"]);
+  git(join(path, "lib"), ["commit", "-qam", "bump deep"]);
+  git(path, ["commit", "-qam", "bump lib"]);
+  assert.equal(status(path), "", "the worktree looks clean");
+  await run(removal("feat/n", path));
+  assert.equal(existsSync(path), true, "nothing ran");
+  assert.deepEqual(app.notes.map((n) => [n.title, n.body]), [["feat-n changed. Check it again.", "Submodules lib and lib/my deep have commits on no remote."]]);
+  assert.deepEqual(notes().length, 1);
+});
+
+// A project hook in the primary checkout `a` that runs on each remove.
+function removeHook(a, git) {
+  mkdirSync(join(a, ".config"));
+  writeFileSync(join(a, ".config/wt.toml"), '[pre-remove]\ncleanup = "true"\n');
+  git(a, ["add", ".config"]);
+  git(a, ["commit", "-qm", "hook"]);
+}
+
+await withWt("a locked worktree or a hook that needs approval refuses before any space closes, the hook's toast opens its approval", async ({ a, git, worktree, removal, logged, notes, run }) => {
+  const path = worktree("feat/h");
+  const idle = space("Idle", [[{ cwd: path }]]);
+  git(a, ["worktree", "lock", "--reason", "on a disk", path]);
+  await withSpaces([idle], [], () => run(removal("feat/h", path)));
+  assert.deepEqual(app.notes.map((n) => [n.title, n.body]), [["Can't remove feat-h: it is locked", "on a disk"]]);
+  git(a, ["worktree", "unlock", path]);
+  removeHook(a, git);
+  await withSpaces([idle], [], () => run(removal("feat/h", path)));
+  assert.equal(existsSync(path), true);
+  assert.deepEqual(app.runs, [], "no space closes");
+  assert.deepEqual(logged(), [], "wt never ran");
+  const note = app.notes.at(-1);
+  assert.deepEqual([note.title, note.level], ["Can't remove feat-h: a project hook needs approval", "warning"]);
+  assert.deepEqual(note.action, { name: "space.new", args: { folder: a, machine: "", argv: ["wt", "-C", a, "config", "approvals", "add"] } });
+  await run({ at: Date.now(), primary: a, action: "cleanup", branches: [{ branch: "feat/h", path, seen: { head: removal("feat/h", path).seen.head, status: "" } }] });
+  assert.deepEqual(notes().at(-1), ["Removed nothing, kept 1", "warning"]);
+  assert.equal(app.notes.at(-1).body, "Kept feat/h: a project hook needs approval");
+  assert.deepEqual(logged(), []);
+});
+
+await withWt("a hook that needs approval after the check fails with a toast that runs the removal in a terminal without -f or -D, or reopens a confirmed loss", async ({ a, dir, git, write, commit, engine, cx, worktree, removal, logged, run }) => {
+  // The hooks changed after the engine's check: it finds none, wt then asks.
+  writeFileSync(join(dir, "bin/wt"), `#!/bin/sh\ncase " $* " in *" hook show "*) echo '[]'; exit 0 ;; esac\nexec '${realWt}' "$@"\n`, { mode: 0o755 });
+  removeHook(a, git);
+  const path = worktree("feat/h");
+  await run(removal("feat/h", path));
+  assert.equal(existsSync(path), true);
+  let note = app.notes.at(-1);
+  assert.deepEqual([note.title, note.level], ["Remove failed in feat-h", "error"]);
+  assert.deepEqual(note.action, { name: "space.new", args: { folder: a, machine: "", argv: ["wt", "-C", a, "remove", "--no-delete-branch", "--foreground", "--format", "json", "--", path] } });
+  write(path, "dirty");
+  await run(removal("feat/h", path, { accept: { changes: true, unmerged: false } }));
+  assert.equal(existsSync(path), true);
+  note = app.notes.at(-1);
+  assert.deepEqual([note.title, note.body, note.action.args], ["Remove failed in feat-h", "A project hook needs approval. Click to confirm the removal again.", undefined]);
+  assert.match(note.action.name, /^repo-spaces\.worktree-actions-/);
+  engine.worktreeCommand(note.action.name.slice("repo-spaces.".length), cx);
+  assert.deepEqual(app.starts, [{ step: "actions", repo: null, path: a, worktree: path, branch: "feat/h" }], "the popup opens at that worktree's actions, to confirm again on fresh facts");
+  commit(path, "unmerged");
+  await run(removal("feat/h", path, { deleteBranch: true, accept: { changes: false, unmerged: true } }));
+  assert.equal(existsSync(path), true);
+  note = app.notes.at(-1);
+  assert.match(note.action.name, /^repo-spaces\.worktree-actions-/, "an accepted -D reopens too");
+  assert.equal(logged().filter((l) => l.argv.includes("-f") || l.argv.includes("-D")).length, 2, "wt got them, the toast never does");
+});
+
+await withWt("a merged remote branch goes with a lease on the commit seen, and stays after the remote moved, while a PR is open or when its closed PR ended at an older commit", async ({ a, b, dir, git, commit, engine, removal, logged, notes, run }) => {
+  const remote = join(dir, "remote.git");
+  const push = (branch) => git(a, ["push", "-q", "origin", `main:refs/heads/${branch}`]);
+  const tip = (branch) => git(a, ["rev-parse", `refs/remotes/origin/${branch}`]).trim();
+  const deletion = (branch) => removal("main", null, { action: "delete-remote", branch, seen: { remoteHead: tip(branch) } });
+  const onRemote = (branch) => git(remote, ["branch", "--list", branch]).trim();
+  writeFileSync(join(dir, "prs.json"), "[]");
+  push("feat/x");
+  await run(deletion("feat/x"));
+  assert.equal(onRemote("feat/x"), "");
+  assert.match(logged()[0].argv.join(" "), new RegExp(`push --force-with-lease=refs/heads/feat/x:${git(a, ["rev-parse", "main"]).trim()} -- origin :refs/heads/feat/x$`));
+  assert.match(readFileSync(join(dir, "gh-args"), "utf8"), /pr list --head feat\/x --state all/);
+  push("feat/m");
+  const stale = deletion("feat/m");
+  git(b, ["fetch", "-q"]);
+  git(b, ["switch", "-q", "feat/m"]);
+  commit(b, "theirs");
+  git(b, ["push", "-q"]);
+  await run(stale);
+  assert.equal(onRemote("feat/m"), "feat/m", "the lease keeps a remote branch that moved");
+  push("feat/p");
+  writeFileSync(join(dir, "prs.json"), '[{"number":7,"state":"OPEN"},{"number":5,"state":"CLOSED"}]');
+  await run(deletion("feat/p"));
+  rmSync(join(dir, "prs.json"));
+  await run(deletion("feat/p"));
+  assert.equal(onRemote("feat/p"), "feat/p");
+  git(a, ["switch", "-q", "-c", "feat/u"]);
+  commit(a, "unmerged");
+  git(a, ["push", "-q", "-u", "origin", "feat/u"]);
+  git(a, ["switch", "-q", "main"]);
+  writeFileSync(join(dir, "prs.json"), "[]");
+  await run(deletion("feat/u"));
+  assert.equal(onRemote("feat/u"), "feat/u");
+  // A reused branch name: an old PR from feat/u was closed at main's commit.
+  writeFileSync(join(dir, "prs.json"), `[{"number":8,"state":"MERGED","headRefOid":"${git(a, ["rev-parse", "main"]).trim()}"}]`);
+  await run(deletion("feat/u"));
+  assert.equal(onRemote("feat/u"), "feat/u", "a PR that ended at an older commit is not this branch's");
+  writeFileSync(join(dir, "prs.json"), `[{"number":9,"state":"CLOSED","headRefOid":"${tip("feat/u")}"}]`);
+  await run(deletion("feat/u"));
+  assert.equal(onRemote("feat/u"), "");
+  assert.deepEqual(notes(), [
+    ["Deleted origin/feat/x", "success"],
+    ["Delete failed in origin/feat/m", "error"],
+    ["Can't delete origin/feat/p: PR #7 is open", "warning"],
+    ["Can't delete origin/feat/p: couldn't check its pull requests", "warning"],
+    ["Can't delete origin/feat/u: it is not merged and has no closed PR at its commit", "warning"],
+    ["Can't delete origin/feat/u: it is not merged and has no closed PR at its commit", "warning"],
+    ["Deleted origin/feat/u", "success"],
+  ]);
+  assert.equal(logged().length, 3, "one line per push, none for a refusal");
+  assert.equal(engine.net.size, 0);
+});
+
+await withWt("only the named copy takes a worktree request, once, and not after its window", async ({ git, a, engine, cx, worktree, removal, notes }) => {
+  const path = worktree("feat/x");
+  const other = new GitEngine(() => ({ items: [], shown: null }), () => {}, () => {}, () => {});
+  app.shared.set("repo-spaces.worktree", removal("feat/x", path));
+  other.worktreeCommand(`worktree-${engine.copyId}`, cx);
+  await cx.settle();
+  assert.equal(existsSync(path), true, "another copy leaves it alone");
+  app.shared.set("repo-spaces.worktree", removal("feat/x", path, { at: Date.now() - 61_000 }));
+  engine.worktreeCommand(`worktree-${engine.copyId}`, cx);
+  await cx.settle();
+  assert.equal(existsSync(path), true, "an expired request runs nothing");
+  app.shared.set("repo-spaces.worktree", removal("feat/x", path));
+  engine.worktreeCommand(`worktree-${engine.copyId}`, cx);
+  await cx.settle();
+  git(a, ["worktree", "add", "-q", path, "feat/x"]);
+  engine.worktreeCommand(`worktree-${engine.copyId}`, cx);
+  await cx.settle();
+  assert.equal(existsSync(path), true, "the same request runs once");
+  assert.deepEqual(notes(), [["Confirmation expired. Nothing ran.", "warning"], ["Removed feat-x · branch kept", "success"]]);
+});
+
+await withWt("a cleanup removes each merged worktree and branch under one lock, with a remove's refusals, and keeps one with a session", async ({ a, git, commit, engine, worktree, head, status, logged, run, view }) => {
+  const done = worktree("feat/done");
+  const busy = worktree("feat/busy");
+  const open = worktree("feat/open");
+  const moved = worktree("feat/moved");
+  git(a, ["branch", "topic"]);
+  const item = (branch, path) => ({ branch, path, seen: { head: head(branch), status: path ? status(path) : null } });
+  const req = {
+    at: Date.now(), primary: a, action: "cleanup",
+    branches: [item("feat/done", done), item("feat/busy", busy), item("feat/open", open), item("feat/moved", moved), item("topic", null), item("main", a)],
+  };
+  commit(moved, "moved");
+  view.items = [working(busy)];
+  const idle = space("Idle", [[{ cwd: open }]]);
+  await withStandIn("spaces", () => [idle.s], () => withStandIn("panes", () => idle.ps, () => run(req)));
+  assert.deepEqual([done, busy, open, moved].map(existsSync), [false, true, true, true]);
+  assert.deepEqual(git(a, ["branch", "--list", "feat/done", "topic"]), "", "both merged branches go");
+  assert.deepEqual(app.runs, [], "it closes no space");
+  assert.deepEqual(app.notes.map((n) => [n.title, n.body, n.level, n.icon]), [[
+    "Removed 1 worktree and 1 branch, kept 4",
+    "Removed feat/done and topic\nKept feat/busy: an agent works there\nKept feat/open: a session is open there\nKept feat/moved: it changed since the list showed\nKept main: it is the primary checkout",
+    "warning", warningIcon,
+  ]]);
+  assert.deepEqual(logged().map((l) => [l.argv.includes("--delete-branch"), l.argv.includes("-f") || l.argv.includes("-D") || l.argv.includes("--yes")]), [[true, false], [true, false]], "one wt line per removal");
+  assert.equal(engine.net.size, 0);
+});
+
+await withWt("a cleanup runs nothing while the repo's lock is held or when the request is malformed", async ({ a, engine, worktree, head, status, logged, notes, run }) => {
+  const path = worktree("feat/x");
+  const req = { at: Date.now(), primary: a, action: "cleanup", branches: [{ branch: "feat/x", path, seen: { head: head("feat/x"), status: status(path) } }] };
+  engine.net.set(engine.git.get(a).common, { op: "fetch", path: a });
+  await run(req);
+  engine.net.clear();
+  await run({ ...req, branches: [] });
+  assert.equal(existsSync(path), true);
+  assert.deepEqual(logged(), []);
+  assert.deepEqual(notes(), [["Can't clean up merged: another git operation runs in this repo", "warning"], ["Can't clean up merged: no branches", "warning"]]);
+});
+
+await testAsync("Clean up merged… opens the popup at the cleanup of the shown checkout's repo, or of a repo row, and warns outside git", () => engineRepos(async ({ a, dir, git, engine, cx }) => {
+  const linked = join(dir, "feat-x");
+  git(a, ["worktree", "add", "-q", "-b", "feat/x", linked]);
+  mkdirSync(join(linked, "web"));
+  await engine.openCleanup(join(linked, "web"));
+  await engine.openCleanup(dir);
+  engine.worktreeCommand("worktree-cleanup", cx);
+  await cx.settle();
+  assert.deepEqual(app.starts, [{ step: "cleanup", repo: null, path: a }]);
+  assert.deepEqual(app.notes.map((n) => [n.title, n.level]), [
+    [`Can't clean up merged in ${dir.split("/").pop()}: this folder is not in a git repo`, "warning"],
+    ["No checkout shown", "info"],
+  ]);
+  const panel = panelOf();
+  const starts = [];
+  panel.openStart = (props) => starts.push(props);
+  panel.chooseRepo("cleanup", { key: "demo/atlas", path: main }, {}, false, cx);
+  assert.deepEqual(starts, [{ step: "cleanup", repo: "demo/atlas", path: main }]);
+}));
+
+await testAsync("Remove worktree… opens the popup at a linked worktree's actions and warns on the primary or a folder outside git", () => engineRepos(async ({ a, dir, git, engine, cx }) => {
+  const linked = join(dir, "feat-x");
+  git(a, ["worktree", "add", "-q", "-b", "feat/x", linked]);
+  mkdirSync(join(linked, "web"));
+  await engine.openActions(join(linked, "web"));
+  await engine.openActions(a);
+  await engine.openActions(dir);
+  await cx.settle();
+  assert.deepEqual(app.starts, [{ step: "actions", repo: null, path: a, worktree: linked }]);
+  assert.deepEqual(app.notes.map((n) => [n.title, n.level]), [
+    ["Can't remove a: it is the primary checkout", "warning"],
+    [`Can't remove ${dir.split("/").pop()}: this folder is not in a git repo`, "warning"],
+  ]);
+}));
+
+test("Open git settings… opens the Git dialog at 560 × 600", () => {
+  app.overlays = [];
+  new GitEngine(() => ({ items: [], shown: null }), () => {}, () => {}, (spec) => app.overlays.push(spec)).openGitFor("settings", "/nowhere");
+  assert.deepEqual(app.overlays.map(({ mod, width, height }) => [mod, width, height]), [["repo-git", 560, 600]]);
+});
+
+
+await testAsync("a session that starts during the git read gets a confirmation", () => engineRepos(async ({ a, engine, cx, view, logged }) => {
+  const request = engine.request("pull", a, cx);
+  view.items = [working(a)];
+  await request;
+  await cx.settle();
+  assert.deepEqual(logged(), []);
+  assert.equal(app.overlays[0]?.mod, "repo-confirm");
+}));
+
+await testAsync("a session in another folder of the checkout also needs confirmation", () => engineRepos(async ({ a, b, engine, cx, view, logged }) => {
+  const sub = join(a, "sub");
+  mkdirSync(sub);
+  engine.refreshDue([a, sub], cx);
+  await cx.settle();
+  view.items = [working(sub), working(b)];
+  await engine.request("pull", a, cx);
+  await cx.settle();
+  assert.deepEqual(logged(), []);
+  assert.equal(app.overlays[0]?.mod, "repo-confirm");
+  engine.refreshDue([], cx); // The rail hides Git controls, but the palette still works.
+  await engine.request("pull", a, cx);
+  await cx.settle();
+  assert.deepEqual(logged(), []);
+  assert.match(app.overlays[1]?.props.title, /1 agent works there/);
+  writeFileSync(join(sub, ".git"), "broken");
+  await engine.request("pull", a, cx);
+  await cx.settle();
+  assert.deepEqual(logged(), []);
+  assert.match(app.notes[0].body, /Could not check the agents/);
+}));
+
+await testAsync("an old confirmation cannot run a newer operation in a different checkout", () => engineRepos(async ({ a, b, engine, cx, view, logged }) => {
+  view.items = [working(a), working(b)];
+  await engine.request("pull", a, cx);
+  await engine.request("pull", b, cx);
+  engine.gitCommand(answer(app.overlays[0]), cx);
+  await cx.settle();
+  assert.deepEqual(logged(), []);
+  engine.gitCommand(answer(app.overlays[1]), cx);
+  await cx.settle();
+  assert.deepEqual(logged(), ["pull"]);
+}));
+
+console.log(`herdr-app repo-spaces: ${cases} cases passed${skipped ? `, ${skipped} skipped` : ""}`);

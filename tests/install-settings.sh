@@ -333,13 +333,14 @@ fi
 layouts="$fixture_home/.config/herdr-app/layouts"
 mkdir -p "$layouts"
 printf '%s\n' '{"terminal_padding": [0, 0], "panes": [{"id": "spaces", "content": {"mod": "sheet-side", "props": {"part": "spaces"}}},
+  {"id": "agents", "content": {"mod": "sheet-side", "props": {"part": "agents"}}}, {"id": "spaces", "content": {"mod": "other"}},
   {"id": "sidebar", "children": [{"id": "sidebar-footer"}]}, {"id": "term", "terminal_padding": [2, 2]}]}' > "$layouts/main.json"
 apply normal || fail 'install with a Herdr app layout failed'
-jq -e '[.. | objects | select(.id == "spaces") | .content] == [{"mod": "repo-spaces"}]
-  and [.panes[1].children[].id] == ["vitals", "sidebar-footer"]
-  and .panes[1].children[0].content.mod == "vitals"
+jq -e '[.panes[:3][].content] == [{"mod": "repo-spaces"}, {"mod": "repo-agents"}, {"mod": "other"}]
+  and [.panes[3].children[].id] == ["vitals", "sidebar-footer"]
+  and .panes[3].children[0].content.mod == "vitals"
   and ([.. | objects | .terminal_padding? // empty] | unique) == [[4, 4]]' "$layouts/workbench.json" > /dev/null ||
-  fail 'the workbench layout lacks repo-spaces, vitals or the 4 px padding'
+  fail 'the workbench layout lacks repo-spaces, repo-agents, vitals or the 4 px padding, or changed another block'
 [[ "$(state "$work/config.toml")" == "$named_config" ]] || fail 'repeat install replaced the named config'
 cp "$layouts/workbench.json" "$tmp/logs/workbench.json"
 apply normal || fail 'install with an existing workbench layout failed'
@@ -347,6 +348,16 @@ cmp "$layouts/workbench.json" "$tmp/logs/workbench.json" || fail 'repeat install
 printf '%s\n' '{"id":"spaces","content":{"mod":"sheet-side","props":{"part":"spaces"}}}' > "$layouts/main.json"
 if apply normal; then fail 'accepted a layout without a sidebar footer'; fi
 cmp "$layouts/workbench.json" "$tmp/logs/workbench.json" || fail 'bad main layout replaced the last good layout'
+footer='{"id":"sidebar","children":[{"id":"sidebar-footer"}]}'
+spaces='{"id":"spaces","content":{"mod":"sheet-side","props":{"part":"spaces"}}}'
+agents='{"id":"agents","content":{"mod":"sheet-side","props":{"part":"agents"}}}'
+printf '{"panels":[%s,%s]}\n' "$spaces" "$footer" > "$layouts/main.json"
+if apply normal; then fail 'accepted a layout without a sheet-side agents block'; fi
+printf '{"panels":[%s,%s,%s,%s]}\n' "$spaces" "$agents" "$agents" "$footer" > "$layouts/main.json"
+if apply normal; then fail 'accepted a layout with two sheet-side agents blocks'; fi
+printf '{"panels":[%s,%s,%s]}\n' "$spaces" '{"id":"agents","content":{"mod":"agents"}}' "$footer" > "$layouts/main.json"
+if apply normal; then fail 'accepted a layout whose agents block is not sheet-side'; fi
+cmp "$layouts/workbench.json" "$tmp/logs/workbench.json" || fail 'a main layout without one sheet-side agents block replaced the last good layout'
 rm "$layouts/main.json"
 rm "$work/config.toml"
 ln "$live" "$work/config.toml"

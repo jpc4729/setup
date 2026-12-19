@@ -13,6 +13,17 @@ export const STRATEGIES = {
   "ff-only": { "pull.rebase": "false", "pull.ff": "only" },
 };
 
+// The dialog's tabs, in order: [id, label].
+export const TABS = [["settings", "Settings"], ["output", "Output"]];
+
+// The tab that ← or → moves to from `tab`, wrapping at either end, else null.
+export function tabAfter(tab, key) {
+  const step = { left: -1, right: 1 }[key];
+  if (!step) return null;
+  const at = TABS.findIndex(([id]) => id === tab);
+  return TABS[(at + step + TABS.length) % TABS.length][0];
+}
+
 export const INTERVALS = [5, 10, 15, 30, 60];
 const DEFAULT_MINUTES = 10;
 

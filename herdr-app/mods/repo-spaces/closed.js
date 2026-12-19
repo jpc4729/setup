@@ -1,0 +1,223 @@
+// The recently closed sessions of the repo-spaces sidebar, with no UI and no
+// herdr import, so that node can test it.
+
+import { savedSessions, sessionId, ownerHint, HISTORY_ICON } from "./model.js";
+
+// Recently closed sessions: Claude, Codex and agy ones that resume as a saved
+// session does. A live Claude names its session ID in <config
+// home>/sessions/<pid>.json; a live Codex or agy names one only when it was
+// resumed, in its arguments, so a closed one is matched by its last activity.
+const CLOSED_PER_REPO = 30;
+const CLOSED_FOR = 7 * 24 * 60 * 60_000;
+const CLOSED_SHOWN = 5;
+// How far, in ms, a saved session's activity may lie outside the minute that
+// its age names and still be the closed session's own last state change.
+const ACTIVITY_SLACK = 60_000;
+export const CLOSED_HEADER = "Recently closed";
+// The tool of workbench --list sessions that each followed program runs, by its key in Herdr's program table.
+const TOOLS = { claude: "claude", codex: "codex", antigravity: "agy" };
+
+// The live Claude, Codex and agy sessions in local places of the sidebar's
+// `items` (see build), by terminal: { terminal, tool, title, cwd, path, repo,
+// checkout, activeAt }, with `cwd` its live folder, `path` its place's folder,
+// `repo` its repo group's key, null outside one, `checkout` its label, and
+// `activeAt` when its state last changed, from `since` (each agent terminal's
+// AgentInfo.since), else null.
+export function liveSessions(items, since = new Map()) {
+  const live = new Map();
+  for (const { group, place } of items) {
+    for (const x of group?.places ?? [place]) {
+      if (!x.path || x.machine) continue;
+      for (const e of x.entries) {
+        const tool = TOOLS[e.program?.key];
+        if (!e.terminal || !tool) continue;
+        live.set(e.terminal, { terminal: e.terminal, tool, title: e.title, cwd: e.cwd, path: x.path, repo: group?.key ?? null, checkout: x.label, activeAt: since.get(e.terminal) ?? null });
+      }
+    }
+  }
+  return live;
+}
+
+// The tracked sessions after a render that found `live` (see liveSessions):
+// `gone`, those of `before` whose terminal runs no such session in any space
+// now, as when their space closed or their agent exited, and `tracked`, the
+// live ones, each with the session ID, config home, launch folder, lookup
+// state (see sessionIds) and `idAt`, when that lookup started, that `before`
+// had for its terminal. A Claude whose state changed, as on a /clear, which
+// starts another session, is looked up again (`tried` false). A session that
+// moves to another space keeps its terminal, so it stays. `before` is null on
+// the first render, which closes none.
+export function trackSessions(before, live) {
+  const gone = before ? [...before.values()].filter((s) => !live.has(s.terminal)) : [];
+  const tracked = new Map();
+  for (const [terminal, s] of live) {
+    const was = before?.get(terminal);
+    const { id = null, home = null, folder = null, tried = false, idAt = null } = was ?? {};
+    tracked.set(terminal, { ...s, id, home, folder, idAt, tried: tried && (s.tool !== "claude" || was.activeAt === s.activeAt) });
+  }
+  return { tracked, gone };
+}
+
+// The ID a resumed Codex (`codex … resume <id>`) or agy (`agy …
+// --conversation <id>`) runs, from its arguments `argv`, else null.
+function resumedId(argv) {
+  const flag = { codex: "resume", agy: "--conversation" }[argv[0]?.split("/").pop()];
+  const at = flag ? argv.indexOf(flag) : -1;
+  const id = at < 0 ? null : argv[at + 1];
+  return id && !id.startsWith("-") ? id : null;
+}
+
+// Every live terminal on this computer that runs Claude, Codex or agy, among
+// `ts` (terminals()), sub-agents' child terminals and those of no shown space
+// too: { terminal, tool, cwd, id }, with `id` the session ID that `tracked`
+// (see trackSessions) knows for it, else null.
+export function toolTerminals(ts, tracked) {
+  return ts.filter((t) => t.state === "live" && !t.machine && TOOLS[t.program?.key]).map((t) => ({
+    terminal: t.address, tool: TOOLS[t.program.key], cwd: t.cwd ?? null, id: tracked.get(t.address)?.id ?? null,
+  }));
+}
+
+// What SESSION_IDS's lines name of each live session, by terminal: { id,
+// home, folder } for a Claude, from its "claude" line (terminal, "claude",
+// config home, session ID and launch folder), else { id } for a resumed Codex
+// or agy, from its "argv" line (terminal, "argv" and its foreground arguments).
+export function sessionIds(out) {
+  const ids = new Map();
+  for (const line of out.split("\n")) {
+    const [terminal, kind, ...rest] = line.split("\t");
+    if (!terminal) continue;
+    if (kind === "argv") {
+      const id = resumedId(rest);
+      if (id && !ids.has(terminal)) ids.set(terminal, { id, home: null, folder: null });
+      continue;
+    }
+    const [home, id, cwd, extra] = rest;
+    if (kind !== "claude" || extra !== undefined || !id || !home?.startsWith("/") || !cwd?.startsWith("/")) continue;
+    ids.set(terminal, { id, home, folder: cwd });
+  }
+  return ids;
+}
+
+// A zsh script that prints sessionIds's lines for the terminals in its
+// arguments: each one's foreground process as hc reports it, and for a
+// Claude the sessions/<pid>.json of ~/.claude or ~/.claude-<name> that holds it.
+export const SESSION_IDS = `for t; do
+  j=$(hc get "$t" --json 2>/dev/null) || continue
+  jq -r --arg t "$t" '[$t, "argv"] + (.foreground.argv // []) | @tsv' <<< "$j" 2>/dev/null
+  pid=$(jq -r '.foreground.pid // empty' <<< "$j" 2>/dev/null)
+  [[ $pid == <1-> ]] || continue
+  for f in $HOME/.claude(|-*)/sessions/$pid.json(N); do
+    jq -r --arg t "$t" --arg h "\${f:h:h}" '[$t, "claude", $h, .sessionId, .cwd] | @tsv' "$f" 2>/dev/null
+  done
+done`;
+
+// The age of a saved session in minutes, as workbench gives it below an hour ("2m"), else null.
+const ageMinutes = (age) => {
+  const m = /^(\d+)m$/.exec(age ?? "");
+  return m ? Number(m[1]) : null;
+};
+
+// Whether the folder `cwd` is `folder` or below it; an unknown one could be.
+const within = (cwd, folder) => !cwd || cwd === folder || cwd.startsWith(`${folder}/`);
+
+// Whether the saved session `s`, listed at `now`, was last active at `at`,
+// within a minute, while workbench gives its age in minutes.
+function activeAt(s, now, at) {
+  const m = ageMinutes(s.age);
+  return m !== null && at >= now - (m + 1) * 60_000 - ACTIVITY_SLACK && at <= now - m * 60_000 + ACTIVITY_SLACK;
+}
+
+// The saved session of `workbench --list sessions` output `out`, listed at
+// `now`, that the closed session `snap` resumes as, or null for none or when
+// it is not sure. With a known ID, it is the listed session of that ID and
+// tool, of its own Claude home; workbench lists no running Claude, nor one
+// without a prompt. A Claude's ID counts only when it was read after the
+// Claude's last state change (`snap.idAt`, `snap.activeAt`), as a /clear
+// starts another session. Without an ID, it is the one session of its tool
+// listed as active when `snap` last changed state (see activeAt) that is not
+// in `known`, the IDs of the recorded and live sessions; none while another
+// terminal of its tool runs at or below its folder with no known ID among
+// `others` (see toolTerminals and trackSessions), as workbench lists a
+// running Codex or agy too. Two that fit are not told apart.
+export function closedRow(out, snap, known = new Set(), others = [], now = Date.now()) {
+  const rows = savedSessions(out, Infinity).filter((s) => s.tool === snap.tool && (snap.tool !== "claude" || s.kind === "r"));
+  let found;
+  if (snap.id) {
+    if (snap.tool === "claude" && Number.isFinite(snap.activeAt) && !(snap.idAt >= snap.activeAt)) return null;
+    found = rows.filter((s) => sessionId(s) === snap.id && (!snap.home || s.target.startsWith(`${snap.home}/`)));
+    if (found.length > 1 && found[1].age === found[0].age) return null;
+  } else {
+    if (snap.tool === "claude" || !Number.isFinite(snap.activeAt) || others.some((s) => s.tool === snap.tool && within(s.cwd, snap.cwd) && !s.id)) return null;
+    found = rows.filter((s) => activeAt(s, now, snap.activeAt) && !known.has(sessionId(s)));
+    if (found.length > 1) return null;
+  }
+  return found[0] ?? null;
+}
+
+// What the sidebar keeps of the closed session `snap` with its saved session
+// `row`: what resumeArgs needs, its title, where it resumes, its place and when it closed.
+export function closedRecord(row, snap, now) {
+  return {
+    id: snap.id ?? sessionId(row), kind: row.kind, target: row.target, tool: row.tool, profile: row.profile,
+    title: row.title || snap.title, folder: row.folder || snap.folder || snap.cwd,
+    path: snap.path, repo: snap.repo, checkout: snap.checkout, at: now,
+  };
+}
+
+// The stored records of `list` that are well formed and closed in the last
+// 7 days at `now`, newest first.
+export function keptClosed(list, now) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .filter((r) => typeof r?.id === "string" && typeof r.target === "string" && typeof r.folder === "string" && typeof r.path === "string" && Number.isFinite(r.at) && now - r.at < CLOSED_FOR)
+    .sort((a, b) => b.at - a.at);
+}
+
+// `list` with `record` first, in place of any record of its session, at most
+// CLOSED_PER_REPO per repo, or per folder outside a repo.
+export function addClosed(list, record, now) {
+  const count = new Map();
+  return keptClosed([record, ...keptClosed(list, now).filter((r) => r.id !== record.id)], now).filter((r) => {
+    const bucket = r.repo ?? r.path;
+    count.set(bucket, (count.get(bucket) ?? 0) + 1);
+    return count.get(bucket) <= CLOSED_PER_REPO;
+  });
+}
+
+// `list` without the records of the sessions in `ids`, which are live again.
+export const dropLive = (list, ids) => list.filter((r) => !ids.has(r.id));
+
+// The newest records of `list` that a menu shows: those of the folder `path`, or of the repo `repo`.
+export function closedIn(list, { path = null, repo = null }) {
+  return list.filter((r) => (path ? r.path === path : r.repo === repo)).slice(0, CLOSED_SHOWN);
+}
+
+// How long ago `at` (ms) was at `now`, as workbench gives a saved session's age: "now", "12m", "3h" or "2d".
+function shortAgo(at, now) {
+  const min = Math.floor((now - at) / 60_000);
+  if (min < 1) return "now";
+  if (min < 60) return `${min}m`;
+  const h = Math.floor(min / 60);
+  return h < 24 ? `${h}h` : `${Math.floor(h / 24)}d`;
+}
+
+// The menu items of the closed sessions `records`: each resumes its session,
+// with its age as its meta, after its checkout's label on a `repo` row's
+// menu. One whose folder is in `missing` is off with the reason "folder removed".
+export function closedItems(records, { now, missing = new Set(), repo = false }) {
+  return records.map((r) => {
+    const age = shortAgo(r.at, now);
+    const owner = ownerHint(r.profile, r.tool);
+    const removed = missing.has(r.folder);
+    const tip = removed ? `${r.folder} was removed` : `Resume “${r.title}”${owner ? ` in ${owner}` : ""} in a new space`;
+    return [`closed:${r.id}`, r.title, HISTORY_ICON, { enabled: !removed, busy: false, tip, hint: removed ? "folder removed" : repo ? `${r.checkout} · ${age}` : age }];
+  });
+}
+
+// A menu's `items` with the group of `closed` (see closedItems) under its
+// header after their first group, the starts; none when `closed` is empty.
+export function withClosed(items, closed) {
+  if (!closed.length) return items;
+  const at = items.includes(null) ? items.indexOf(null) : items.length;
+  return [...items.slice(0, at), null, CLOSED_HEADER, ...closed, ...items.slice(at)];
+}

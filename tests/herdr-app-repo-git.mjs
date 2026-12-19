@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   fieldWrites, strategyOf, otherStrategy, fieldValue, writeArgs, writeFailed, readArgs, globalFileArgs, parseConfig, parseNames,
-  settings, originLabel, repoLabel, checkoutCount, logEntries, shownEntries, commandLine, duration, ago, outputMarkdown,
+  settings, originLabel, repoLabel, checkoutCount, logEntries, shownEntries, commandLine, duration, ago, outputMarkdown, TABS, tabAfter,
 } from "../herdr-app/mods/repo-git/model.js";
 // The writer of the log and its own copy of repoLabel: one mod cannot import another.
 import { logLine, appendLog, gitArgv, fetchArgs, repoLabel as writerRepoLabel } from "../herdr-app/mods/repo-spaces/model.js";
@@ -178,6 +178,15 @@ test("the dialog's writes reach only the scope it names, and a reset brings back
   }
 });
 
+test("← and → move between the Settings and Output tabs and wrap; other keys move nothing", () => {
+  assert.deepEqual(TABS.map(([id]) => id), ["settings", "output"]);
+  assert.equal(tabAfter("settings", "right"), "output");
+  assert.equal(tabAfter("output", "right"), "settings");
+  assert.equal(tabAfter("settings", "left"), "output");
+  assert.equal(tabAfter("output", "left"), "settings");
+  assert.equal(tabAfter("settings", "down"), null);
+});
+
 test("Output lists the log newest first, skips a cut line and filters by checkout", () => {
   const a = { at: 1000, repo: "demo/atlas", path: "/src/demo/atlas/main", argv: ["env", "GIT_TERMINAL_PROMPT=0", "git", "fetch", "--all"], code: 0, ms: 850, stdout: "", stderr: "From github.com:demo/atlas" };
   const b = { at: 2000, repo: "demo/atlas", path: "/src/demo/atlas/feat-x", argv: ["git", "pull"], code: 128, ms: 1530, stdout: "", stderr: "fatal: Not possible to fast-forward, aborting." };
@@ -228,7 +237,7 @@ test("Output reads the log as repo-spaces writes it, and both copies of repoLabe
 // it is still in flight. Git itself runs in an isolated home.
 const host = `
   export class View {}
-  export const div = null, svg = null, v_flex = null, h_flex = null, Button = null, Radio = null, RadioGroup = null, Switch = null, TextView = null;
+  export const div = null, svg = null, v_flex = null, h_flex = null, Button = null, Radio = null, RadioGroup = null, Switch = null, Tabs = null, Tab = null, TextView = null;
   export const run = null, closeOverlay = null, theme = null, home = null, focused = null, readTextFile = null, window = null;
   export const props = () => ({}), checking = () => true, setShared = () => {}, exec = (...args) => globalThis.execute(...args);
 `;

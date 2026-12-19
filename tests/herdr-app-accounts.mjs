@@ -110,6 +110,11 @@ test("the Claude Code and Codex sections end with a connect row that the cursor 
   assert.equal(firstCursor([{ tool: "claude", connect: true }, { tool: "codex", connect: true }]), 0);
 });
 
+test("a failed refresh says what it couldn't refresh and why, in its tooltip and its spoken label", () => {
+  assert.equal(failTip({ saved: null }, NOW, "workbench timed out"), "Couldn't refresh usage: workbench timed out. No usage saved yet.");
+  assert.match(rowLabel(byId("default"), "Claude Code", NOW, HOME, { refresh: "failed" }), / Couldn't refresh usage\./);
+});
+
 test("a new home's name follows workbench: its characters, and no name that workbench takes for another tool or option", () => {
   const chars = "Use up to 32 lowercase letters, digits, - or _. Start with a letter or digit.";
   for (const tool of ["claude", "codex"]) {
@@ -282,15 +287,15 @@ test("the age cell marks usage past 15 minutes and a try that saved nothing", ()
 });
 
 test("a failed refresh keeps the data and says how old it is", () => {
-  assert.equal(failTip(aged("codex", 7200, 600), NOW), "Couldn't refresh: the last try got no usage. Showing data from 2h ago.");
-  assert.equal(failTip(aged("codex", 7200, 600), NOW, "workbench exited with 1"), "Couldn't refresh: workbench exited with 1. Showing data from 2h ago.");
-  assert.equal(failTip(aged("grok", null, 600), NOW), "Couldn't refresh: the last try got no usage. No usage saved yet.");
+  assert.equal(failTip(aged("codex", 7200, 600), NOW), "Couldn't refresh usage: the last try got no usage. Showing data from 2h ago.");
+  assert.equal(failTip(aged("codex", 7200, 600), NOW, "workbench exited with 1"), "Couldn't refresh usage: workbench exited with 1. Showing data from 2h ago.");
+  assert.equal(failTip(aged("grok", null, 600), NOW), "Couldn't refresh usage: the last try got no usage. No usage saved yet.");
 });
 
 test("the screen reader hears a refresh and a failed one", () => {
   const a = aged("codex", 7200, 600);
   assert.match(rowLabel(a, "Codex", NOW, HOME, { refresh: "refreshing" }), /Updated 2 hours ago\. Refreshing\.$/);
-  assert.match(rowLabel(a, "Codex", NOW, HOME, { refresh: "failed" }), /Updated 2 hours ago\. Couldn't refresh\.$/);
+  assert.match(rowLabel(a, "Codex", NOW, HOME, { refresh: "failed" }), /Updated 2 hours ago\. Couldn't refresh usage\.$/);
   assert.equal(keyOf(a), "codex-codex");
 });
 

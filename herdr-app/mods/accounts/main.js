@@ -3,7 +3,7 @@
 // home, email and plan, the 5-hour and weekly usage that workbench saved, of any age,
 // with their resets, and how old that usage is: a clock past 15 minutes. agy's
 // two pools show as lines under its account. repo-spaces opens it from the
-// sidebar header's Accounts button and from the palette's "Accounts and usage".
+// sidebar header's Accounts button and from the palette's "Accounts: Show usage…".
 // When it opens, and on Refresh or Ctrl-R, `workbench --list accounts --refresh`
 // probes the accounts that workbench has not saved or tried in 5 minutes, on workbench's
 // own stamps, so neither workbench nor the dialog fetches twice: their age cells spin
@@ -423,19 +423,21 @@ export default class Accounts extends View {
   body(shown, t, now) {
     const note = (text, color = t.dim) => div().flex_none().px(10).py(8).text_size(12.5).text_color(color).child(text);
     const message = (text) => div().flex_none().px(34).pb(6).text_size(12).text_color(t.blocked).child(text);
-    if (this.failed) return { children: [note(`Couldn't read accounts: ${this.failed}`, t.blocked)], cursorAt: -1 };
-    if (!shown.length) return { children: [note(this.list ? "No Claude Code, Codex, Antigravity or Grok is installed." : "Reading accounts…")], cursorAt: -1 };
+    if (this.failed) return { children: [note(`Couldn't load accounts: ${this.failed}`, t.blocked)], cursorAt: -1 };
+    if (!shown.length) return { children: [note(this.list ? "No Claude Code, Codex, Antigravity or Grok is installed." : "Loading accounts…")], cursorAt: -1 };
     const children = [];
     let i = 0, cursorAt = -1;
     for (const s of shown) {
       children.push(this.heading(s, t));
-      if (!s.accounts) children.push(note("Reading accounts…"));
+      if (!s.accounts) children.push(note("Loading accounts…"));
       for (const a of s.accounts ?? []) {
         // An account is one list item, so scrolling to the cursor shows its
         // name, its pools and its action line together.
         if (i === this.at) cursorAt = children.length;
         const action = this.actionLine(a, s.name, t);
-        children.push(v_flex().children([
+        // flex_none like every other list child: a shrunk account would make
+        // the scroll range too short and cut the last one off.
+        children.push(v_flex().flex_none().children([
           this.row(a, i++, s.name, t, now),
           ...a.pools.map((p) => this.pool(p, keyOf(a), t, now)),
           ...(action ? [action] : []),
@@ -490,24 +492,27 @@ export default class Accounts extends View {
       div().pt(12).text_size(12.8).line_height("19px").text_color(t.muted)
         .child(`Herdr makes a new ${tool.name} home and opens a terminal to log in. Your browser opens to sign in.`),
       h_flex().pt(16).gap(8).items_center()
-        .child(h_flex().flex_1().min_w(0).h(34).px(10).gap(8).items_center().rounded(8).border_1().bg(t.background)
+        .child(h_flex().flex_1().min_w(0).h(36).px(10).gap(8).items_center().rounded(9).border_1().bg(t.background)
           .border_color(failed ? t.blocked : this.nameFocused ? t.accent : t.input)
           .child(logo(this.agent(tool.tool), t))
           .child(Input.new(input).flex_1().h_full().text_size(13).text_color(t.foreground)
             .accessibility_label(`Name of the new ${tool.name} home`)))
-        .child(Button.new("acc-connect-login").h(34).px(14).flex().items_center().rounded(8).bg(t.solid).text_color(t.solid_foreground)
-          .text_size(12.5).font_medium().cursor_pointer()
-          .when(!typed, (el) => el.opacity(0.4))
+        .child(Button.new("acc-connect-login").h(36).px(14).flex().items_center().rounded(9).text_size(12.5).font_medium()
+          .disabled(!typed)
+          .when(Boolean(typed), (el) => el.bg(t.solid).text_color(t.solid_foreground).cursor_pointer())
+          .when(!typed, (el) => el.bg(t.hover).text_color(t.dim))
           .accessibility_label(`Log in to a new ${tool.name} home, ${where}`).on_click((_e, cx) => this.submitName(cx))
           .child("Log in")),
       div().pt(6).px(2).text_size(11.5).text_color(failed ? t.blocked : t.dim).truncate().child(help),
     ];
   }
 
-  // A small button of the header, as the shipped dialogs' Esc.
-  pill(id, text, label, onClick, t) {
-    return Button.new(id).px(6).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer()
-      .hover((s) => s.bg(t.hover).text_color(t.foreground)).focus((s) => s.bg(t.hover))
+  // A small button of the header, as the shipped dialogs' Esc. A disabled one
+  // keeps its dim label on hover.
+  pill(id, text, label, onClick, t, disabled = false) {
+    return Button.new(id).px(6).py(2).rounded(5).text_size(11).text_color(t.dim)
+      .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)))
+      .focus((s) => s.bg(t.hover))
       .accessibility_label(label).on_click((_e, cx) => onClick(cx))
       .child(text);
   }
@@ -527,8 +532,8 @@ export default class Accounts extends View {
     return [
       h_flex().items_center()
         .child(div().flex_1().text_size(15).font_semibold().child("Accounts"))
-        .child(this.pill("acc-refresh", "Refresh", `Refresh. ${refreshLabel}`, (cx) => this.refresh(cx), t)
-          .when(!anyDue, (el) => el.opacity(0.4)).tooltip(refreshLabel))
+        .child(this.pill("acc-refresh", "Refresh", `Refresh. ${refreshLabel}`, (cx) => this.refresh(cx), t, !anyDue)
+          .tooltip(refreshLabel))
         .child(this.pill("acc-esc", "Esc", "Close", () => this.close(), t)),
       div().pt(12).text_size(12.8).line_height("19px").text_color(t.muted)
         .child("Each tool's logged-in accounts and their limits. Usage refreshes when you open this, at most every 5 minutes per account."),

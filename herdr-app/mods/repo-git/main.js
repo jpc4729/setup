@@ -1,18 +1,19 @@
-// The Git settings and output dialog. repo-spaces opens it with props
+// The Git dialog, with a Settings and an Output tab. repo-spaces opens it with props
 // { tab: "settings" | "output", repo, path }: `repo` is owner/repo and `path`
 // a local checkout of it. Opened with no path (`mod.open repo-git`), it uses the
 // focused terminal's folder. Settings writes git config only when you change a
 // value, at once: for all repos with `git config --global`,
 // and for one repo with `git config --local`. Each
 // write sets shared("repo-git.changed"), so repo-spaces reads the auto-fetch
-// timing again. Output lists the git commands that repo-spaces logs. The data
-// is in model.js.
+// timing again. Output lists the git commands that repo-spaces logs. ←/→ on
+// the tab list switch tabs, which the dialog's fixed height keeps in place, and
+// Esc closes. The data is in model.js.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Button, Radio, RadioGroup, Switch, TextView } from "gpui-base";
+import { v_flex, h_flex, Button, Radio, RadioGroup, Switch, Tabs, Tab, TextView } from "gpui-base";
 import { exec, run, props, closeOverlay, theme, home, focused, checking, setShared, readTextFile, window } from "herdr";
 import {
-  INTERVALS, gitArgs, readArgs, globalFileArgs, writeArgs, writeFailed, fieldWrites, parseConfig, parseNames, settings, otherStrategy,
+  TABS, tabAfter, INTERVALS, gitArgs, readArgs, globalFileArgs, writeArgs, writeFailed, fieldWrites, parseConfig, parseNames, settings, otherStrategy,
   originLabel, repoLabel, checkoutCount, logPath, logEntries, shownEntries, commandLine, duration, ago, outputMarkdown,
 } from "./model.js";
 
@@ -158,32 +159,49 @@ export default class RepoGit extends View {
     cx.stop_propagation();
   }
 
+  // ←/→ on the tab list. The controls below are outside it and keep their own arrows.
+  onTabKey(e, cx) {
+    const tab = tabAfter(this.tab, e.key);
+    if (!tab) return;
+    this.showTab(tab, cx);
+    cx.stop_propagation();
+  }
+
   showTab(tab, cx) {
     this.tab = tab;
     if (tab === "output") this.readLog(cx);
     cx.notify();
   }
 
-  tabButton(t, tab, label) {
-    const on = this.tab === tab;
-    return Button.new(`rg-tab-${tab}`).selected(on).h(26).px(10).flex().items_center().rounded(6).text_size(12.5).cursor_pointer()
-      .text_color(on ? t.foreground : t.muted).when(on, (el) => el.bg(t.selected))
-      .hover((s) => s.bg(t.hover).text_color(t.foreground)).focus((s) => s.bg(t.hover))
-      .accessibility_label(label).on_click((_e, cx) => this.showTab(tab, cx))
-      .child(label);
+  // A Tab takes no keyboard, so the list around it holds the dialog's focus
+  // handle: the dialog opens on it, a click returns to it, and Tab reaches it.
+  tabList(t) {
+    const tabs = Tabs.new("rg-tabs").accessibility_label("Git").flex().flex_row().gap(4)
+      .children(TABS.map(([tab, label], i) => {
+        const on = this.tab === tab;
+        return Tab.new(`rg-tab-${tab}`).selected(on).set_position(i + 1, TABS.length)
+          .h(26).px(10).flex().items_center().rounded(6).text_size(12.5).cursor_pointer()
+          .text_color(on ? t.foreground : t.muted).when(on, (el) => el.bg(t.selected))
+          .hover((s) => s.bg(t.hover).text_color(t.foreground))
+          .on_click((_e, cx) => { this.handle.focus(); this.showTab(tab, cx); })
+          .child(label);
+      }));
+    return h_flex().id("rg-tab-list").track_focus(this.handle).tab_index(0).flex_none().mt(10).p(2).rounded(8)
+      .border_1().border_color(t.popover).focus((s) => s.border_color(t.accent))
+      .on_key_down((e, cx) => this.onTabKey(e, cx))
+      .child(tabs);
   }
 
   // A RadioGroup drawn as one row of segments; `options` are [value, label].
   segments(t, id, label, options, current, choose, disabled = false) {
     return RadioGroup.new(id).axis("horizontal").accessibility_label(label)
       .flex().flex_row().flex_none().p(2).gap(2).rounded(8).border_1().border_color(t.border).bg(t.background)
-      .when(disabled, (el) => el.opacity(0.4))
       .children(options.map(([value, text], i) => {
         const on = value === current;
         return Radio.new(`${id}-${i}`).checked(on).disabled(disabled).set_position(i + 1, options.length).accessibility_label(text)
           .px(12).py(4).rounded(6).text_size(12.5)
-          .when(on, (el) => el.bg(t.raised).text_color(t.foreground))
-          .when(!on, (el) => el.text_color(t.muted))
+          .text_color(disabled ? t.dim : on ? t.foreground : t.muted)
+          .when(on, (el) => el.bg(t.raised))
           .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.text_color(t.foreground)))
           .focus((s) => s.bg(t.hover))
           .on_change((_checked, cx) => choose(value, cx))
@@ -230,15 +248,15 @@ export default class RepoGit extends View {
       .when(Boolean(error), (el) => el.child(div().px(8).text_size(12).text_color(t.blocked).child(`Not saved: ${error}`)));
   }
 
-  dot(t, on) {
-    return div().mt(2).size(14).flex_none().flex().items_center().justify_center().rounded(7).border_1().border_color(on ? t.accent : t.input)
-      .when(on, (el) => el.child(div().size(6).rounded(3).bg(t.accent)));
+  dot(t, on, disabled) {
+    const color = disabled ? t.dim : t.accent;
+    return div().mt(2).size(14).flex_none().flex().items_center().justify_center().rounded(7).border_1().border_color(on ? color : t.input)
+      .when(on, (el) => el.child(div().size(6).rounded(3).bg(color)));
   }
 
   strategyControl(t, f, disabled) {
     return v_flex().gap(2)
       .child(RadioGroup.new("rg-strategy").axis("vertical").accessibility_label("Pull strategy").flex().flex_col().gap(2)
-        .when(disabled, (el) => el.opacity(0.4))
         .children(STRATEGIES.map(([value, title, about], i) => {
           const on = f.value === value;
           return Radio.new(`rg-strategy-${value}`).checked(on).disabled(disabled).set_position(i + 1, STRATEGIES.length)
@@ -247,10 +265,10 @@ export default class RepoGit extends View {
             .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
             .focus((s) => s.bg(t.hover))
             .on_change((_checked, cx) => this.apply("strategy", value, cx))
-            .child(this.dot(t, on))
+            .child(this.dot(t, on, disabled))
             .child(v_flex().flex_1().min_w(0).gap(2)
-              .child(div().text_size(12.8).text_color(t.foreground).child(title))
-              .child(div().text_size(12).text_color(t.muted).child(about)));
+              .child(div().text_size(12.8).text_color(disabled ? t.dim : t.foreground).child(title))
+              .child(div().text_size(12).text_color(disabled ? t.dim : t.muted).child(about)));
         })))
       .when(f.value === null, (el) => el.child(div().px(8).text_size(12).text_color(t.muted)
         .child(`Other: ${otherStrategy(f.values["pull.rebase"], f.values["pull.ff"])}, set outside this window`)));
@@ -260,14 +278,13 @@ export default class RepoGit extends View {
   switchControl(t, field, label, on, disabled, note = null) {
     const control = Switch.new(`rg-${field}`).checked(on).disabled(disabled).accessibility_label(label)
       .flex().flex_row().gap(10).items_center().px(8).py(4)
-      .when(disabled, (el) => el.opacity(0.4))
       .when(!disabled, (el) => el.cursor_pointer())
       .on_change((checked, cx) => this.apply(field, checked, cx))
-      .child(div().w(32).h(18).p(2).flex_none().flex().rounded(9).bg(on ? t.accent : t.hover).when(on, (el) => el.justify_end())
+      .child(div().w(32).h(18).p(2).flex_none().flex().rounded(9).bg(on ? (disabled ? t.dim : t.accent) : t.hover).when(on, (el) => el.justify_end())
         .child(div().size(14).rounded(7).bg(on ? t.accent_foreground : t.muted)))
       .child(v_flex().gap(2)
-        .child(div().text_size(12.8).text_color(t.foreground).child(label))
-        .when(Boolean(note), (el) => el.child(div().text_size(12).text_color(t.muted).child(note))));
+        .child(div().text_size(12.8).text_color(disabled ? t.dim : t.foreground).child(label))
+        .when(Boolean(note), (el) => el.child(div().text_size(12).text_color(disabled ? t.dim : t.muted).child(note))));
     return div().id(`rg-${field}-row`).rounded(8).when(!disabled, (el) => el.hover((s) => s.bg(t.hover))).child(control);
   }
 
@@ -289,17 +306,17 @@ export default class RepoGit extends View {
 
   settingsTab(t) {
     const note = (text, color = t.dim) => div().pt(16).text_size(12.5).text_color(color).child(text);
-    if (!this.entries) return note(this.readError ? `Couldn't read git config: ${this.readError}` : "Reading git config…", this.readError ? t.blocked : t.dim);
+    if (!this.entries) return note(this.readError ? `Couldn't load git config: ${this.readError}` : "Loading git config…", this.readError ? t.blocked : t.dim);
     const view = settings(this.entries, this.scope, this.globalFile);
     const scopes = [["all", "All repos"], ...(this.checkout ? [["repo", this.repo]] : [])];
     const chooseScope = (scope, cx) => { this.scope = scope; this.unlocked.clear(); cx.notify(); };
-    return v_flex().id("rg-settings").max_h(520).min_h(0).overflow_y_scrollbar()
+    return v_flex().id("rg-settings").flex_1().min_h(0).overflow_y_scrollbar()
       .child(div().pt(12).text_size(12.8).line_height("19px").text_color(t.muted)
         .child("Herdr's buttons run plain `git pull` and `git fetch`, so these are the settings a terminal uses too."))
       .child(h_flex().pt(14).gap(10).items_center()
         .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Applies to"))
         .child(this.segments(t, "rg-scope", "Applies to", scopes, this.scope, chooseScope)))
-      .when(Boolean(this.readError), (el) => el.child(note(`Couldn't read git config again: ${this.readError}`, t.blocked)))
+      .when(Boolean(this.readError), (el) => el.child(note(`Couldn't reload git config: ${this.readError}`, t.blocked)))
       .child(this.field(t, view, "strategy", "Pull strategy", (off) => this.strategyControl(t, view.strategy, off)))
       .child(this.field(t, view, "prune", "Fetch", (off) => this.switchControl(t, "prune", "Remove remote branches deleted upstream", view.prune.value, off)))
       .child(this.field(t, view, "autofetch", "Auto-fetch", (off) => this.switchControl(t, "autofetch", "Fetch in the background", view.autofetch.value, off,
@@ -330,7 +347,7 @@ export default class RepoGit extends View {
     const line = (text, color = t.dim) => div().py(8).text_size(12.5).text_color(color).child(text);
     let list;
     if (this.logError) list = [line(`Couldn't read ${tilde(logPath(home()))}: ${this.logError}`, t.blocked)];
-    else if (!rows) list = [line("Reading the log…")];
+    else if (!rows) list = [line("Loading git commands…")];
     else if (!rows.length) list = [line(here ? "No git commands in this checkout yet." : "No git commands yet.")];
     else list = rows.map((e, i) => this.logEntry(t, e, i, now));
     const terminal = Button.new("rg-terminal").flex_none().h(26).px(10).flex().items_center().gap(6).rounded(7)
@@ -340,25 +357,28 @@ export default class RepoGit extends View {
       .on_click(() => { this.close(); run("space.new", { folder: this.checkout, machine: "" }); })
       .child(icon("terminal").text_color(t.muted)).child("Open a terminal here");
     const chooseFilter = (only, cx) => { this.onlyHere = only; cx.notify(); };
-    return v_flex().pt(12).gap(6)
+    return v_flex().flex_1().min_h(0).pt(12).gap(6)
       .when(Boolean(this.checkout), (el) => el.child(h_flex().gap(8).items_center()
         .child(this.segments(t, "rg-filter", "Show commands from", [[true, "This checkout"], [false, "All"]], Boolean(here), chooseFilter))
         .child(div().flex_1())
         .child(terminal)))
-      .child(v_flex().id("rg-log").max_h(440).min_h(0).overflow_y_scrollbar().children(list));
+      .child(v_flex().id("rg-log").flex_1().min_h(0).overflow_y_scrollbar().children(list));
   }
 
+  // The dialog's fixed height holds both tabs, so a switch never resizes it.
   render() {
     const t = theme();
-    return v_flex().id("repo-git").track_focus(this.handle).on_key_down((e, cx) => this.onKey(e, cx))
-      .w_full().min_h(0).p(18).bg(t.popover).text_color(t.foreground)
+    const panel = this.tab === "settings" ? this.settingsTab(t) : this.outputTab(t);
+    return v_flex().id("repo-git").on_key_down((e, cx) => this.onKey(e, cx))
+      .size_full().min_h(0).p(18).bg(t.popover).text_color(t.foreground)
       .child(h_flex().items_center()
-        .child(div().flex_1().text_size(15).font_semibold().child("Git settings"))
+        .child(div().flex_1().text_size(15).font_semibold().child("Git"))
         .child(Button.new("rg-esc").px(6).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer()
           .hover((s) => s.bg(t.hover).text_color(t.foreground)).focus((s) => s.bg(t.hover))
           .accessibility_label("Close").on_click(() => this.close())
           .child("Esc")))
-      .child(h_flex().pt(10).gap(4).child(this.tabButton(t, "settings", "Settings")).child(this.tabButton(t, "output", "Output")))
-      .child(this.tab === "settings" ? this.settingsTab(t) : this.outputTab(t));
+      .child(h_flex().child(this.tabList(t)))
+      .child(v_flex().id("rg-panel").flex_1().min_h(0).role("tab_panel").accessibility_label(TABS.find(([id]) => id === this.tab)[1])
+        .child(panel));
   }
 }

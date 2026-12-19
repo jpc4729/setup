@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { parse, parts } from "../herdr-app/mods/vitals/model.js";
+import { parse, parts, form } from "../herdr-app/mods/vitals/model.js";
 
 // Shortened macOS output for a 12-core, 18 GB Mac.
 const SAMPLE = `12
@@ -63,6 +63,14 @@ test("disk warns with less than 10% or 20 GB free", () => {
   assert.deepEqual(warned(10, 1, 19.9), ["disk"]);
   assert.deepEqual(warned(10, 1, 99, 1000), ["disk"]);
   assert.deepEqual(warned(10, 1, 100, 1000), []);
+});
+
+test("the line is three bars in the rail below 200 px, short below 260 px and long from there", () => {
+  assert.equal(form(199), "bars");
+  assert.equal(form(200), "short");
+  assert.equal(form(259), "short");
+  assert.equal(form(260), "long");
+  assert.equal(form(Infinity), "long");
 });
 
 console.log(`herdr-app vitals: ${cases} cases passed`);

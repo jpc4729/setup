@@ -1,6 +1,14 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { firstStep, enterAt, checkouts, remoteBranches, profiles, otherClaudeProfiles, claudeHome, repos, withPins, expandHome, choices, branchError, newWorktreeArgs } from "../herdr-app/mods/repo-start/model.js";
+import { execFile, execFileSync } from "node:child_process";
+import { mkdtempSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { firstStep, checkouts, remoteBranches, localBranches, upstreams, worktreeFacts, pullRequests, stateHint, sessionsAt, listLines, startAt, keyHints, ACTIONS_KEY, hasActions, lineAt, branchFacts, actionHints, busyIn, gitLine, sessionsLine, submoduleText, submoduleNames, tildePath, lossOf, lossText, worktreeRequest, pruneCandidates, mergedWithChanges, mergedCount, cleanupRows, cleanupRequest, enterAt, profiles, otherClaudeProfiles, claudeHome, repos, withPins, expandHome, choices, branchError, newWorktreeArgs, loadingText, failedText } from "../herdr-app/mods/repo-start/model.js";
+// The engine's own checks of a request, to hold the popup to the contract.
+import { worktreeRequestError, seenChanged, removeArgs, cleanupRemovals, remoteDeleteBlock, submoduleLoss } from "../herdr-app/mods/repo-spaces/worktree.js";
+import { icon } from "../herdr-app/mods/repo-spaces/model.js";
 
 const src = "/Users/me/.local/src/";
 let cases = 0;
@@ -47,28 +55,162 @@ test("branch search keeps checkouts first and distinguishes remotes with the sam
   const remote = remoteBranches(local, refs, "origin\nteam\nteam/fork\n", `${src}jpc/atlas`);
   const byCase = (ignoreCase) => remoteBranches(local, "refs/remotes/origin/feat-Login", "origin", `${src}jpc/atlas`, ignoreCase);
   assert.deepEqual(byCase(true), []);
-  assert.deepEqual(byCase(false), [{ branch: "feat-Login", base: "origin/feat-Login" }]);
-  const origin = { remote: { branch: "fix/a/b", base: "origin/fix/a/b" } };
-  const fork = { remote: { branch: "fix/a/b", base: "team/fork/fix/a/b" } };
-  const list = { local, remote };
-  assert.deepEqual(choices("checkouts", list), [{ checkout }, { action: "branch" }, origin, fork]);
-  assert.deepEqual(choices("checkouts", list, "LOGIN"), [{ checkout }]);
-  assert.deepEqual(choices("checkouts", list, "fork fab"), [fork]);
-  assert.deepEqual(choices("checkouts", list, "missing"), []);
+  assert.deepEqual(byCase(false), [{ branch: "feat-Login", base: "origin/feat-Login", remote: "origin" }]);
+  const origin = { remote: { branch: "fix/a/b", base: "origin/fix/a/b", remote: "origin" } };
+  const fork = { remote: { branch: "fix/a/b", base: "team/fork/fix/a/b", remote: "team/fork" } };
+  const list = { local, branches: [], remote };
+  assert.deepEqual(choices("checkouts", list), [{ checkout }, origin, fork, { action: "branch" }]);
+  assert.deepEqual(choices("checkouts", list, "fork fab"), [fork, { action: "branch" }, { action: "create", name: "fork fab" }]);
+  assert.deepEqual(choices("checkouts", list, "missing"), [{ action: "branch" }, { action: "create", name: "missing" }]);
   assert.deepEqual(choices("checkouts", { local, remote: [], warning: "git failed" }), [{ checkout }, { action: "branch" }]);
 });
 
-test("reuse a local branch without a checkout only for its exact upstream", () => {
+test("a local branch without a checkout shows once, under Local branches, tracked or not", () => {
   const refs = [
-    "refs/heads/topic\t\trefs/remotes/other/topic",
-    "refs/remotes/origin/topic", "refs/remotes/other/topic",
+    "refs/heads/main\t\trefs/remotes/origin/main\t",
+    "refs/heads/topic\t\trefs/remotes/other/topic\t[ahead 2]",
+    "refs/heads/feat/solo\t\t\t",
+    "refs/heads/-x\t\t\t", "refs/heads/feat/a{b}\t\t\t", "refs/heads/feat-taken\t\t\t",
+    "refs/remotes/origin/main", "refs/remotes/origin/topic", "refs/remotes/other/topic",
   ].join("\n");
-  const [target, ...rest] = remoteBranches([], refs, "origin\nother\n", `${src}jpc/atlas`);
-  assert.deepEqual(target, { branch: "topic", base: "other/topic", existing: true });
-  assert.deepEqual(rest, []);
+  const local = [
+    { path: `${src}jpc/atlas`, branch: "main", primary: true },
+    { path: `${src}jpc/atlas/feat-taken`, branch: null },
+  ];
+  const branches = localBranches(local, refs, `${src}jpc/atlas`);
+  assert.deepEqual(branches, [{ branch: "topic", existing: true }, { branch: "feat/solo", existing: true }]);
+  assert.deepEqual(remoteBranches(local, refs, "origin\nother\n", `${src}jpc/atlas`), []);
   const differentCase = refs.replace("refs/heads/topic", "refs/heads/Topic");
   assert.deepEqual(remoteBranches([], differentCase, "origin\nother", `${src}jpc/atlas`, true), []);
-  assert.deepEqual(newWorktreeArgs(target, "work").slice(2, 7), ["wt", "switch", "topic", "--no-cd", "-x"]);
+  assert.deepEqual(newWorktreeArgs(branches[0], "work").slice(2, 7), ["wt", "switch", "topic", "--no-cd", "-x"]);
+});
+
+test("the branch list groups worktrees, local and remote branches under headers the cursor skips", () => {
+  const main = { path: `${src}jpc/atlas`, branch: "main", primary: true };
+  const feat = { path: `${src}jpc/atlas/feat-x`, branch: "feat/x", primary: false };
+  const topic = { branch: "topic", existing: true };
+  const fix = { branch: "fix/a", base: "origin/fix/a", remote: "origin" };
+  const list = { local: [main, feat], branches: [topic], remote: [fix] };
+  const rows = choices("checkouts", list, "");
+  assert.deepEqual(rows, [{ checkout: main }, { checkout: feat }, { branch: topic }, { remote: fix }, { action: "branch" }]);
+  assert.deepEqual(listLines(rows), [
+    { header: "Worktrees" }, { at: 0 }, { at: 1 }, { header: "Local branches" }, { at: 2 }, { header: "Remote branches" }, { at: 3 },
+  ]);
+  assert.deepEqual(listLines(choices("checkouts", list, "fix")), [{ header: "Remote branches" }, { at: 0 }]);
+});
+
+test("typed text that names no branch exactly offers to create it, with the cursor there when nothing matches", () => {
+  const list = { local: [{ path: "/a", branch: "main" }], branches: [{ branch: "feat/old-one", existing: true }], remote: [{ branch: "fix/a", base: "origin/fix/a", remote: "origin" }] };
+  for (const exact of ["main", "feat/old-one", "fix/a", "origin/fix/a", " main "]) {
+    assert.equal(choices("checkouts", list, exact).some((r) => r.action === "create"), false, exact);
+  }
+  const partial = choices("checkouts", list, "feat/old");
+  assert.deepEqual(partial.slice(-2), [{ action: "branch" }, { action: "create", name: "feat/old" }]);
+  assert.equal(startAt(partial), 0);
+  const none = choices("checkouts", list, "feat/new-thing");
+  assert.deepEqual(none, [{ action: "branch" }, { action: "create", name: "feat/new-thing" }]);
+  assert.equal(startAt(none), 1);
+  assert.equal(startAt(choices("repos", [], "zz")), 0);
+});
+
+test("the profiles of a folder with sessions also go to each session, and the cursor stays on the profile", () => {
+  const list = profiles("work\twork\tclaude\t\t\t\t\ncodex\tcodex\tcodex\t\t\t\t1");
+  const here = { path: "/a", title: "fix login", status: "idle", pane: "p1", space: "s1" };
+  const sessions = sessionsAt([here, { ...here, path: "/b" }], "/a");
+  assert.deepEqual(sessions, [here]);
+  const rows = choices("profiles", list, "", { folder: "/a", sessions });
+  assert.deepEqual(rows.map((r) => r.profile?.id ?? r.session?.title ?? r.action), ["work", "codex", "fix login", "terminal", "saved"]);
+  assert.equal(rows[list.picked].profile.id, "codex");
+  assert.deepEqual(sessionsAt(undefined, "/a"), []);
+  assert.equal(choices("profiles", list, "", { folder: "/a", branch: "feat/x-y", sessions }).some((r) => r.session), false);
+});
+
+test("git gives each local branch its remote, a gone upstream and the commits not pushed", () => {
+  const refs = [
+    "refs/heads/feat/x\t\trefs/remotes/team/fork/feat/x\t[ahead 3, behind 1]",
+    "refs/heads/gone\t\trefs/remotes/origin/gone\t[gone]",
+    "refs/heads/solo\t\t\t", "refs/heads/stacked\t\trefs/heads/main\t[ahead 1]",
+    "refs/remotes/origin/main\t\t\t",
+  ].join("\n");
+  assert.deepEqual([...upstreams(refs, "origin\nteam\nteam/fork\n")], [
+    ["feat/x", { remote: "team/fork", gone: false, ahead: 3 }],
+    ["gone", { remote: "origin", gone: true, ahead: 0 }],
+  ]);
+});
+
+test("wt list gives each branch, or detached worktree, its merged and changes facts", () => {
+  const json = JSON.stringify({ items: [
+    { branch: "main", worktree: { path: "/a", main: true, changes: { staged: false, modified: false } }, display: { state: "is_main" } },
+    { branch: "feat/x", worktree: { path: "/a/x", changes: { staged: false, untracked: true } }, display: { state: "ahead" } },
+    { branch: "done", worktree: null, display: { state: "integrated" } },
+    { branch: "fresh", display: { state: "empty" } },
+    { branch: null, worktree: { path: "/a/d", detached: true, changes: null } },
+    { branch: "theirs", remote: "origin", display: { state: "integrated" } },
+  ] });
+  assert.deepEqual([...worktreeFacts(json)], [
+    ["main", { merged: false, changes: false }],
+    ["feat/x", { merged: false, changes: true }],
+    ["done", { merged: true, changes: false }],
+    ["fresh", { merged: true, changes: false }],
+    ["/a/d", { merged: false, changes: false }],
+  ]);
+  assert.throws(() => worktreeFacts("not json"));
+});
+
+test("gh keeps one pull request per branch: an open one, else the newest, with where each merged or closed one ended", () => {
+  const prs = pullRequests(JSON.stringify([
+    { number: 9, state: "CLOSED", headRefName: "feat/x", headRefOid: "c9", isDraft: false, url: "u9" },
+    { number: 4, state: "OPEN", headRefName: "feat/x", headRefOid: "c4", isDraft: true, url: "u4" },
+    { number: 7, state: "MERGED", headRefName: "fix/y", headRefOid: "c7", isDraft: false, url: "u7" },
+    { number: 8, state: "CLOSED", headRefName: "fix/y", headRefOid: "c8", isDraft: false, url: "u8" },
+    { number: 3, state: "OPEN" },
+  ]));
+  assert.deepEqual([...prs], [
+    ["feat/x", { number: 4, state: "OPEN", draft: true, url: "u4", endedAt: ["c9"] }],
+    ["fix/y", { number: 8, state: "CLOSED", draft: false, url: "u8", endedAt: ["c7", "c8"] }],
+  ]);
+});
+
+test("each branch row shows one state hint, by priority", () => {
+  const checkout = (branch, more = {}) => ({ checkout: { path: `/a/${branch}`, branch, primary: false, ...more } });
+  const facts = {
+    upstreams: new Map([
+      ["merged", { remote: "origin", gone: true, ahead: 2 }], ["gone", { remote: "origin", gone: true, ahead: 0 }],
+      ["dirty", { remote: "origin", gone: false, ahead: 1 }], ["ahead", { remote: "origin", gone: false, ahead: 4 }],
+      ["open", { remote: "origin", gone: false, ahead: 0 }], ["closed", { remote: "fork", gone: false, ahead: 0 }],
+      ["synced", { remote: "fork", gone: false, ahead: 0 }],
+    ]),
+    wt: new Map([["merged", { merged: true, changes: true }], ["dirty", { merged: false, changes: true }], ["/a/head", { merged: false, changes: true }]]),
+    prs: new Map([["viaPr", { number: 5, state: "MERGED" }], ["open", { number: 12, state: "OPEN" }], ["closed", { number: 2, state: "CLOSED" }], ["fix/r", { number: 6, state: "OPEN" }]]),
+  };
+  const hint = (row) => stateHint(row, facts);
+  assert.deepEqual(hint(checkout("main", { primary: true })), { text: "primary", tone: "dim" });
+  assert.deepEqual(hint(checkout("merged")), { text: "merged", tone: "done" });
+  assert.deepEqual(hint({ branch: { branch: "viaPr", existing: true } }), { text: "merged", tone: "done" });
+  assert.deepEqual(hint(checkout("gone")), { text: "upstream gone", tone: "muted" });
+  assert.deepEqual(hint(checkout("dirty")), { text: "changes", tone: "working" });
+  assert.deepEqual(hint(checkout("ahead")), { text: "↑4 unpushed", tone: "working" });
+  assert.deepEqual(hint({ branch: { branch: "solo", existing: true } }), { text: "local only", tone: "muted" });
+  assert.deepEqual(hint(checkout("open")), { text: "PR #12", tone: "muted" });
+  assert.deepEqual(hint(checkout("closed")), { text: "PR closed", tone: "muted" });
+  assert.deepEqual(hint(checkout("synced")), { text: "fork", tone: "muted" });
+  assert.deepEqual(hint({ remote: { branch: "fix/r", base: "origin/fix/r", remote: "origin" } }), { text: "PR #6", tone: "muted" });
+  assert.deepEqual(hint({ remote: { branch: "fix/s", base: "origin/fix/s", remote: "origin" } }), { text: "origin", tone: "muted" });
+  assert.deepEqual(hint({ checkout: { path: "/a/head", branch: null, primary: false } }), { text: "changes", tone: "working" });
+  assert.deepEqual(stateHint({ checkout: { path: "/a/d", branch: null, primary: false } }, {}), { text: "detached", tone: "muted" });
+  // Before wt, gh and git's upstreams load, a row shows only what it knows.
+  assert.equal(stateHint(checkout("solo"), {}), null);
+});
+
+test("the footer names the keys of each step", () => {
+  assert.deepEqual(keyHints("checkouts", false), ["↵ open", "⌘K actions", "esc close"]);
+  assert.equal(ACTIONS_KEY.keystroke, "cmd-k");
+  assert.deepEqual(keyHints("actions", false), ["↵ run", "esc close"]);
+  assert.deepEqual(keyHints("actions", true), ["↵ run", "esc back"]);
+  assert.deepEqual(keyHints("loss", true), ["↵ choose", "esc back"]);
+  assert.deepEqual(keyHints("repos", false), ["↵ open", "⌃S pin", "esc close"]);
+  assert.deepEqual(keyHints("profiles", true), ["↵ open", "esc back"]);
+  assert.deepEqual(keyHints("cleanup", true), ["space toggle", "⌘↵ run", "esc back"]);
 });
 
 test("agy's second quota belongs to the selected profile", () => {
@@ -153,6 +295,11 @@ test("new worktrees require a known type and a short lowercase slug", () => {
   }
 });
 
+test("each step names what it loads and what it couldn't load", () => {
+  assert.deepEqual(["repos", "checkouts", "profiles", "continue"].map(loadingText), ["Loading repos…", "Loading branches…", "Loading profiles…", "Loading profiles…"]);
+  assert.equal(failedText("checkouts", "fatal: not a git repository"), "Couldn't load branches: fatal: not a git repository");
+});
+
 test("wt passes the profile as data outside its template and shell arguments", () => {
   const id = "/Users/me/.claude-{{ branch }}";
   assert.deepEqual(newWorktreeArgs({ branch: "feat/token-refresh" }, id), [
@@ -177,4 +324,671 @@ test("Enter waits for the list and requires an explicit selection after a search
   assert.equal(enterAt({ at: 0, count: 0 }), null);
 });
 
-console.log(`herdr-app repo-start: ${cases} cases passed`);
+// The actions step of a linked worktree on feat/x, as the popup reads it.
+const primary = `${src}jpc/atlas/main`;
+const featPath = `${src}jpc/atlas/feat-x`;
+const facts = (more = {}) => ({
+  primary, path: featPath, branch: "feat/x", isPrimary: false, detached: false, head: "abc123", status: "",
+  main: "main", notInMain: 6, upstream: { remote: "origin", gone: false, ahead: 0 }, remoteHead: "abc123", remoteInMain: false, submodules: [], ...more,
+});
+const idle = { path: featPath, title: "fix login", status: "idle", pane: "p1", space: "s1" };
+const rowsOf = (input) => choices("actions", { subject: { path: featPath, branch: "feat/x" }, facts: facts(), sessions: [], busy: [], merged: false, pr: null, gh: "ok", ...input });
+const labels = (rows) => rows.map((r) => r.label ?? `session ${r.session.title}`);
+const removal = (rows) => rows.filter((r) => r.act === "remove" || r.act === "delete-remote");
+
+test("the sidebar opens the popup at a worktree's actions, also for a repo outside ~/.local/src", () => {
+  assert.equal(firstStep({ step: "actions", repo: null, path: primary, worktree: featPath }), "actions");
+  assert.equal(firstStep({ step: "actions", repo: "jpc/atlas", path: primary, worktree: null, branch: "feat/x" }), "actions");
+  assert.equal(firstStep({ step: "actions", repo: null }), "repos");
+});
+
+test("only linked worktrees and local branches have actions", () => {
+  assert.equal(hasActions({ checkout: { path: primary, branch: "main", primary: true } }), false);
+  assert.equal(hasActions({ checkout: { path: featPath, branch: "feat/x", primary: false } }), true);
+  assert.equal(hasActions({ checkout: { path: `${src}jpc/atlas/review`, branch: null, primary: false } }), true);
+  assert.equal(hasActions({ branch: { branch: "topic", existing: true } }), true);
+  assert.equal(hasActions({ remote: { branch: "fix/a", base: "origin/fix/a", remote: "origin" } }), false);
+  assert.equal(hasActions({ action: "branch" }), false);
+  assert.equal(hasActions(undefined), false);
+});
+
+test("the pointer's height in the branch list names its line, headers included", () => {
+  const sizes = [24, 31, 31, 24, 31];
+  assert.equal(lineAt(sizes, 0), 0);
+  assert.equal(lineAt(sizes, 23.9), 0);
+  assert.equal(lineAt(sizes, 24), 1);
+  assert.equal(lineAt(sizes, 85), 2);
+  assert.equal(lineAt(sizes, 86), 3);
+  assert.equal(lineAt(sizes, 140), 4);
+  assert.equal(lineAt(sizes, 141), -1);
+  assert.equal(lineAt(sizes, -1), -1);
+});
+
+test("git gives the actions step a branch's commit and upstream", () => {
+  const refs = "refs/heads/feat/x\t\trefs/remotes/origin/feat/x\t[ahead 2]\tabc123\n";
+  assert.deepEqual(branchFacts(refs, "origin\n", "feat/x"), { head: "abc123", upstream: { remote: "origin", gone: false, ahead: 2 } });
+  assert.deepEqual(branchFacts("refs/heads/solo\t\t\t\tdef456\n", "origin\n", "solo"), { head: "def456", upstream: null });
+  assert.equal(branchFacts("refs/heads/other\t\t\t\tdef456\n", "origin\n", "solo"), null);
+});
+
+test("wt and gh tell the actions step whether a branch is merged and what GitHub knows, once read", () => {
+  const wt = new Map([["feat/x", { merged: true, changes: false }]]);
+  const prs = new Map([["feat/x", { number: 131, state: "OPEN" }]]);
+  assert.deepEqual(actionHints({ wt, prs, done: new Set() }, "feat/x"), { merged: true, pr: { number: 131, state: "OPEN" }, gh: "ok" });
+  assert.deepEqual(actionHints({ wt, prs }, "topic"), { merged: false, pr: null, gh: "ok" });
+  // Before a tool is read it is checking; a tool that failed is missing,
+  // and a branch wt can't judge counts as unmerged, which asks first.
+  assert.deepEqual(actionHints({ wt: null, prs: null, done: new Set() }, "feat/x"), { merged: null, pr: null, gh: "checking" });
+  assert.deepEqual(actionHints({ wt: null, prs: null, done: new Set(["wt", "prs"]) }, "feat/x"), { merged: false, pr: null, gh: "missing" });
+});
+
+test("an agent in the worktree or a folder in it is busy there", () => {
+  const busy = [{ path: featPath, status: "working", title: "a" }, { path: `${featPath}/web`, status: "blocked", title: "b" }, { path: `${featPath}-2`, status: "working", title: "c" }];
+  assert.deepEqual(busyIn(busy, featPath).map((a) => a.title), ["a", "b"]);
+  assert.deepEqual(busyIn(undefined, featPath), []);
+});
+
+test("the facts of the actions step: the folder, one git line and the sessions there", () => {
+  assert.equal(tildePath(featPath, "/Users/me"), "~/.local/src/jpc/atlas/feat-x");
+  assert.equal(tildePath("/tmp/x", "/Users/me"), "/tmp/x");
+  const pr = { number: 131, state: "OPEN" };
+  assert.equal(gitLine(facts(), { merged: false, pr, gh: "ok" }), "Clean · pushed to origin · 6 commits not in main · PR #131 open");
+  assert.equal(gitLine(facts({ status: " M a.js\n?? b.js\n", upstream: { remote: "origin", gone: false, ahead: 2 } }), { merged: false, pr: null, gh: "ok" }),
+    "2 changed files · ↑2 not pushed to origin · 6 commits not in main · no PR");
+  assert.equal(gitLine(facts({ path: null, status: null, upstream: null, notInMain: 1 }), { merged: false, pr: null, gh: "missing" }), "Local only · 1 commit not in main");
+  assert.equal(gitLine(facts({ upstream: { remote: "origin", gone: true, ahead: 0 } }), { merged: true, pr: { number: 9, state: "MERGED" }, gh: "ok" }),
+    "Clean · origin branch gone · merged into main · PR #9 merged");
+  assert.equal(gitLine({ primary, path: featPath, branch: null, detached: true }, {}), "Detached HEAD");
+  assert.equal(sessionsLine([idle, { ...idle, title: "build", status: "working" }]), "Sessions here: ○ fix login (idle), ◐ build (working)");
+});
+
+test("the sessions line's state glyphs match repo-spaces'", () => {
+  for (const status of ["blocked", "done", "working", "idle"]) {
+    assert.equal(sessionsLine([{ title: "a", status }]), `Sessions here: ${icon(status)} a (${status})`, status);
+  }
+});
+
+test("a worktree's actions go to its sessions and the PR, then remove it, with the cursor on keeping the branch", () => {
+  const rows = rowsOf({ sessions: [idle], pr: { number: 131, state: "OPEN" } });
+  assert.deepEqual(labels(rows), ["session fix login", "Open PR #131 in browser", "Remove worktree, keep branch", "Remove and delete unmerged branch…", "Delete origin/feat/x"]);
+  assert.deepEqual(rows.map((r) => r.sep ?? false), [false, false, true, false, false]);
+  assert.equal(rows[2].meta, "closes 1 space");
+  assert.equal(rows[3].meta, "6 not in main");
+  assert.equal(rows[4].off, "PR is open");
+  assert.equal(startAt(rows), 2);
+  assert.deepEqual(labels(rowsOf({ facts: facts({ remoteHead: "" }) })), ["Remove worktree, keep branch", "Remove and delete unmerged branch…"]);
+  assert.equal(rowsOf({ facts: facts({ remoteHead: "" }) }).some((r) => r.sep), false);
+  assert.deepEqual(labels(rowsOf({ pr: null })).slice(0, 1), ["Create PR"]);
+});
+
+test("a merged worktree's actions start on deleting its branch, and changes make each removal ask", () => {
+  const merged = rowsOf({ merged: true, pr: { number: 9, state: "MERGED", endedAt: ["abc123"] } });
+  assert.deepEqual(labels(merged), ["Open PR #9 in browser", "Remove worktree, keep branch", "Remove and delete branch", "Delete origin/feat/x"]);
+  assert.equal(merged[3].off, undefined);
+  assert.equal(startAt(merged), 2);
+  const dirty = rowsOf({ merged: true, facts: facts({ status: " M a.js\n" }) });
+  assert.deepEqual(labels(removal(dirty)), ["Remove worktree, keep branch…", "Remove and delete branch…", "Delete origin/feat/x"]);
+  const remote = rowsOf({ pr: { number: 4, state: "CLOSED", endedAt: ["abc123"] } }).at(-1);
+  assert.equal(remote.off, undefined);
+  // The branch list draws a row with `remote` as a remote branch.
+  assert.deepEqual([remote.remote, remote.remoteName], [undefined, "origin"]);
+  assert.equal(rowsOf({ facts: facts({ remoteHead: "abc123" }), pr: null, merged: false }).at(-1).off, "not merged");
+});
+
+test("an agent there turns every removal off and keeps its session and PR", () => {
+  const rows = rowsOf({ sessions: [idle], busy: [{ path: featPath, status: "blocked", title: "x" }], merged: true, pr: { number: 9, state: "MERGED" } });
+  assert.deepEqual(removal(rows).map((r) => r.off), ["agent blocked", "agent blocked", "agent blocked"]);
+  assert.deepEqual(rows.filter((r) => !r.off).map((r) => r.session?.title ?? r.act), ["fix login", "pr"]);
+  assert.equal(startAt(rows), 0);
+  assert.equal(removal(rowsOf({ busy: [{ path: featPath, status: "working", title: "x" }] }))[0].off, "agent working");
+});
+
+test("removal rows wait for git and wt, and say why they are off", () => {
+  const loading = choices("actions", { subject: { path: featPath, branch: "feat/x" }, facts: null, sessions: [idle], busy: [], merged: null, pr: null, gh: "checking" });
+  assert.deepEqual(labels(loading), ["session fix login", "Remove worktree, keep branch", "Remove and delete branch"]);
+  assert.deepEqual(removal(loading).map((r) => r.off), ["checking", "checking"]);
+  assert.deepEqual(removal(rowsOf({ merged: null, facts: facts({ remoteInMain: true }) })).map((r) => r.off), [undefined, "checking", undefined]);
+  assert.equal(rowsOf({ gh: "checking" }).at(-1).off, "checking");
+  assert.deepEqual(removal(rowsOf({ facts: facts({ isPrimary: true }) })).map((r) => r.off), ["primary checkout", "primary checkout", "primary checkout"]);
+  assert.deepEqual(removal(rowsOf({ facts: facts({ branch: "main" }) })).map((r) => r.off), ["default branch", "default branch", "default branch"]);
+  assert.deepEqual(removal(rowsOf({ facts: facts({ main: "" }) })).map((r) => r.off), ["no default branch", "no default branch", "no default branch"]);
+  const detached = rowsOf({ subject: { path: featPath, branch: null }, facts: { primary, path: featPath, branch: null, detached: true, isPrimary: false } });
+  assert.deepEqual(removal(detached).map((r) => [r.label, r.off]), [["Remove worktree", "detached HEAD"]]);
+});
+
+test("the PR row waits for git, which names the clone gh runs in, and stays off when git couldn't be read", () => {
+  const hints = actionHints({ wt: null, prs: new Map([["feat/x", { number: 7, state: "OPEN" }]]), done: new Set() }, "feat/x");
+  const subject = { path: featPath, branch: "feat/x" };
+  const loading = choices("actions", { subject, facts: null, sessions: [], busy: [], ...hints });
+  assert.deepEqual(loading.map((r) => [r.label, r.off]), [["Open PR #7 in browser", "checking"], ["Remove worktree, keep branch", "checking"], ["Remove and delete branch", "checking"]]);
+  assert.equal(loading[startAt(loading)].off, "checking");
+  const failed = choices("actions", { subject, facts: null, failed: "it is not a worktree of this repo", sessions: [idle], busy: [], ...hints });
+  assert.deepEqual(failed.map((r) => r.off), [undefined, "couldn't read git", "couldn't read git", "couldn't read git"]);
+  assert.equal(rowsOf({ pr: { number: 7, state: "OPEN" } })[0].off, undefined);
+});
+
+test("a missing or signed-out gh offers nothing remote", () => {
+  const rows = rowsOf({ gh: "missing", merged: true });
+  assert.deepEqual(labels(rows), ["Remove worktree, keep branch", "Remove and delete branch"]);
+});
+
+test("a branch with no worktree has delete rows in place of the remove rows", () => {
+  const branchOnly = (input) => rowsOf({ subject: { path: null, branch: "topic" }, facts: facts({ path: null, branch: "topic", status: null }), ...input });
+  const unmerged = branchOnly({ facts: facts({ path: null, branch: "topic", status: null, remoteHead: "" }) });
+  assert.deepEqual(labels(unmerged), ["Delete unmerged branch…"]);
+  assert.equal(unmerged[0].meta, "6 not in main");
+  assert.equal(unmerged[0].sep, undefined);
+  const merged = branchOnly({ merged: true, pr: { number: 3, state: "MERGED" } });
+  assert.deepEqual(labels(merged), ["Open PR #3 in browser", "Delete branch", "Delete origin/topic"]);
+  assert.equal(startAt(merged), 1);
+});
+
+test("only a choice that needs -f or -D asks first", () => {
+  const [keep, del] = removal(rowsOf({}));
+  assert.equal(lossOf(keep, facts()), null);
+  assert.deepEqual(lossOf(keep, facts({ status: " M a.js\n" })), { files: [" M a.js"], unmerged: false, commits: 0, submodules: [] });
+  assert.deepEqual(lossOf(del, facts()), { files: [], unmerged: true, commits: 6, submodules: [] });
+  const [, mergedDelete, remote] = removal(rowsOf({ merged: true }));
+  assert.equal(lossOf(mergedDelete, facts()), null);
+  assert.equal(lossOf(remote, facts({ status: " M a.js\n" })), null);
+});
+
+test("the loss step names the exact loss, says what is saved, and starts on going back", () => {
+  const [keep, del] = removal(rowsOf({}));
+  const dirty = facts({ status: " M src/a.js\n?? b.txt\nD  c.js\n" });
+  const changes = lossText(keep, lossOf(keep, dirty), dirty);
+  assert.equal(changes.title, "Discard 3 changed files?");
+  assert.equal(changes.detail, "Worktrunk saves them to refs/wt-backup/feat/x, then removes the folder. The branch stays.");
+  assert.deepEqual(changes.files, ["M src/a.js", "?? b.txt", "D c.js"]);
+  assert.equal(changes.label, "Discard 3 changed files and remove");
+  const rows = choices("loss", { label: changes.label });
+  assert.deepEqual(rows.map((r) => [r.act, r.label]), [["back", "Back, keep everything"], ["loss", "Discard 3 changed files and remove"]]);
+  assert.equal(startAt(rows), 0);
+
+  const unpushed = facts({ upstream: { remote: "origin", gone: false, ahead: 2 } });
+  const commits = lossText(del, lossOf(del, unpushed), unpushed);
+  assert.equal(commits.title, "Delete 6 commits not in main?");
+  assert.equal(commits.detail, "Worktrunk removes the folder and deletes feat/x. 2 of its commits are on no remote.");
+  assert.equal(commits.label, "Delete 6 commits not in main and remove");
+  const one = facts({ upstream: { remote: "origin", gone: false, ahead: 1 } });
+  assert.match(lossText(del, lossOf(del, one), one).detail, / 1 of its commits is on no remote\.$/);
+  const pushed = lossText(del, lossOf(del, facts()), facts());
+  assert.equal(pushed.detail, "Worktrunk removes the folder and deletes feat/x. origin/feat/x keeps its commits.");
+
+  const both = lossText(del, lossOf(del, dirty), { ...dirty, upstream: null });
+  assert.equal(both.title, "Discard 3 changed files and delete 6 commits not in main?");
+  assert.equal(both.detail, "Worktrunk saves the changes to refs/wt-backup/feat/x, then removes the folder and deletes feat/x. Its commits are on no remote.");
+  assert.equal(both.label, "Discard 3 changed files, delete 6 commits not in main and remove");
+
+  const branchFacts = facts({ path: null, branch: "topic", status: null, notInMain: 1, upstream: null });
+  const [branchDelete] = removal(rowsOf({ subject: { path: null, branch: "topic" }, facts: branchFacts }));
+  const branch = lossText(branchDelete, lossOf(branchDelete, branchFacts), branchFacts);
+  assert.equal(branch.label, "Delete 1 commit not in main");
+  assert.equal(branch.detail, "Worktrunk deletes topic. Its commits are on no remote.");
+
+  const many = facts({ status: Array.from({ length: 10 }, (_, i) => ` M f${i}.js`).join("\n") });
+  const long = lossText(keep, lossOf(keep, many), many);
+  assert.equal(long.files.length, 8);
+  assert.equal(long.files.at(-1), "and 3 more");
+});
+
+test("a run sends the engine the request it checks, with what the popup showed and the loss confirmed", () => {
+  const [keep, del, remote] = removal(rowsOf({ merged: false, pr: { number: 4, state: "CLOSED" } }));
+  const clean = worktreeRequest(keep, facts(), lossOf(keep, facts()), 1000);
+  assert.deepEqual(clean, {
+    at: 1000, primary, branch: "feat/x", path: featPath, action: "remove", deleteBranch: false, remote: null,
+    accept: { changes: false, unmerged: false, submodules: false }, seen: { head: "abc123", status: "", remoteHead: null, submodules: [] },
+  });
+  assert.equal(worktreeRequestError(clean), null);
+  assert.equal(seenChanged(clean, { head: "abc123", status: "" }), false);
+  assert.deepEqual(removeArgs(primary, clean, false).slice(2, 5), ["remove", "--no-delete-branch", "--foreground"]);
+
+  const dirty = facts({ status: " M a.js\n" });
+  const discard = worktreeRequest(del, dirty, lossOf(del, dirty), 1000);
+  assert.deepEqual(discard.accept, { changes: true, unmerged: true, submodules: false });
+  assert.equal(worktreeRequestError(discard), null);
+  assert.equal(seenChanged(discard, { head: "abc123", status: " M a.js\n" }), false);
+  assert.deepEqual(removeArgs(primary, discard, true).slice(3, 6), ["--delete-branch", "-f", "-D"]);
+
+  const gone = worktreeRequest(remote, facts(), lossOf(remote, facts()), 1000);
+  assert.deepEqual([gone.action, gone.remote, gone.seen.remoteHead, gone.deleteBranch], ["delete-remote", "origin", "abc123", false]);
+  assert.equal(worktreeRequestError(gone), null);
+
+  const branchFacts = facts({ path: null, branch: "topic", status: null });
+  const [branchDelete] = removal(rowsOf({ subject: { path: null, branch: "topic" }, facts: branchFacts, merged: true }));
+  const branch = worktreeRequest(branchDelete, branchFacts, null, 1000);
+  assert.deepEqual([branch.path, branch.deleteBranch, branch.seen.status], [null, true, null]);
+  assert.equal(worktreeRequestError(branch), null);
+});
+
+test("a remove that loses submodule commits on no remote asks first, names them, and sends what the engine checks", () => {
+  const lib = facts({ submodules: [{ name: "lib", commits: 2 }] });
+  const [keep, del] = removal(rowsOf({ merged: true, facts: lib }));
+  assert.deepEqual([keep.label, del.label], ["Remove worktree, keep branch…", "Remove and delete branch…"]);
+  const loss = lossOf(keep, lib);
+  assert.deepEqual(loss, { files: [], unmerged: false, commits: 0, submodules: [{ name: "lib", commits: 2 }] });
+  const text = lossText(keep, loss, lib);
+  assert.equal(text.title, "Lose 2 commits in submodule lib?");
+  assert.equal(text.detail, "Worktrunk removes the folder. The branch stays. Submodule lib has 2 commits on no remote, which the remove deletes.");
+  assert.equal(text.label, "Lose 2 commits in submodule lib and remove");
+  const confirmed = worktreeRequest(keep, lib, loss, 1000);
+  assert.deepEqual([confirmed.accept.submodules, confirmed.seen.submodules], [true, ["lib"]]);
+  assert.equal(worktreeRequestError(confirmed), null);
+  assert.equal(seenChanged(confirmed, { head: "abc123", status: "", submodules: ["lib"] }), false);
+  // A remove that confirmed none goes back to the popup when the engine finds some.
+  const clean = worktreeRequest(keep, facts(), lossOf(keep, facts()), 1000);
+  assert.deepEqual([clean.accept.submodules, clean.seen.submodules], [false, []]);
+  assert.equal(seenChanged(clean, { head: "abc123", status: "", submodules: [] }), false);
+  assert.equal(seenChanged(clean, { head: "abc123", status: "", submodules: ["lib"] }), true);
+  const branchOnly = facts({ path: null, branch: "topic", status: null, submodules: undefined });
+  assert.deepEqual(worktreeRequest(del, branchOnly, null, 1000).seen.submodules, []);
+  const two = [{ name: "lib", commits: 2 }, { name: "lib/vendor", commits: 1 }];
+  assert.equal(submoduleText(two), "Submodules lib and lib/vendor have 3 commits on no remote");
+  const nested = facts({ submodules: two });
+  const [, unmergedDelete] = removal(rowsOf({ facts: nested }));
+  const both = lossText(unmergedDelete, lossOf(unmergedDelete, nested), nested);
+  assert.equal(both.title, "Delete 6 commits not in main and lose 3 commits in 2 submodules?");
+  // git config -z gives "key\nvalue" records, so a name may hold a space.
+  assert.deepEqual(submoduleNames("submodule.lib.path\nlib\0submodule.my mod.path\nsrc/my mod\0"), ["lib", "my mod"]);
+});
+
+test("Delete origin/<branch> shows only when the engine runs it: no open PR, and the remote head in main or a merged or closed PR ended there", () => {
+  const remoteOff = (pr, remoteInMain) => rowsOf({ merged: true, pr, facts: facts({ remoteInMain }) }).find((r) => r.act === "delete-remote")?.off;
+  const ended = (number, state, headRefOid) => ({ number, state, headRefOid, headRefName: "feat/x", isDraft: false, url: `u${number}` });
+  const cases = [
+    [[ended(9, "MERGED", "abc123")], false],
+    [[ended(9, "CLOSED", "abc123")], false],
+    [[ended(9, "MERGED", "old456")], false],
+    [[ended(9, "MERGED", "abc123"), ended(12, "CLOSED", "old456")], false],
+    [[], true],
+    [[], false],
+    [[ended(9, "MERGED", "abc123"), ended(12, "OPEN", "abc123")], true],
+  ];
+  for (const [list, inMain] of cases) {
+    const pr = pullRequests(JSON.stringify(list)).get("feat/x") ?? null;
+    const engine = remoteDeleteBlock(list, inMain, "abc123");
+    assert.equal(remoteOff(pr, inMain) === undefined, engine === null, JSON.stringify({ list, inMain, engine }));
+  }
+  assert.equal(remoteOff(pullRequests(JSON.stringify([ended(9, "MERGED", "old456")])).get("feat/x"), false), "not merged");
+});
+
+test("a held Enter never runs or confirms an action", () => {
+  assert.equal(enterAt({ at: 1, count: 2, held: true, step: "loss" }), null);
+  assert.equal(enterAt({ at: 0, count: 2, held: true, step: "cleanup" }), null);
+  assert.equal(enterAt({ at: 2, count: 3, held: true, step: "actions" }), null);
+  assert.equal(enterAt({ at: 1, count: 2, held: false, step: "loss" }), 1);
+  assert.equal(enterAt({ at: 1, count: 2, held: true, step: "checkouts" }), 1);
+});
+
+// The cleanup step of jpc/atlas, as cleanupFacts reads it.
+const merged = (branch, more = {}) => ({ branch, path: `${src}jpc/atlas/${branch.replaceAll("/", "-")}`, head: `h-${branch}`, status: "", ...more });
+const cleanupFacts = (candidates, changed = []) => ({ primary, main: "main", candidates, changed });
+
+test("the sidebar's Clean up merged… and the palette open the popup at the repo's cleanup, also outside ~/.local/src", () => {
+  assert.equal(firstStep({ step: "cleanup", repo: "jpc/atlas", path: primary }), "cleanup");
+  assert.equal(firstStep({ step: "cleanup", repo: null, path: "/w/dots" }), "cleanup");
+  assert.equal(firstStep({ step: "cleanup", repo: null }), "repos");
+  assert.equal(loadingText("cleanup"), "Loading merged branches…");
+});
+
+test("wt's prune preview gives each merged branch and its worktree, if any", () => {
+  const json = JSON.stringify([
+    { branch: "feat/a", path: `${src}jpc/atlas/feat-a`, kind: "worktree", branch_deleted: true, reason: "ancestor of", target: "main" },
+    { branch: "topic", path: null, kind: "branch_only", branch_deleted: true },
+    { branch: "feat/gone", path: `${src}jpc/atlas/feat-gone`, kind: "branch_only", branch_deleted: true },
+    { path: "/stale", kind: "worktree" },
+  ]);
+  assert.deepEqual(pruneCandidates(json), [{ branch: "feat/a", path: `${src}jpc/atlas/feat-a` }, { branch: "topic", path: null }, { branch: "feat/gone", path: null }]);
+  assert.deepEqual(pruneCandidates("[]"), []);
+  assert.throws(() => pruneCandidates("{}"));
+  assert.throws(() => pruneCandidates("not json"));
+});
+
+test("a merged worktree whose submodules hold commits on no remote shows as skipped, in the engine's words", () => {
+  const rows = cleanupRows({ facts: cleanupFacts([merged("feat/a", { submodules: [{ name: "lib", commits: 2 }] }), merged("feat/b", { submodules: [] })]) });
+  assert.deepEqual(rows.map((r) => [r.prune?.branch ?? r.act, r.off]), [["feat/b", undefined], ["feat/a", "submodule lib has commits on no remote"], ["cleanup", undefined]]);
+  const two = [{ name: "lib", commits: 2 }, { name: "lib/vendor", commits: 1 }];
+  assert.equal(cleanupRows({ facts: cleanupFacts([merged("feat/a", { submodules: two })]) })[0].off, submoduleLoss(["lib", "lib/vendor"]));
+});
+
+test("a merged worktree with changes, which prune leaves out, shows as skipped", () => {
+  const listed = [
+    { path: primary, branch: "main", primary: true }, { path: `${src}jpc/atlas/feat-a`, branch: "feat/a", primary: false },
+    { path: `${src}jpc/atlas/feat-d`, branch: "feat/d", primary: false }, { path: `${src}jpc/atlas/feat-e`, branch: "feat/e", primary: false },
+  ];
+  const wt = new Map([["main", { merged: true, changes: true }], ["feat/a", { merged: true, changes: false }], ["feat/d", { merged: true, changes: true }], ["feat/e", { merged: false, changes: true }]]);
+  assert.deepEqual(mergedWithChanges(listed, wt, [{ branch: "feat/a" }]), [{ branch: "feat/d", path: `${src}jpc/atlas/feat-d` }]);
+  assert.deepEqual(mergedWithChanges(listed, null, []), []);
+});
+
+test("the cleanup checks each merged branch that can go and skips, with why, the primary, the default branch, agents, sessions and changes", () => {
+  const facts = cleanupFacts([
+    merged("feat/a"), merged("topic", { path: null, status: null }), merged("main", { path: primary }), merged("feat/w"), merged("feat/b2"), merged("feat/s"), merged("feat/c", { status: " M a.js\n" }),
+  ], [{ branch: "feat/d", path: `${src}jpc/atlas/feat-d` }]);
+  const busy = [{ path: `${src}jpc/atlas/feat-w/web`, status: "working", title: "w" }, { path: `${src}jpc/atlas/feat-b2`, status: "blocked", title: "b" }];
+  const sessions = [{ path: `${src}jpc/atlas/feat-s`, title: "idle one", status: "idle", pane: "p", space: "s" }];
+  const prs = new Map([["feat/a", { number: 127, state: "MERGED" }], ["topic", { number: 3, state: "OPEN" }]]);
+  const rows = choices("cleanup", { facts, sessions, busy, prs, unchecked: new Set() });
+  assert.deepEqual(rows.map((r) => [r.prune?.branch ?? r.act, r.checked ?? null, r.off ?? null, r.meta ?? null, r.header ?? null]), [
+    ["feat/a", true, null, "merged · PR #127", null],
+    ["topic", true, null, "merged", null],
+    ["main", null, "primary", null, "Skipped"],
+    ["feat/w", null, "agent working", null, null],
+    ["feat/b2", null, "agent blocked", null, null],
+    ["feat/s", null, "session open", null, null],
+    ["feat/c", null, "changes", null, null],
+    ["feat/d", null, "changes", null, null],
+    ["cleanup", null, null, null, null],
+  ]);
+  assert.equal(rows.at(-1).label, "Remove 1 worktree and 2 branches");
+  assert.equal(rows.at(-1).sep, true);
+  assert.equal(startAt(rows), 0);
+  assert.deepEqual(cleanupRows({ facts: cleanupFacts([merged("main", { path: null, status: null })]) }).map((r) => r.off), ["default branch"], "the default branch never goes");
+  assert.deepEqual(cleanupRows({ facts: cleanupFacts([merged("feat/a")]), busy: [{ path: `${src}jpc/atlas/feat-a`, status: "working", title: "a" }] }).map((r) => r.off), ["agent working"]);
+  assert.deepEqual(cleanupRows({ facts: null }), [], "nothing until git and wt are read");
+});
+
+test("space unchecks a branch, the run row names what it removes, and it is off with nothing checked", () => {
+  const facts = cleanupFacts([merged("feat/a"), merged("feat/b")]);
+  assert.equal(cleanupRows({ facts }).at(-1).label, "Remove 2 worktrees and branches");
+  assert.equal(cleanupRows({ facts, unchecked: new Set(["feat/b"]) }).at(-1).label, "Remove 1 worktree and its branch");
+  assert.equal(cleanupRows({ facts: cleanupFacts([merged("x", { path: null }), merged("y", { path: null })]) }).at(-1).label, "Delete 2 branches");
+  const none = cleanupRows({ facts, unchecked: new Set(["feat/a", "feat/b"]) });
+  assert.deepEqual([none.at(-1).off, none.slice(0, 2).map((r) => r.checked)], ["nothing checked", [false, false]]);
+  assert.deepEqual(cleanupRows({ facts: cleanupFacts([merged("feat/a")]), sessions: [{ path: `${src}jpc/atlas/feat-a`, title: "s", status: "idle" }] }).map((r) => r.act ?? r.off), ["session open"], "no run row with nothing ready");
+});
+
+test("the cleanup sends one request with each checked branch and what the popup saw, which the engine turns into removes with no -f or -D", () => {
+  const facts = cleanupFacts([merged("feat/a"), merged("topic", { path: null, status: null }), merged("feat/b"), merged("feat/s")]);
+  const sessions = [{ path: `${src}jpc/atlas/feat-s`, title: "s", status: "idle" }];
+  const rows = cleanupRows({ facts, sessions, unchecked: new Set(["feat/b"]) });
+  const req = cleanupRequest(facts, rows, 1000);
+  assert.deepEqual(req, {
+    at: 1000, primary, action: "cleanup", branches: [
+      { branch: "feat/a", path: `${src}jpc/atlas/feat-a`, seen: { head: "h-feat/a", status: "" } },
+      { branch: "topic", path: null, seen: { head: "h-topic", status: null } },
+    ],
+  });
+  assert.equal(worktreeRequestError(req), null);
+  for (const removal of cleanupRemovals(req)) {
+    assert.equal(seenChanged(removal, { head: removal.seen.head, status: "" }), false);
+    const args = removeArgs(primary, removal, false);
+    assert.deepEqual([args.includes("--delete-branch"), args.includes("-f"), args.includes("-D")], [true, false, false]);
+  }
+});
+
+test("the branch list pins Clean up N merged… only with an empty filter and something merged", () => {
+  const main = { path: `${src}jpc/atlas/main`, branch: "main", primary: true };
+  const feat = { path: `${src}jpc/atlas/feat-x`, branch: "feat/x", primary: false };
+  const list = { local: [main, feat], branches: [{ branch: "topic", existing: true }, { branch: "wip", existing: true }], remote: [] };
+  const wt = new Map([["main", { merged: true }], ["feat/x", { merged: true }], ["topic", { merged: true }], ["wip", { merged: false }]]);
+  assert.equal(mergedCount(list, wt), 2, "the primary's branch never counts");
+  assert.equal(mergedCount(list, null), 0);
+  assert.equal(mergedCount(null, wt), 0);
+  const rows = choices("checkouts", list, "", undefined, 2);
+  assert.deepEqual(rows.slice(-2), [{ action: "branch" }, { action: "cleanup", count: 2 }]);
+  assert.equal(startAt(rows), 0);
+  assert.equal(choices("checkouts", list, "feat", undefined, 2).some((r) => r.action === "cleanup"), false);
+  assert.equal(choices("checkouts", list, "", undefined, 0).some((r) => r.action === "cleanup"), false);
+});
+
+async function testAsync(name, fn) {
+  await fn();
+  cases++;
+  if (process.env.VERBOSE) console.log(`ok ${name}`);
+}
+
+// The app provides these modules to main.js: commands run for real in
+// `app.env`, the zoom and home are the test's, and runs and toasts go to
+// `app`. The rest is never called here.
+const app = { env: process.env, zoom: 1, home: "/Users/me", runs: [], notes: [] };
+globalThis.herdrStandIn = {
+  run: (command, args) => { app.runs.push([command, args]); },
+  notify: (n) => { app.notes.push(n); },
+  closeOverlay: () => {},
+  props: () => ({}),
+  home: () => app.home,
+  exec: (command, args = [], { cwd, timeout } = {}) => new Promise((resolve, reject) => {
+    execFile(command, args, { cwd, env: app.env, timeout, encoding: "utf8", maxBuffer: 1 << 24 }, (e, stdout, stderr) => {
+      // A command that cannot start rejects; one that fails or times out gives its code.
+      if (typeof e?.code === "string") reject(e);
+      else resolve({ code: e ? e.code ?? -1 : 0, stdout, stderr });
+    });
+  }),
+  settings: () => ({ zoom: app.zoom }),
+  setShared: (key, value) => { app.shared = [key, value]; },
+};
+const host = `
+  ${Object.keys(globalThis.herdrStandIn).map((name) => `export const ${name} = (...a) => globalThis.herdrStandIn.${name}(...a);`).join("\n")}
+  export class View {}
+  export const div = null, svg = null, image = null, v_flex = null, h_flex = null, InputState = null, Input = null, ScrollHandle = null,
+    v_virtual_list = null, VirtualListScrollHandle = null, Scrollbar = null, theme = null, knownAgents = null, checking = null;
+`;
+// The cx of a popup's tasks; settle waits until each has ended.
+function context() {
+  const tasks = [];
+  const cx = {
+    notify() {},
+    spawn(fn) {
+      const task = Promise.resolve().then(() => fn(cx));
+      tasks.push(task);
+      return task;
+    },
+    settle: () => Promise.all(tasks.splice(0)),
+  };
+  return cx;
+}
+registerHooks({
+  resolve: (name, ctx, next) => ["gpui-kit", "gpui-base", "herdr"].includes(name)
+    ? { url: `data:text/javascript,${encodeURIComponent(host)}`, shortCircuit: true } : next(name, ctx),
+});
+const { default: RepoStart } = await import("../herdr-app/mods/repo-start/main.js");
+// A popup without init, with only the state that `state` sets.
+const popup = (state) => Object.assign(Object.create(RepoStart.prototype), { open: [], sessions: [], busy: [], hovered: null, ...state });
+
+// Real git and wt in a scratch repo `a` on main with one commit of f and g,
+// with their own HOME and git config, never a repo of the user's. Without wt
+// on PATH the case says so and skips.
+const hasWt = (() => {
+  try {
+    execFileSync("wt", ["--version"], { stdio: "ignore" });
+    return true;
+  } catch {
+    return false;
+  }
+})();
+let skipped = 0;
+async function withRepo(name, fn) {
+  if (!hasWt) {
+    skipped++;
+    console.log(`skipped, as wt is not on PATH: ${name}`);
+    return;
+  }
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "repo-start-")));
+  const env = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_GLOBAL: join(dir, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_NAME: "t", GIT_AUTHOR_EMAIL: "t@t", GIT_COMMITTER_NAME: "t", GIT_COMMITTER_EMAIL: "t@t" };
+  const sh = (cwd, command, args) => execFileSync(command, args, { cwd, env, encoding: "utf8", stdio: "pipe" });
+  const git = (cwd, ...args) => sh(cwd, "git", args);
+  const a = join(dir, "a");
+  const before = app.env;
+  app.env = env;
+  try {
+    git(dir, "init", "-q", "-b", "main", "a");
+    writeFileSync(join(a, "f"), "1\n");
+    writeFileSync(join(a, "g"), "1\n");
+    git(a, "add", "f", "g");
+    git(a, "commit", "-qm", "1");
+    await testAsync(name, () => fn({ dir, a, git, wt: (...args) => sh(a, "wt", args) }));
+  } finally {
+    app.env = before;
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+await withRepo("a merged worktree with changes reads merged, so its row, its actions and the cleanup's Skipped say so", ({ dir, a, git, wt }) => {
+  const old = join(dir, "feat-old");
+  git(a, "worktree", "add", "-q", "-b", "feat/old", old);
+  writeFileSync(join(a, "f"), "2\n");
+  git(a, "commit", "-qam", "2");
+  writeFileSync(join(old, "g"), "changed\n");
+  writeFileSync(join(old, "u"), "new\n");
+  const facts = worktreeFacts(wt("list", "--format=json", "--branches"));
+  assert.deepEqual(facts.get("feat/old"), { merged: true, changes: true });
+  const listed = checkouts(git(a, "worktree", "list", "--porcelain"));
+  assert.deepEqual(stateHint({ checkout: listed[1] }, { wt: facts }), { text: "merged", tone: "done" });
+  assert.equal(actionHints({ wt: facts }, "feat/old").merged, true);
+  assert.deepEqual(mergedWithChanges(listed, facts, []), [{ branch: "feat/old", path: old }]);
+});
+
+await withRepo("a merged branch whose worktree folder is gone is a branch with no worktree, in the cleanup as under Local branches", async ({ dir, a, git }) => {
+  const gone = join(dir, "feat-gone");
+  git(a, "worktree", "add", "-q", "-b", "feat/gone", gone);
+  rmSync(gone, { recursive: true });
+  const read = await popup({ repo: { key: a, path: a } }).cleanupFacts();
+  assert.deepEqual(read.candidates.map((c) => [c.branch, c.path, c.status, c.submodules]), [["feat/gone", null, null, []]]);
+  const listed = checkouts(git(a, "worktree", "list", "--porcelain"));
+  const refs = git(a, "for-each-ref", "--format=%(refname)%09%(symref)%09%(upstream)%09%(upstream:track)", "refs/heads");
+  assert.deepEqual(localBranches(listed, refs, dir), [{ branch: "feat/gone", existing: true }]);
+});
+
+await testAsync("a second Enter or click before the popup closes starts, sends or opens nothing more", async () => {
+  const twice = async (view, act) => {
+    app.runs = [];
+    const cx = context();
+    act(view, cx);
+    act(view, cx);
+    await cx.settle();
+    return app.runs;
+  };
+  const shell = ["space.new", { folder: "/w", machine: "" }];
+  assert.deepEqual(await twice(popup({}), (view) => view.start("/w")), [shell]);
+  const work = ["space.new", { folder: "/w", machine: "", argv: [`${app.home}/.local/bin/workbench`, "--here", "--start", "work"] }];
+  assert.deepEqual(await twice(popup({ target: { folder: "/w", label: "w" } }), (view, cx) => view.pickProfile({ id: "work" }, cx)), [work]);
+  assert.deepEqual(await twice(popup({ engine: "c1" }), (view) => view.send({ at: 1 })), [["repo-spaces.worktree-c1", undefined]]);
+  const empty = popup({ rows: [{ action: "empty" }], at: 0 });
+  assert.deepEqual(await twice(empty, (view, cx) => view.choose(0, cx)), [["space.new", undefined]], "the empty space row opens one");
+  const { exec } = globalThis.herdrStandIn;
+  const ghRuns = [];
+  globalThis.herdrStandIn.exec = async (cmd, args) => { if (cmd === "gh") ghRuns.push(args); return { code: 0, stdout: "", stderr: "" }; };
+  try {
+    await twice(popup({}), (view, cx) => view.browsePr(["pr", "view", "--web"], "open the PR", "/r", cx));
+    assert.equal(ghRuns.length, 1, "a PR opens once");
+    const gone = popup({ target: { branch: "feat/gone", existing: true, gone: { merged: true }, primary: "/r" } });
+    assert.deepEqual((await twice(gone, (view, cx) => view.pickProfile({ id: "work" }, cx))).length, 1, "a branch whose folder is gone opens once");
+  } finally {
+    globalThis.herdrStandIn.exec = exec;
+  }
+});
+
+test("the pointer's window px count in script px at the zoom, for the hovered row and the \"…\" lane", () => {
+  app.zoom = 2;
+  try {
+    const view = popup({ branchScroll: { offset: () => ({ x: 0, y: 0 }) } });
+    // At zoom 2, window y 100 is script y 50: the first row, under a 24 px header.
+    view.trackHover({ local_position: { x: 0, y: 100 } }, [24, 31, 31], [{ header: "Worktrees" }, { at: 0 }, { at: 1 }], { notify() {} });
+    assert.equal(view.hovered, 0);
+    // An 800 px wide list is 400 script px: the lane starts 28 script px, 56 window px, from its end.
+    assert.equal(view.onActionsLane({ local_position: { x: 760, y: 0 }, bounds: { width: 800 } }), true);
+    assert.equal(view.onActionsLane({ local_position: { x: 700, y: 0 }, bounds: { width: 800 } }), false);
+  } finally {
+    app.zoom = 1;
+  }
+});
+
+await testAsync("the cleanup reads the git of at most 6 merged branches at once, in prune's order", async () => {
+  const { exec } = globalThis.herdrStandIn;
+  const found = Array.from({ length: 10 }, (_, i) => ({ branch: `feat/b${i}`, path: `/r/b${i}`, kind: "worktree" }));
+  let running = 0, most = 0;
+  globalThis.herdrStandIn.exec = async (command, args) => {
+    if (command !== "git") return args.includes("prune") ? { code: 0, stdout: JSON.stringify(found), stderr: "" } : { code: 1, stdout: "", stderr: "" };
+    most = Math.max(most, ++running);
+    await new Promise((resolve) => setImmediate(resolve));
+    running--;
+    // No submodules: git config finds no .gitmodules.
+    return { code: args.includes("config") ? 1 : 0, stdout: args.includes("--absolute-git-dir") ? "/r/.git\n" : "", stderr: "" };
+  };
+  try {
+    const view = popup({ repo: { key: "jpc/r", path: "/r" }, checkoutsOf: async () => [{ path: "/r", branch: "main", primary: true }] });
+    const read = await view.cleanupFacts();
+    assert.deepEqual(read.candidates.map((c) => c.branch), found.map((c) => c.branch));
+    assert.equal(most, 6);
+  } finally {
+    globalThis.herdrStandIn.exec = exec;
+  }
+});
+
+test("the actions step counts a session in a folder inside the worktree, which the remove closes; a branch row counts only its folder's", () => {
+  const nested = { ...idle, path: `${featPath}/web` };
+  const view = popup({ subject: { path: featPath, branch: "feat/x" }, lists: { actions: facts() }, failures: {}, hints: {}, sessions: [nested] });
+  assert.deepEqual(view.actionInput().sessions, [nested]);
+  assert.equal(choices("actions", view.actionInput()).find((r) => r.act === "remove").meta, "closes 1 space");
+  assert.deepEqual(sessionsAt([nested], featPath), []);
+});
+
+test("a local branch whose worktree folder is gone says so, after merged and before upstream gone and local only, and counts merged by git", () => {
+  const branch = (name, gone) => ({ branch: { branch: name, existing: true, gone } });
+  const upstreams = new Map([["gone-up", { remote: "origin", gone: true, ahead: 0 }]]);
+  const wt = new Map([["solo", { merged: false, changes: false }], ["done", { merged: false, changes: false }], ["gone-up", { merged: false, changes: false }]]);
+  assert.deepEqual(stateHint(branch("solo", { merged: false }), { upstreams, wt }), { text: "folder gone", tone: "muted" });
+  assert.deepEqual(stateHint(branch("gone-up", { merged: false }), { upstreams, wt }), { text: "folder gone", tone: "muted" });
+  assert.deepEqual(stateHint(branch("done", { merged: true }), { upstreams, wt }), { text: "merged", tone: "done" });
+  const list = { local: [{ path: primary, branch: "main", primary: true }], branches: [branch("done", { merged: true }).branch, branch("solo", { merged: false }).branch], remote: [] };
+  assert.equal(mergedCount(list, wt), 1);
+  assert.equal(actionHints({ wt, prs: null, done: new Set(["wt"]) }, "done", { merged: true }).merged, true);
+  assert.equal(actionHints({ wt, prs: null, done: new Set(["wt"]) }, "solo", { merged: false }).merged, false);
+});
+
+// Two branches whose worktree folder was deleted by hand: feat/gone at main's
+// commit, so merged, and feat/lost with a commit of its own.
+function goneWorktrees({ dir, a, git }) {
+  for (const [branch, more] of [["feat/gone", false], ["feat/lost", true]]) {
+    const path = join(dir, branch.replace("/", "-"));
+    git(a, "worktree", "add", "-q", "-b", branch, path);
+    if (more) {
+      writeFileSync(join(path, "f"), "lost\n");
+      git(path, "commit", "-qam", "lost");
+    }
+    rmSync(path, { recursive: true });
+  }
+}
+
+await withRepo("a branch whose worktree folder is gone is merged by git's ancestry in its row, its actions and the Clean up", async (repo) => {
+  goneWorktrees(repo);
+  const view = popup({ repo: { key: "jpc/a", path: repo.a } });
+  const list = await view.branchesOf(view.repo);
+  assert.deepEqual(list.branches.map((b) => [b.branch, b.gone]), [["feat/gone", { merged: true }], ["feat/lost", { merged: false }]]);
+  assert.equal(mergedCount(list, new Map()), 1);
+  const facts = await view.actionFacts({ path: null, branch: "feat/gone" });
+  view.subject = { path: null, branch: "feat/gone" };
+  Object.assign(view, { lists: { actions: facts }, failures: {}, hints: { wt: new Map([["feat/gone", { merged: false, changes: false }]]), prs: null, done: new Set(["wt", "prs"]) } });
+  const [remove] = choices("actions", view.actionInput());
+  assert.deepEqual([remove.label, remove.unmerged, lossOf(remove, facts)], ["Delete branch", false, null]);
+  assert.deepEqual((await view.cleanupFacts()).candidates.map((c) => [c.branch, c.path]), [["feat/gone", null]]);
+});
+
+await withRepo("opening a branch whose worktree folder is gone drops only that branch's stale entry first, so wt switch can make it again", async (repo) => {
+  goneWorktrees(repo);
+  const { a, git, wt } = repo;
+  // A worktree moved by hand is prunable too, but its record must survive for `git worktree repair`.
+  git(a, "worktree", "add", "-q", "-b", "feat/moved", join(repo.dir, "moved"));
+  renameSync(join(repo.dir, "moved"), join(repo.dir, "moved-away"));
+  const view = popup({ repo: { key: "jpc/a", path: a } });
+  const row = (await view.branchesOf(view.repo)).branches.find((b) => b.branch === "feat/gone");
+  app.runs = [];
+  view.target = { ...row, primary: a };
+  const cx = context();
+  view.pickProfile({ id: "work" }, cx);
+  await cx.settle();
+  assert.doesNotMatch(git(a, "worktree", "list", "--porcelain"), /gone\nHEAD/);
+  assert.match(git(a, "worktree", "list", "--porcelain"), /branch refs\/heads\/feat\/moved\nprunable/, "the moved worktree keeps its record");
+  assert.deepEqual(app.runs.map(([name, args]) => [name, args.folder, args.argv.slice(2, 5)]), [["space.new", a, ["wt", "switch", "feat/gone"]]]);
+  wt("switch", "feat/gone", "--no-cd", "--yes");
+  assert.match(git(a, "worktree", "list"), /\[feat\/gone\]\n/);
+  // A prune that fails opens nothing and says why.
+  Object.assign(app, { runs: [], notes: [] });
+  const failing = popup({ target: { ...row, primary: join(repo.dir, "missing") } });
+  failing.pickProfile({ id: "work" }, cx);
+  await cx.settle();
+  assert.deepEqual([app.runs, app.notes.map((n) => [n.title, n.level])], [[], [["Couldn't open feat/gone", "error"]]]);
+});
+
+console.log(`herdr-app repo-start: ${cases} cases passed${skipped ? `, ${skipped} skipped` : ""}`);

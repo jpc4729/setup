@@ -509,12 +509,15 @@ if [[ -n "$dry" ]]; then
 elif [[ -f "$herdr_main" ]]; then
   layout_tmp="$(mktemp "$herdr_main.XXXXXX")"
   if jq -e 'def spaces: .. | objects | select(.id == "spaces" and .content.mod? == "sheet-side" and .content.props.part? == "spaces");
+    def agents: .. | objects | select(.id == "agents" and .content.mod? == "sheet-side" and .content.props.part? == "agents");
     def footer: .. | objects | select(.id == "sidebar-footer");
     def side: .. | objects | select(.children | type == "array") | select(any(.children[]; .id? == "sidebar-footer"));
     def vitals: {"id": "vitals", "type": "block", "size": {"px": 26}, "content": {"mod": "vitals"}};
     if [spaces] | length != 1 then error("expected one sheet-side spaces block")
+    elif [agents] | length != 1 then error("expected one sheet-side agents block")
     elif ([footer] | length != 1) or ([side] | length != 1) then error("expected one sidebar-footer in a children array")
     else (spaces | .content) = {"mod": "repo-spaces"}
+      | (agents | .content) = {"mod": "repo-agents"}
       | (side | .children) |= map(if .id? == "sidebar-footer" then vitals, . else . end)
       | (.. | objects | select(has("terminal_padding")) | .terminal_padding) = [4, 4]
       | .terminal_padding = [4, 4]

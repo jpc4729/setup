@@ -142,7 +142,7 @@ export function ageState(a, now, ended = false) {
 export function failTip(a, now, reason = "the last try got no usage") {
   const age = ageText(a.saved, now);
   const shown = a.saved == null ? "No usage saved yet." : `Showing data from ${age === "now" ? "just now" : `${age} ago`}.`;
-  return `Couldn't refresh: ${reason}. ${shown}`;
+  return `Couldn't refresh usage: ${reason}. ${shown}`;
 }
 
 export const nearLimit = (used) => used != null && used >= 90;
@@ -231,7 +231,7 @@ function spokenAge(saved, now) {
   return `Updated ${count(Math.floor(s / DAY), "day")} ago.`;
 }
 
-const SPOKEN = { refreshing: "Refreshing.", failed: "Couldn't refresh.", expired: "Login expired.", connected: "Connected." };
+const SPOKEN = { refreshing: "Refreshing.", failed: "Couldn't refresh usage.", expired: "Login expired.", connected: "Connected." };
 
 // What a screen reader announces for the account row `a` of the tool `name`,
 // with its refresh and the result of the latest login check, if any.

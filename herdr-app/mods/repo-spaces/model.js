@@ -1,5 +1,6 @@
 // The data of the repo-spaces sidebar, with no UI and no herdr import, so that
-// node can test it.
+// node can test it. closed.js holds the recently closed sessions and
+// worktree.js the worktree requests.
 
 // sheet-side owns search in full screen and on other platforms.
 // null omits the control. An empty hint leaves room for its label.
@@ -33,6 +34,11 @@ export function sessionLabel(title, place) {
   }
   return title;
 }
+
+// The same symbols as the herdr TUI: they differ by shape, not only by color.
+const ICON = { blocked: "×", working: "◐", done: "✓", idle: "○" };
+export const icon = (s) => ICON[s] ?? "·";
+export const tone = (t, s) => t[s] ?? t.unknown;
 
 // The states, most urgent first.
 const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
@@ -413,15 +419,15 @@ const SAVED_MAX = 10;
 const SAVED_EVERY = 30_000;
 
 // The saved sessions of a folder from `workbench --list sessions`, newest first as workbench
-// lists them, at most SAVED_MAX. Each line is kind, target, tool, profile, age,
+// lists them, at most `max`. Each line is kind, target, tool, profile, age,
 // folder and title, split by tabs; a blank or short line is skipped.
-export function savedSessions(out) {
+export function savedSessions(out, max = SAVED_MAX) {
   const list = [];
   for (const line of out.split("\n")) {
     const [kind, target, tool, profile, age, folder, title] = line.split("\t");
     if (title === undefined || !target) continue;
     list.push({ kind, target, tool, profile, age, folder, title });
-    if (list.length === SAVED_MAX) break;
+    if (list.length === max) break;
   }
   return list;
 }
@@ -481,39 +487,251 @@ export function gitState(head, track) {
   return { branch, detached: !branch, upstream: upstream || null, gone: state === "gone", behind: count("behind"), ahead: count("ahead"), pushTarget };
 }
 
-// The count chip's parts, incoming then outgoing, such as ["↓3", "↑1"]; none
+// The count chip's parts, outgoing then incoming, such as ["↑1", "↓3"]; none
 // for no upstream, a deleted one, a detached HEAD or a folder that is not a repo.
 export function countParts(git) {
   if (!git?.upstream || git.gone) return [];
-  return [...(git.behind ? [`↓${git.behind}`] : []), ...(git.ahead ? [`↑${git.ahead}`] : [])];
+  return [...(git.ahead ? [`↑${git.ahead}`] : []), ...(git.behind ? [`↓${git.behind}`] : [])];
 }
 
+// Below RAIL_BELOW the sidebar is the rail, as the vitals line is. Below
+// INLINE_FROM a row shows no inline actions on hover: its "…" and a
+// right-click reach the same items, and the label keeps the width.
+const RAIL_BELOW = 200;
+const INLINE_FROM = 300;
 
-// A checkout row under a repo spends 163 px of the sidebar's width on its
-// indent, chevron, gaps and its eye, terminal and "+" buttons. Fetch and Pull
-// with a one-count chip add 66 px, a two-count chip 84, and "…" 22 more.
-// Below RAIL_BELOW, even Fetch and Pull leave the label no room, so the
-// sidebar is the rail; below MENU_FROM, "…" shows only while its menu is open
-// or it runs an action, as a right-click and the palette reach the menu too.
-const RAIL_BELOW = 250;
-const MENU_FROM = 300;
+// The sidebar's look at `width` px: `rail`, numbers only, and `inline`,
+// whether a hovered row shows its inline actions.
+export const sidebarLayout = (width) => ({ rail: width < RAIL_BELOW, inline: width >= INLINE_FROM });
 
-// The sidebar's look at `width` px: `rail`, numbers only, and `more`, whether
-// a checkout row always shows "…".
-export const sidebarLayout = (width) => ({ rail: width < RAIL_BELOW, more: width >= MENU_FROM });
+// A row's lanes, left to right: indent, disclosure, state, logo, label,
+// secondary, status, inline actions and "…". The inline actions of each row
+// kind, at most 2. A place without a folder ("space") has nothing to start.
+const INLINE = {
+  repo: ["worktree", "new"], pinned: ["worktree", "new"], checkout: ["terminal", "new"], folder: ["terminal", "new"],
+  remote: ["new"], space: [], session: [], kid: [], saved: [],
+};
+// These always show "…"; a session, sub-agent or saved session shows it on hover.
+const CONTAINERS = new Set(["repo", "pinned", "checkout", "folder", "remote"]);
+// The status lane's parts in order: the ▲ alert, the ↑n ↓m counts, the
+// changes dot, a folded row's summary and a session's sub-agent chip.
+const STATUS = ["alert", "counts", "changes", "summary", "herd"];
+
+// What a row of `kind` shows: `status`, the parts of its status lane among
+// `parts` (the ones it has), in order; `actions`, its inline actions; and
+// `more`, whether it shows "…". At rest a row shows its status. On hover,
+// when the sidebar is `inline`, its inline actions take the status lane's
+// place, except for the alert. "…" also shows while the row has the keyboard
+// (`focused`), as on hover, and while its menu is open, as the menu draws from it.
+export function rowLanes(kind, { inline = false, hovered = false, focused = false, menuOpen = false, parts = [] }) {
+  const actions = hovered && inline ? INLINE[kind] : [];
+  const has = new Set(parts);
+  return {
+    status: STATUS.filter((part) => has.has(part) && (part === "alert" || !actions.length)),
+    actions,
+    more: CONTAINERS.has(kind) || ((hovered || focused || menuOpen) && kind !== "space"),
+  };
+}
+
+// The kind of the place row `x` with `git`, its gitState (null for no repo,
+// undefined before the read).
+export function placeKind(x, git) {
+  if (!x.path) return "space";
+  if (x.machine) return "remote";
+  return git ? "checkout" : "folder";
+}
+
+// The checkout whose Stash and Pop facts the menu of the place row `x` with
+// `git` (as placeKind takes it) loads: a checkout not read yet loads them
+// too, for when its read lands; a folder outside git loads none.
+export const factsPath = (x, git) => (git === null ? null : x.path);
+
+// What the repo-start popup gets of the sidebar's `items` (see build):
+// `sessions`, one { path, title, status, pane, space } per session row in a
+// local folder, and `busy`, the working and blocked agents in local folders,
+// as liveAgents gives them.
+export function startContext(items) {
+  const places = items.flatMap(({ group, place }) => group?.places ?? [place]);
+  const sessions = places.filter((x) => x.path && !x.machine).flatMap((x) =>
+    x.entries.map((e) => ({ path: x.path, title: e.title, status: e.status, pane: e.pane, space: e.space })));
+  return { sessions, busy: places.flatMap(liveAgents) };
+}
+
+// Every row's menu draws from its "…" at this width.
+export const MENU_WIDTH = 260;
+
+// The header's rightmost button centers on the rows' "…" column, which every
+// container row shows: the list's and a row's 8 px padding and half of the
+// 20 px "…" put that center 26 px from the right edge, so the 26 px header
+// button has 13 px after it.
+export const HEADER_RIGHT = 13;
+
+const chrome = (name) => `mods/workspace-chrome/${name}.svg`;
+const own = (name) => `mods/repo-spaces/${name}.svg`;
+export const HISTORY_ICON = own("history");
+
+// The menus of the rows, by kind: [id, label, icon] each, null for a
+// separator. The sidebar adds each item's action.
+export const repoMenu = ({ pinned }) => [
+  ["new", "New session in a checkout…", chrome("plus")],
+  ["worktree", "New worktree…", own("git-branch-plus")],
+  ["cleanup", "Clean up merged…", own("trash-2")],
+  null,
+  ["fetch", "Fetch all remotes", own("refresh-cw")],
+  null,
+  ["copy-path", "Copy repo path", own("copy")],
+  null,
+  ["pin", pinned ? "Unpin repo" : "Pin repo", chrome(pinned ? "pin-off" : "pin")],
+  null,
+  ["settings", "Open git settings…", chrome("settings")],
+];
+
+export const remoteMenu = ({ machine }) => [
+  ["new", "New or saved session…", chrome("plus")],
+  ["terminal", `Terminal on ${machine}`, chrome("terminal")],
+  null,
+  ["copy-path", "Copy path", own("copy")],
+];
+
+// `kids`, how many sub-agents the session has; `herdOpen`, whether they show.
+export const sessionMenu = ({ kids, herdOpen }) => [
+  ["show", "Show", chrome("square")],
+  ["rename", "Rename space…", chrome("square-pen")],
+  ...(kids ? [["herd", herdOpen ? "Hide sub-agents" : "Show sub-agents", chrome("layers")]] : []),
+  null,
+  ["close", "Close space", chrome("x")],
+];
+
+// A `kept` sub-agent has a pane, which "Send back" removes, as in the shipped menu mod.
+export const kidMenu = ({ kept }) => [
+  ["show", "Show", chrome("square")],
+  ["peek", "Peek", own("eye")],
+  ...(kept ? [["park", "Send back to parent", own("undo-2")]] : []),
+];
+
+// Only Claude sessions continue in another profile.
+export const savedMenu = ({ claude }) => [
+  ["resume", "Resume in a new space", HISTORY_ICON],
+  ...(claude ? [["continue", "Continue in another profile…", own("users")]] : []),
+  null,
+  ["copy-id", "Copy session ID", own("copy")],
+];
+
+// The git actions' labels, one per action: the checkout menu shows them, the
+// palette's "Git: …" entries in mod.json use the same words after their area,
+// and a warning names the action by them.
+const GIT_LABEL = { fetch: "Fetch all remotes", pull: "Pull", push: "Push", sync: "Sync", stash: "Stash changes", pop: "Pop stash" };
+
+// Whether the checkout with `git` (gitState with `gitDir` and `common`) is a
+// linked worktree: the primary one's git folder is its repo's.
+export const linkedWorktree = (git) => Boolean(git?.gitDir && git.common && git.gitDir !== git.common);
+
+// A checkout's or folder's menu: what starts there, then with `git` (its
+// gitState with `conflict`) the git items, then the clipboard, then the git
+// output and settings, and on a linked worktree Remove worktree… last. A
+// folder outside git has only the start and clipboard groups.
+export function checkoutMenu(git) {
+  const start = [
+    ["new", "New session…", chrome("plus")],
+    ["terminal", "Terminal here", chrome("terminal")],
+    ["saved", "Saved sessions", HISTORY_ICON],
+  ];
+  const clipboard = [
+    ["copy-path", "Copy path", own("copy")],
+    ["copy-name", "Copy name", own("copy")],
+  ];
+  if (!git) return [...start, null, ...clipboard];
+  return [
+    ...start,
+    null,
+    ["fetch", GIT_LABEL.fetch, own("refresh-cw")],
+    ["pull", GIT_LABEL.pull, own("circle-arrow-down")],
+    ["push", GIT_LABEL.push, own("circle-arrow-up")],
+    ["sync", GIT_LABEL.sync, own("arrow-down-up")],
+    null,
+    ["stash", GIT_LABEL.stash, chrome("archive")],
+    ["pop", GIT_LABEL.pop, own("archive-restore")],
+    ...(git.conflict ? [["abort", `Abort ${git.conflict.op}`, own("undo-2")]] : []),
+    null,
+    ...clipboard,
+    null,
+    ["output", "Show git output", chrome("file-text")],
+    ["settings", "Open git settings…", chrome("settings")],
+    ...(linkedWorktree(git) ? [null, ["remove", "Remove worktree…", own("trash-2")]] : []),
+  ];
+}
+
+// A menu item's action when it is always on.
+const ALWAYS = { enabled: true, busy: false, tip: "", hint: "" };
+export const withActions = (items) => items.map((item) => item && [...item, ALWAYS]);
+
+// checkoutMenu's items with their actions: a git item takes `acts`, its
+// gitActions, so one that is off keeps its reason; Saved sessions shows ✓
+// while `savedShown`; the others are always on.
+export function checkoutItems(git, acts, savedShown) {
+  const saved = { ...ALWAYS, hint: savedShown ? "✓" : "", checked: savedShown };
+  return checkoutMenu(git).map((item) => item && [...item, item[0] === "saved" ? saved : acts?.[item[0]] ?? ALWAYS]);
+}
+
+// An open menu's rows from its `items` ([id, label, icon, action] each, null
+// for a separator, a string for a group's header): null for a separator, {
+// header } for a header, else { key, label, icon, action, said, stop }. ↑
+// and ↓ move through every item, also one that is off, at its `stop`;
+// `said`, what a screen reader announces, adds ", on" to a checked item and
+// the reason, the action's `hint`, to one that is off, which also shows that
+// reason at its right.
+export function menuRows(items) {
+  let stop = 0;
+  return items.map((item) => {
+    if (!item) return null;
+    if (typeof item === "string") return { header: item };
+    const [key, label, icon, action] = item;
+    const said = action.checked ? `${label}, on` : action.enabled ? label : `${label}, ${action.hint}`;
+    return { key, label, icon, action, said, stop: stop++ };
+  });
+}
+
+// The status parts of a local checkout with `git`, its gitState with
+// `dirty`: the alert when `alert`, else the counts when it has any, then the
+// changes dot while its tracked files have changes.
+export const checkoutParts = (git, alert) =>
+  [...(alert ? ["alert"] : countParts(git).length ? ["counts"] : []), ...(git.dirty ? ["changes"] : [])];
+
+// Herdr draws a warning toast with the gray working dot: this icon marks it.
+const WARNING_ICON = own("toast-warning");
+
+// The toast `n`, as notify takes it, with the warning icon when it is a warning.
+export const withWarningIcon = (n) => (n.level === "warning" ? { ...n, icon: WARNING_ICON } : n);
+
+// The toast after a copy of `what`, such as "path", gave `text`.
+export const copiedToast = (what, text) => ({ title: `Copied ${what}`, body: text, level: "success" });
+
+// A saved session's ID: a Claude transcript's file name without .jsonl, else
+// its target, the Codex thread or agy ID.
+export const sessionId = (s) => (s.kind === "r" ? s.target.split("/").pop().replace(/\.jsonl$/, "") : s.target);
 
 const commits = (n) => `${n} ${n === 1 ? "commit" : "commits"}`;
 
-// The count chip's tooltip, such as "3 commits to pull from origin/main, 1
-// commit to push, as of the last fetch".
+// The count chip's tooltip, such as "1 commit to push to origin/main, 3
+// commits to pull, as of the last fetch".
 export function countTip(git) {
-  const pull = git.behind ? [`${commits(git.behind)} to pull from ${git.upstream}`] : [];
-  const push = git.ahead ? [`${commits(git.ahead)} to push${git.behind ? "" : ` to ${git.upstream}`}`] : [];
-  return `${[...pull, ...push].join(", ")}, as of the last fetch`;
+  const push = git.ahead ? [`${commits(git.ahead)} to push to ${git.upstream}`] : [];
+  const pull = git.behind ? [`${commits(git.behind)} to pull${git.ahead ? "" : ` from ${git.upstream}`}`] : [];
+  return `${[...push, ...pull].join(", ")}, as of the last fetch`;
 }
 
-// What a screen reader announces for a checkout or folder row: its label, its
-// branch when that differs, and its git summary, such as "main, 3 to pull, 1 to push".
+// The tooltip of the place row `x`: its folder, else its label. A `local`
+// one, on this computer, also names its branch when that differs from its
+// label and says that a held press copies its path.
+export function placeTip(x, local) {
+  const where = x.path ?? x.label;
+  if (!local) return where;
+  return [...(x.branch && x.branch !== x.label ? [x.branch] : []), where, "Hold to copy path"].join("\n");
+}
+
+// What a screen reader announces for a local checkout or folder row: its
+// label, its branch when that differs and its git summary, such as "main, 1
+// to push, 3 to pull, uncommitted changes". Enter folds it, as a click does.
 export function placeLabel(label, branch, git) {
   const parts = [label];
   if (branch && branch !== label) parts.push(branch);
@@ -521,9 +739,10 @@ export function placeLabel(label, branch, git) {
   else if (git && !git.upstream) parts.push("no upstream branch");
   else if (git?.gone) parts.push("upstream branch deleted");
   else if (git) {
-    if (git.behind) parts.push(`${git.behind} to pull`);
     if (git.ahead) parts.push(`${git.ahead} to push`);
+    if (git.behind) parts.push(`${git.behind} to pull`);
   }
+  if (git?.dirty) parts.push("uncommitted changes");
   return parts.join(", ");
 }
 
@@ -532,7 +751,7 @@ export function placeLabel(label, branch, git) {
 export const fetchArgs = (sshSet) => [...sshArgs(sshSet), "fetch", "--all"];
 
 // The ssh prefix of a network run, as in fetchArgs.
-const sshArgs = (sshSet) => (sshSet ? [] : ["-c", "core.sshCommand=ssh -o BatchMode=yes"]);
+export const sshArgs = (sshSet) => (sshSet ? [] : ["-c", "core.sshCommand=ssh -o BatchMode=yes"]);
 
 // The arguments of git for each operation on a checkout: the network ones
 // take sshArgs as fetchArgs does.
@@ -618,13 +837,20 @@ export function appendLog(text, line) {
   return `${lines.join("\n")}\n`;
 }
 
-// A repo's name in the log and the Fetch button: owner/repo for a checkout in
+// The owner/repo of a checkout `path` in ~/.local/src/<owner>/<repo>/<folder>,
+// the key of its repo row, else null.
+export function srcRepo(path, homeDir) {
+  const src = `${homeDir}/.local/src/`;
+  const parts = path.startsWith(src) ? path.slice(src.length).split("/") : [];
+  return parts[0] && parts[1] ? `${parts[0]}/${parts[1]}` : null;
+}
+
+// A repo's name in the log and the fetch tooltip: owner/repo for a checkout in
 // ~/.local/src/<owner>/<repo>/<folder>, else the folder of its git common dir
 // `common`, as in the repo-git dialog.
 export function repoLabel(path, common, homeDir) {
-  const src = `${homeDir}/.local/src/`;
-  const parts = path.startsWith(src) ? path.slice(src.length).split("/") : [];
-  if (parts[0] && parts[1]) return `${parts[0]}/${parts[1]}`;
+  const key = srcRepo(path, homeDir);
+  if (key) return key;
   const dirs = common.replace(/\/+$/, "").split("/");
   const last = dirs.pop();
   return last === ".git" ? dirs.pop() : last.replace(/\.git$/, "");
@@ -651,6 +877,16 @@ export function gitError(r, op) {
 // A checkout's git folder, which holds what a pull that stopped left behind.
 // GIT_READS.common is its repo's.
 export const GIT_DIR_ARGS = ["rev-parse", "--absolute-git-dir"];
+// The repo's worktrees, the main one first, each line followed by "\0".
+export const MAIN_WORKTREE_ARGS = ["worktree", "list", "--porcelain", "-z"];
+// The main worktree's path in the output of MAIN_WORKTREE_ARGS, "" for none.
+export function mainWorktree(stdout) {
+  const first = stdout.split("\0")[0];
+  return first.startsWith("worktree ") ? first.slice("worktree ".length) : "";
+}
+// Whether the changed paths of a git folder watch are only the cookies that
+// git status writes with core.fsmonitor, which change no ref.
+export const fsmonitorOnly = (paths) => paths.length > 0 && paths.every((p) => p.includes("/fsmonitor--daemon/"));
 // The files with conflicts, each followed by "\0".
 export const CONFLICT_ARGS = ["diff", "--name-only", "--diff-filter=U", "-z"];
 // A checkout's changes to tracked files, which Stash takes; run with
@@ -706,7 +942,7 @@ export function ago(at, now) {
   return h < 24 ? `${h} h ago` : `${Math.floor(h / 24)} d ago`;
 }
 
-const VERBS = { fetch: "fetch", pull: "pull", push: "push", sync: "sync", stash: "stash", pop: "pop" };
+const VERBS = { fetch: "fetch", pull: "pull", push: "push", sync: "sync", stash: "stash", pop: "pop", remove: "worktree removal", "delete-remote": "remote branch deletion" };
 const ING = { fetch: "Fetching", pull: "Pulling", push: "Pushing", sync: "Syncing", stash: "Stashing", pop: "Popping the stash", "abort-merge": "Aborting the merge", "abort-rebase": "Aborting the rebase" };
 
 // Why the checkout `git` (with `conflict`) cannot pull or push: its pull
@@ -744,7 +980,7 @@ export function gitActions({ git, config, net, busy, stashing = null, path, repo
   else if (waiting) pull = off(waiting, "busy");
   else if (git.behind && git.ahead && config.ffOnly) {
     const n = git.ahead === 1 ? "1 local commit isn't" : `${git.ahead} local commits aren't`;
-    pull = off(`Can't fast-forward: ${n} on ${up}. Change the pull strategy in Git settings.`, "can't fast-forward");
+    pull = off(`Can't fast-forward: ${n} on ${up}. Change the pull strategy in the Git dialog.`, "can't fast-forward");
   } else if (git.behind) pull = on(`Pull ${commits(git.behind)} from ${up}`, `↓${git.behind}`);
   else if (git.ahead) pull = on(`Nothing to pull as of last fetch · ${git.ahead} to push`);
   else pull = on(`Up to date with ${up} as of last fetch${fetchedAgo ? `, ${fetchedAgo}` : ""}`);
@@ -767,7 +1003,7 @@ export function gitActions({ git, config, net, busy, stashing = null, path, repo
 
   const sync = pull.busy && net.op === "sync" ? pull
     : pull.enabled && !git.pushTarget ? noTarget
-    : pull.enabled ? on(`Pull from ${up}, then push if the pull works`, [git.behind && `↓${git.behind}`, git.ahead && `↑${git.ahead}`].filter(Boolean).join(" "))
+    : pull.enabled ? on(`Pull from ${up}, then push if the pull works`, [git.ahead && `↑${git.ahead}`, git.behind && `↓${git.behind}`].filter(Boolean).join(" "))
     : off(pull.tip, pull.hint);
 
   const local = (op) => (busy === op ? { ...running(op), tip: `${ING[op]}…` } : null);
@@ -797,7 +1033,7 @@ export function gitActions({ git, config, net, busy, stashing = null, path, repo
   return { pull, push, fetch, sync, stash, pop, abort };
 }
 
-// The menu's header line, such as "main → origin/main · ↓3 ↑1 · fetched 12 min ago".
+// The menu's header line, such as "main → origin/main · ↑1 ↓3 · fetched 12 min ago".
 export function menuHeader(git, fetchedAgo) {
   if (git.detached) return "Detached HEAD";
   const parts = [git.upstream && !git.gone ? `${git.branch} → ${git.upstream}` : `${git.branch} · ${git.upstream ? "upstream deleted" : "no upstream"}`];
@@ -812,38 +1048,66 @@ export function liveAgents(x) {
   const live = (r) => r.status === "working" || r.status === "blocked";
   return x.entries.flatMap((e) => [e, ...e.kids]).filter(live).flatMap((r) => {
     const { path, machine } = r.place ?? x;
-    return path && !machine ? [{ path, status: r.status, title: r.title }] : [];
+    return path && !machine ? [{ path, cwd: r.cwd ?? null, status: r.status, title: r.title }] : [];
   });
 }
 
-const AGENT_ICON = { blocked: "×", working: "◐" };
+// One line per agent of liveAgents, such as "◐ Fix".
+export const agentLines = (agents) => agents.map((a) => `${icon(a.status)} ${a.title}`);
 
-// The confirm dialog's title and detail before `op` (pull, sync, stash or pop)
-// in the checkout `label` at `shownPath` while `agents` (liveAgents') work there.
-// `git` is its gitState and `config` its repo's repoConfig.
+// The primary button of the confirm before each op.
+const CONFIRM_VERB = { pull: "Pull anyway", sync: "Sync anyway", stash: "Stash anyway", pop: "Pop stash anyway", "abort-merge": "Abort merge", "abort-rebase": "Abort rebase" };
+
+// The repo-confirm dialog's props, but its command, before `op` (pull, sync,
+// stash, pop, abort-merge or abort-rebase) in the checkout `label` at
+// `shownPath` while `agents` (liveAgents', maybe none) work there: the title
+// asks, the detail says what runs in one sentence, a line names each agent,
+// and the verb names the primary button, in the blocked color for an abort,
+// which drops the conflict fixes. `git` is its gitState and `config` its
+// repo's repoConfig.
 export function confirmText(op, { label, shownPath, git, config, agents }) {
   const n = agents.length === 1 ? "1 agent works" : `${agents.length} agents work`;
-  const list = agents.map((a) => `${AGENT_ICON[a.status]} ${a.title}`).join(", ");
-  const after = `Files can change under: ${list}. Agents may act on what they read before the ${op === "sync" ? "pull" : op}.`;
-  const what = {
+  const stopped = op.startsWith("abort-") ? op.slice("abort-".length) : null;
+  const what = stopped ? `Abort the ${stopped} in ${label}` : {
     pull: `Pull into ${label}`,
     sync: `Sync ${label}`,
     stash: `Stash the changes in ${label}`,
     pop: `Pop the stash into ${label}`,
   }[op];
   const incoming = git.behind ? commits(git.behind) : "new commits";
-  const does = {
+  const does = stopped ? `Puts ${shownPath} back as it was before the ${stopped} and drops the conflict fixes made so far.` : {
     pull: `${config.rebase ? "Rebases onto" : "Merges"} ${incoming} from ${git.upstream} into ${shownPath}.`,
     sync: `${config.rebase ? "Rebases onto" : "Merges"} ${incoming} from ${git.upstream} into ${shownPath}, then pushes.`,
     stash: `Takes the changes to tracked files out of ${shownPath}.`,
     pop: `Puts the newest stash back into ${shownPath}.`,
   }[op];
-  return { title: `${what} while ${n} there?`, detail: `${does} ${after}` };
+  return {
+    title: agents.length ? `${what} while ${n} there?` : `${what}?`,
+    detail: does,
+    lines: agentLines(agents),
+    verb: CONFIRM_VERB[op],
+    destructive: Boolean(stopped),
+  };
 }
+
+// A warning's title when the git action `name` can't run in the checkout
+// `label`, such as "Can't pop stash in main: no stash", with `reason`, a short
+// one, when there is one. An abort names what stopped, `stopped`.
+export function cantTitle(name, label, reason = "", stopped = null) {
+  const verb = name === "abort" ? ["abort", stopped].filter(Boolean).join(" ") : GIT_LABEL[name]?.toLowerCase() ?? name;
+  return `Can't ${verb} in ${label}${reason ? `: ${reason}` : ""}`;
+}
+
+// The warning when the action `name` is off in `label`, by its gitActions'
+// `tip` and `hint`: the hint ends the title, and the tip is the body unless it
+// only repeats the hint.
+export const offWarning = (name, label, { tip, hint }, stopped = null) =>
+  ({ title: cantTitle(name, label, hint, stopped), body: tip.toLowerCase() === hint.toLowerCase() ? undefined : tip });
 
 // The toast after `op` worked in `label`, or null for none: `pulled` and
 // `pushed` count the commits that came in and went out.
 export function doneToast(op, label, { pulled = 0, pushed = 0 } = {}) {
+  if (op === "fetch") return `Fetched ${label}`;
   const into = pulled ? `Pulled ${commits(pulled)} into ${label}` : `${label} was already up to date`;
   if (op === "pull") return into;
   if (op === "push") return `Pushed ${commits(pushed)} from ${label}`;

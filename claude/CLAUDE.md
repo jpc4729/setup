@@ -34,7 +34,9 @@ For `ask first`, give options with your pick and wait. For `plan only`, show the
 
 # Subagents
 
-- Only the main session can use the `workbench` skill. Choose without asking. Favor native subagents for short tasks and specialists, and Workbench for large independent tasks in separate Herdr terminals. For `trigger parallel workbench subagents`, start all ready, independent tasks together in Workbench.
+- The main session can run up to 3 live `workbench` workers or reviewers directly across all runs. Each can run 1 live Workbench child. No deeper Workbench level is allowed. Native subagents cannot use the skill.
+- The main session and both Workbench levels may use as many native subagents as needed under their tool rules. Native subagents do not count toward Workbench limits.
+- Choose without asking. Favor native subagents for short tasks and specialists, and Workbench for large independent tasks in separate Herdr terminals. For `trigger parallel workbench subagents`, start as many ready, independent tasks together in Workbench as fit. Queue the rest and start them as slots open.
 - Give each task or ticket one owner across native and Workbench workers. Run edits to the same files in sequence. If Workbench is unavailable, fall back to native workers unless I require Workbench. Report any change to my request.
 - Use a `scout` only for unfamiliar files or wide searches. Delegate substantial independent work to a `worker` if no specialist fits. Never use `general-purpose`. Name the files each `worker` or `clerk` owns. Check each clerk's result. Give audits and defect searches to a `reviewer`. For real-browser work other than a check, use the `agent-browser` skill.
 - Brief fresh agents with the goal and decisions. Point to files and `path:line` instead of copying their text. Fork only for side research that needs this conversation. Use SendMessage to follow up with the same native agent. Read each change an agent returns outside a plan.

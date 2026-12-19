@@ -23,7 +23,7 @@ SCRIPT = SKILL / "scripts/herd.py"
 COORDINATOR = "t1"
 # Quotes and `$` in the body and in the run path must reach the agent unchanged.
 BODY = 'Rules for "$HOME" workers: don\'t run `hc run`.\n\nThe task is at the end.'
-# The rules that keep a worker from starting workers, in Claude Code and Grok.
+# The rules that block direct hc launches in Claude Code and Grok.
 # A wildcard rule catches a prefix such as `FOO=1`, `nohup` or a path to hc.
 BASH_DENY = [
     "Bash(hc run:*)",
@@ -32,7 +32,6 @@ BASH_DENY = [
     "Bash(*/hc run*)",
     "Bash(*(hc run*)",
     "Bash(*`hc run*)",
-    "Bash(*herd.py start*)",
 ]
 # The arguments that each template command gives its tool, then those for the
 # model and effort. `{role}` is the template's role.
@@ -40,7 +39,6 @@ TOOL_ARGS = {
     "claude": (
         [
             "--disallowedTools",
-            "Agent",
             *BASH_DENY,
             "--agent",
             "{role}",
@@ -76,6 +74,9 @@ with open(folder / "log", "a", encoding="utf-8") as log:
 canned = folder / (args[0] + ".json")
 if args[0] == "wait" and os.environ.get("FAIL_AFTER_WAIT"):
     (folder / "events.json").write_text("disconnected\\n")
+if args[0] == "run" and (folder / "after-run.json").exists():
+    time.sleep(0.3)  # Give a concurrent start time to see the same free slot.
+    (folder / "events.json").write_text((folder / "after-run.json").read_text())
 if canned.exists():
     sys.stdout.write(canned.read_text(encoding="utf-8"))
     sys.stdout.flush()
@@ -135,6 +136,7 @@ class Bench:
             (templates / f"{name}.md").write_text(text, encoding="utf-8")
         self.script("hc", FAKE_HC)
         self.can("exec", UNSET)
+        self.can("events", {"terminals": []})
         self.trust_defaults()
 
     def trust(self, claude=(), codex=()):
@@ -230,10 +232,10 @@ class Bench:
             **env,
         )
 
-    def task(self, name, mode):
+    def task(self, name, mode, depth=1):
         return (
             f"Brief: {self.logs}/{name}.brief.md. Report: {self.logs}/{name}.report.md."
-            f" Coordinator: {COORDINATOR}. Mode: {mode}."
+            f" Coordinator: {COORDINATOR}. Mode: {mode}. Workbench depth: {depth}."
         )
 
 
@@ -326,6 +328,7 @@ def test_start_modes(bench):
             "name=slow",
             "tool=claude",
             "role=worker",
+            "depth=1",
         },
         labels,
     )
@@ -671,6 +674,7 @@ def test_start_argv(bench):
                 "name=build",
                 f"tool={tool}",
                 f"role={role}",
+                "depth=1",
                 f"model={model}",
             },
             labels,
@@ -696,7 +700,7 @@ def test_start_argv(bench):
         ],
         rest,
     )
-    check("effort alone gives no model label", len(labels) == 4, labels)
+    check("effort alone gives no model label", len(labels) == 5, labels)
 
     # The Codex templates already pin the only permitted model.
     code, out, err, calls = bench.start(
@@ -765,61 +769,173 @@ def test_discovery(bench):
 
 
 def test_worker_start(bench):
-    """A worker cannot start workers: herd.py labels its terminal with the run,
-    and Claude workers also get HERD_WORKER."""
+    """Only an identified first-level worker or reviewer can start a child."""
     bench.can("run", {"address": "t5"})
-    labels = {"herd": "/tmp/agents/run", "name": "build", "role": "worker"}
-    bench.can("get", {**coordinator("claude-code"), "labels": labels})
+    caller = terminal(COORDINATOR, "build", "/tmp/agents/run", parent="t0")
+    labels = {**caller["labels"], "depth": "1"}
     for template in TEMPLATES:
+        tool, role = template.split("-")
+        parent = {**labels, "tool": tool, "role": role}
+        bench.can("get", {**caller, "labels": parent})
+        marker = "1" if tool == "claude" else None
+        code, _, err, calls = bench.start("sub", "grok-worker", HERD_WORKER=marker)
+        options, child_labels, rest = launch(calls)
+        check(f"{template} starts a nested worker", code == 0, err)
         check(
-            f"{template} leaves all delegation to its coordinator",
-            "Start no other agent." in template_text(template),
+            f"{template} starts a depth 2 child that ends with its parent",
+            "depth=2" in child_labels
+            and "--outlive-parent" not in options
+            and rest[-1] == f"{BODY}\n\n{bench.task('sub', 'quiet', 2)}",
+            calls,
         )
+        bench.can("get", {**caller, "labels": {**parent, "depth": "2"}})
         refused(
-            f"{template} from a worker terminal",
-            bench.start("sub", template),
+            f"nested {template}",
+            bench.start("sub", template, HERD_WORKER=marker),
             "cannot start workers",
         )
-    # A worker in a folder that its tool does not trust gets the same answer.
+
+    for name, bad, marker in (
+        ("a legacy worker", caller["labels"], None),
+        ("a missing run", {"depth": "1"}, None),
+        ("unknown depth", {**labels, "depth": "x"}, None),
+        ("unknown role", {**labels, "role": "other"}, None),
+        ("invalid labels", [], None),
+        ("a marker without a worker", {}, "1"),
+        ("an unknown marker", labels, "other"),
+    ):
+        bench.can("get", {**caller, "labels": bad})
+        result = bench.start("sub", "grok-worker", HERD_WORKER=marker)
+        refused(name, result, "cannot start workers")
+
+    bench.can("get", {**caller, "labels": labels})
     bench.trust()
-    refused(
-        "a worker in an untrusted folder",
-        bench.start("sub", "claude-worker", "--cwd", str(bench.root)),
-        "cannot start workers",
+    untrusted(
+        "a nested worker in an untrusted folder",
+        bench.start("sub", "claude-worker", "--cwd", str(bench.root), HERD_WORKER="1"),
+        bench.root,
     )
     bench.trust_defaults()
 
     bench.can("get", {**coordinator("claude-code"), "labels": {"where": "repo"}})
-    result = bench.start("sub", "grok-worker", HERD_WORKER="1")
-    refused("start with HERD_WORKER", result, "cannot start workers")
-    check("HERD_WORKER asks hc for nothing", result[3] == [], result[3])
     code, _, err, _ = bench.start("sub", "grok-worker")
     check("a coordinator with other labels starts a worker", code == 0, err)
 
 
-# Commands that start a worker, and nearby commands that a worker needs.
-STARTS = (
+def test_start_limits(bench):
+    """Count live direct Workbench terminals across runs, regardless of turn."""
+    run = str(bench.run_folder)
+    bench.can("get", coordinator("codex"))
+    bench.can("run", {"address": "t8"})
+    report = bench.logs / "next.report.md"
+    report.write_text("Previous report.\n")
+    idle = terminal("t2", "build", run, status="idle")
+    legacy = terminal("t3", "next", run)
+    legacy["name"] = legacy["labels"].pop("name")
+    bench.can("events", {"terminals": [idle, legacy]})
+    refused("legacy owner", bench.start("next", "grok-worker"), "already active")
+    refused("current owner", bench.start("build", "grok-worker"), "already active")
+    blocked = terminal("t3", "test", "/other", status="blocked")
+    unknown = terminal("t4", "review", "/third", state="unknown", status=None)
+    others = [
+        terminal("t5", "nested", run, parent="t2"),
+        terminal("t6", "foreign", run, parent="t99"),
+        {"address": "t7", "parent": COORDINATOR, "state": "live", "labels": {}},
+    ]
+    bench.can("events", {"terminals": [idle, blocked, unknown, *others]})
+    refused("fourth worker", bench.start("next", "grok-reviewer"), "limit of 3")
+    bench.can("events", "disconnected")
+    refused("missing snapshot", bench.start("next", "grok-worker"), "snapshot")
+    bench.can("events", {"terminals": [blocked, *others]})
+    parent = terminal(COORDINATOR, "lead", "/outer", parent="t0", labels={"depth": "1"})
+    bench.can("get", parent)
+    refused("second nested worker", bench.start("next", "grok-worker"), "limit of 1")
+    check(
+        "refused starts keep the report",
+        report.is_file() and report.read_text() == "Previous report.\n",
+    )
+    blocked["state"] = "finished"
+    bench.can("events", {"terminals": [blocked, *others]})
+    code, _, err, _ = bench.start("child", "grok-worker")
+    check("a finished child frees its parent's slot", code == 0, err)
+    bench.can("get", coordinator("codex"))
+    bench.can("events", {"terminals": [idle, blocked, unknown, *others]})
+    code, _, err, calls = bench.start("next", "grok-reviewer")
+    check("a finished terminal frees the main slot", code == 0, err)
+    check(
+        "start reads all children without consuming news",
+        ["events", "--json", "--children-of", COORDINATOR] in calls,
+        calls,
+    )
+    bench.can("events", {"terminals": []})
+
+
+def test_simultaneous_starts(bench):
+    """Two runs compete for the last free slot under one coordinator."""
+    bench.can("get", coordinator("codex"))
+    bench.can("run", {"address": "t4"})
+    live = [terminal("t2", "one", "/a"), terminal("t3", "two", "/b")]
+    bench.can("events", {"terminals": live})
+    bench.can("after-run", {"terminals": [*live, terminal("t4", "three", "/c")]})
+    starts = []
+    for name in ("first", "second"):
+        # An apply can replace the launcher while the first start holds the lock.
+        script = shutil.copyfile(SCRIPT, bench.root / f"{name}.py")
+        folder = bench.root / f"race-{name}"
+        (folder / "logs").mkdir(parents=True)
+        (folder / "logs" / f"{name}.brief.md").write_text("Do it.\n")
+        command = [
+            sys.executable,
+            "-I",
+            script,
+            "start",
+            "--run",
+            folder,
+            "--name",
+            name,
+            "--template",
+            "grok-worker",
+        ]
+        starts.append(
+            sp.Popen(
+                command, env=bench.env(), stdout=sp.PIPE, stderr=sp.PIPE, text=True
+            )
+        )
+    results = [start.communicate(timeout=60) for start in starts]
+    check(
+        "only one simultaneous start gets the last slot",
+        sorted(start.returncode for start in starts) == [0, 1]
+        and any("limit of 3" in err for _, err in results),
+        results,
+    )
+    bench.can("after-run")
+    bench.can("events", {"terminals": []})
+
+
+# Only the Workbench launcher can run hc directly to start a worker.
+DIRECT_STARTS = (
     "hc run --bg claude",
     "quiet hc run --bg -- grok hi",
-    "herd.py start --run r --name a --template grok-worker",
-    "~/.agents/skills/workbench/scripts/herd.py start --run r --name a",
-    "python3 /x/workbench/scripts/herd.py start --run r --name a",
-    "quiet herd.py start --run r --name a",
     "cd /tmp && hc run --bg claude",
     "git status; quiet hc run --bg claude",
-    "echo $(date) | quiet /x/herd.py start --run r",
     "FOO=1 hc run --bg claude",
     "/opt/bin/hc run --bg claude",
     "command hc run --bg claude",
     "nohup hc run --bg claude",
     "quiet /opt/bin/hc run --bg claude",
-    "FOO=1 /x/herd.py start --run r",
     "git status\nhc run --bg claude",
     "git status\nFOO=1 nohup /x/hc run --bg claude",
     "echo `hc run --bg claude`",
     "echo $(hc run --bg claude)",
 )
-NOT_STARTS = (
+ALLOWED = (
+    "python3 -I ~/.agents/skills/workbench/scripts/herd.py start --run r --name a --template grok-worker",
+    "herd.py start --run r --name a --template grok-worker",
+    "~/.agents/skills/workbench/scripts/herd.py start --run r --name a",
+    "python3 /x/workbench/scripts/herd.py start --run r --name a",
+    "quiet herd.py start --run r --name a",
+    "echo $(date) | quiet /x/herd.py start --run r",
+    "FOO=1 /x/herd.py start --run r",
     "hc wait t5",
     "hc send t1 Done",
     "quiet hc ls",
@@ -855,27 +971,42 @@ def deny_rules(tool, argv):
     return [argv[i + 1] for i, arg in enumerate(argv) if arg == "--deny"]
 
 
-def test_worker_denies(bench):
-    """The templates deny the commands that start workers, and no other.
-
-    Codex has no deny option: herd.py refuses its start instead.
-    """
+def test_worker_delegation(bench):
+    """All roles allow native help and managed starts. Codex has no deny option."""
     for template in TEMPLATES:
+        text = template_text(template)
+        for instruction in (
+            "may use native subagents",
+            "Only at `Workbench depth: 1`",
+            "one Workbench child at a time",
+            "`Workbench depth: 2`",
+            "`herd.py start`",
+            "Never use `hc run`",
+            "Keep the child and its run open",
+            "restart its background wait",
+            "`herd.py stop`",
+            "`herd.py clean`",
+            "sender's address matches the coordinator",
+        ):
+            check(f"{template} includes {instruction}", instruction in text)
         tool = template.split("-")[0]
+        if tool == "grok":
+            check(
+                f"{template} distinguishes the native role's tool list",
+                "role file's frontmatter applies only to native agents" in text,
+            )
         if tool == "codex":
             continue
-        line = re.search(
-            r"^command:[ \t]*(\S.*)$", template_text(template), re.MULTILINE
-        )
+        line = re.search(r"^command:[ \t]*(\S.*)$", text, re.MULTILINE)
         rules = deny_rules(tool, shlex.split(line[1]))
         if tool == "claude":
-            check(f"{template} denies native subagents", "Agent" in rules, rules)
+            check(f"{template} permits native subagents", "Agent" not in rules, rules)
             rules = [rule for rule in rules if rule != "Agent"]
-        for command in STARTS + NOT_STARTS:
+        for command in DIRECT_STARTS + ALLOWED:
             denied = any(bash_denies(rule, command) for rule in rules)
             check(
-                f"{template} {'denies' if command in STARTS else 'allows'} {command}",
-                denied == (command in STARTS),
+                f"{template} {'denies' if command in DIRECT_STARTS else 'allows'} {command}",
+                denied == (command in DIRECT_STARTS),
                 rules,
             )
 
@@ -1051,6 +1182,66 @@ def test_status(bench):
         bench.herd("send", "--run", run, "build", "fix"),
         "build",
     )
+
+
+def test_waiting_parent(bench):
+    """A depth 1 worker can end its turn to wait for its own child."""
+    run = str(bench.run_folder)
+    parent = terminal("t5", "parent", run, labels={"depth": "1"}, status="idle")
+    child = terminal("t6", "child", "/another", parent="t5", status="blocked")
+    others = [
+        terminal("t7", "busy", run, labels={"depth": "1"}),
+        terminal("t8", "leaf", run, labels={"depth": "2"}, status="done"),
+        terminal("t9", "other", "/another", parent="t7"),
+        {"address": "t10", "parent": "t5", "state": "live", "labels": {}},
+    ]
+    events = {"terminals": [parent, child, *others]}
+    bench.can("events", events)
+    code, out, err, calls = bench.herd("status", "--run", run)
+    check(
+        "status checks only the waiting parent",
+        calls == [bench.events, ["events", "--json", "--children-of", "t5"]],
+        calls,
+    )
+    rows = {row["name"]: row for row in out["workers"]}
+    check(
+        "an idle parent can wait without a report",
+        code == 0
+        and not rows["parent"]["needs_report"]
+        and rows["leaf"]["needs_report"],
+        out or err,
+    )
+
+    parent["status"] = "done"
+    child["state"] = "unknown"
+    bench.can("events", events)
+    bench.can("wait", {"reason": "timeout", "children": []})
+    code, out, err, _ = bench.herd("wait", "--run", run)
+    check(
+        "wait also defers a report when the child's state is unknown",
+        code == 0 and not out["status"]["workers"][0]["needs_report"],
+        out or err,
+    )
+    stop = ("stop", "--run", run, "parent")
+    refused("stop while waiting", bench.herd(*stop), "live Workbench child")
+    code, _, err, calls = bench.herd(*stop, "--force")
+    check(
+        "forced stop skips the child check",
+        code == 0
+        and calls == [bench.events, ["kill", "t5", "--json"], ["rm", "t5", "--json"]],
+        err or calls,
+    )
+
+    child["state"] = "finished"
+    bench.can("events", events)
+    code, out, err, _ = bench.herd("status", "--run", run)
+    check(
+        "a finished child unblocks a report",
+        code == 0 and out["workers"][0]["needs_report"],
+        out or err,
+    )
+    code, _, err, _ = bench.herd(*stop)
+    check("a finished child lets the parent stop", code == 0, err)
 
 
 def running(address):
@@ -1490,9 +1681,12 @@ def main():
             test_start_argv,
             test_worker_report,
             test_worker_start,
-            test_worker_denies,
+            test_start_limits,
+            test_simultaneous_starts,
+            test_worker_delegation,
             test_refusals,
             test_status,
+            test_waiting_parent,
             test_wait,
             test_send,
             test_stop,

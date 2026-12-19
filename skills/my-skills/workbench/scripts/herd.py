@@ -20,6 +20,7 @@ Usage:
 """
 
 import argparse
+import fcntl
 import hashlib
 import json
 import os
@@ -29,9 +30,11 @@ import shutil
 import subprocess as sp
 import sys
 import threading
+from contextlib import contextmanager
 from pathlib import Path
 
 TOOLS = ("claude", "codex", "grok")
+ROLES = ("worker", "reviewer")
 # hc allows 32 characters in a name, and the hc name adds `-` and the run hash.
 RUN_HASH_LENGTH = 6
 NAME_LENGTH = 32 - 1 - RUN_HASH_LENGTH
@@ -67,10 +70,6 @@ REPORT_CLIP = 300
 STOPPED = ("done", "idle")
 # `scratch` makes run folders here. /tmp is /private/tmp on macOS.
 RUN_ROOTS = (Path("/tmp/agents"), Path("/private/tmp/agents"))
-WORKER_NOTE = (
-    "a worker cannot start workers. Do the work yourself, or name it in your"
-    " report for the coordinator"
-)
 
 
 def fail(message):
@@ -132,24 +131,59 @@ def coordinator():
     return address
 
 
-def refuse_worker():
-    """Fail in a worker, which Claude workers mark with HERD_WORKER."""
-    if os.environ.get("HERD_WORKER"):
-        fail(f"HERD_WORKER is set, so this is a Workbench worker: {WORKER_NOTE}")
-
-
 def coordinator_terminal(address):
-    """The caller's live hc terminal. Fail if it is a worker, which every tool's
-    worker is, as start labels its terminal with its run."""
+    """The caller's live hc terminal."""
     info = hc_json("get", address, "--json")
     if info.get("state") != "live" or info.get("address") != address:
         fail(f"not a live coordinator: {address}")
-    labels = info.get("labels")
-    if isinstance(labels, dict) and "herd" in labels:
-        fail(
-            f"{address} is a worker of the Workbench run {labels['herd']}: {WORKER_NOTE}"
-        )
     return info
+
+
+def child_depth(info):
+    """A main session starts depth 1. Only a known depth 1 worker can start depth 2."""
+    labels = info.get("labels", {})
+    marker = os.environ.get("HERD_WORKER")
+    if not isinstance(labels, dict):
+        fail("a terminal with invalid labels cannot start workers")
+    if marker is None and "herd" not in labels and "depth" not in labels:
+        return 1
+    if labels.get("depth") == "2":
+        fail("a Workbench worker at depth 2 cannot start workers")
+    if (
+        labels.get("depth") == "1"
+        and isinstance(labels.get("herd"), str)
+        and os.path.isabs(labels["herd"])
+        and labels.get("role") in ROLES
+        and labels.get("tool") in TOOLS
+        and (marker is None or (marker == "1" and labels["tool"] == "claude"))
+    ):
+        return 2
+    fail("a terminal with unknown Workbench labels or HERD_WORKER cannot start workers")
+
+
+def live_children(address):
+    """List direct children across runs. Only a finished terminal frees a slot."""
+    return [
+        child
+        for child in events_snapshot("--children-of", address)
+        if child.get("parent") == address
+        and "herd" in child.get("labels", {})
+        and child.get("state") != "finished"
+    ]
+
+
+def check_start(address, depth, folder, name):
+    children = live_children(address)
+    if any(
+        t["labels"]["herd"] == str(folder) and task_name(t) == name for t in children
+    ):
+        fail(f"{name} is already active in this run")
+    limit = 3 if depth == 1 else 1
+    if len(children) >= limit:
+        fail(
+            f"{address} reached its Workbench limit of {limit} across all runs."
+            " Wait for a terminal to finish or stop a completed worker before retrying."
+        )
 
 
 def report_mode(info):
@@ -165,7 +199,7 @@ def report_mode(info):
 def read_template(name):
     """A template as (tool, role, command, body)."""
     tool, _, role = name.partition("-")
-    if tool not in TOOLS or role not in ("worker", "reviewer"):
+    if tool not in TOOLS or role not in ROLES:
         fail(f"expected a worker or reviewer template for {', '.join(TOOLS)}: {name}")
     config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
     path = Path(config) / "herdr-core/templates" / f"{name}.md"
@@ -385,8 +419,19 @@ def deliver(report, command, *args):
     return result, str(aside) if aside else None
 
 
+@contextmanager
+def terminal_lock():
+    # An apply can replace the script while a start or stop holds the lock.
+    lock = os.open(Path(__file__).parent, os.O_RDONLY)
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(lock)
+
+
+@terminal_lock()
 def start(args):
-    refuse_worker()
     folder = run_folder(args.run)
     logs = folder / "logs"
     if len(args.name) > NAME_LENGTH or not NAME.fullmatch(args.name):
@@ -402,7 +447,9 @@ def start(args):
     if not brief.is_file():
         fail(f"write the brief first: {brief}")
     address = coordinator()
-    mode = report_mode(coordinator_terminal(address))
+    info = coordinator_terminal(address)
+    depth = child_depth(info)
+    mode = report_mode(info)
     if tool in TRUST and (gap := untrusted(tool, cwd)):
         folder_to_trust, trust_file, note = gap
         return {
@@ -416,8 +463,17 @@ def start(args):
         }, 1
     check_core_account(tool)
 
-    task = f"Brief: {brief}. Report: {report}. Coordinator: {address}. Mode: {mode}."
-    labels = [f"herd={folder}", f"name={args.name}", f"tool={tool}", f"role={role}"]
+    task = (
+        f"Brief: {brief}. Report: {report}. Coordinator: {address}. Mode: {mode}."
+        f" Workbench depth: {depth}."
+    )
+    labels = [
+        f"herd={folder}",
+        f"name={args.name}",
+        f"tool={tool}",
+        f"role={role}",
+        f"depth={depth}",
+    ]
     if model:
         labels.append(f"model={model}")
     options = ["--name", hc_name(folder, args.name), "--cwd", str(cwd)]
@@ -427,6 +483,7 @@ def start(args):
         options += ["--label", label]
     message = f"{body}\n\n{task}"
     argv = worker_argv(tool, command, model, effort, message)
+    check_start(address, depth, folder, args.name)
     started, moved = deliver(report, "run", "--bg", "--json", *options, "--", *argv)
 
     result = {
@@ -516,6 +573,14 @@ def turn_ended(terminal):
     return turn_status(terminal) in STOPPED and bool(terminal.get("turn"))
 
 
+def has_live_child(terminal):
+    return (
+        terminal.get("state") == "live"
+        and terminal["labels"].get("depth") == "1"
+        and bool(live_children(terminal["address"]))
+    )
+
+
 def worker(terminal, logs):
     labels = terminal["labels"]
     name = task_name(terminal)
@@ -534,7 +599,9 @@ def worker(terminal, logs):
         "exit_code": terminal.get("exit_code"),
         "report": first_line(report),
         "report_exists": exists,
-        "needs_report": turn_ended(terminal) and not exists,
+        "needs_report": (
+            turn_ended(terminal) and not exists and not has_live_child(terminal)
+        ),
     }
 
 
@@ -651,6 +718,7 @@ def stop_one(terminal):
     return result
 
 
+@terminal_lock()
 def stop(args):
     folder = run_folder(args.run)
     terminals = snapshot(folder)
@@ -670,6 +738,13 @@ def stop(args):
             " write its report before its last message: wait for the turn to end,"
             " or pass --force to stop it anyway"
         )
+    if not args.force:
+        for terminal in terminals:
+            if has_live_child(terminal):
+                fail(
+                    f"{task_name(terminal)} still has a live Workbench child."
+                    " Wait for it to finish or use --force to stop both."
+                )
     stopped = [stop_one(terminal) for terminal in terminals]
     failed = any(not row["removed"] for row in stopped)
     return {"run": folder.name, "stopped": stopped}, 1 if failed else 0

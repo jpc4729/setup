@@ -3,15 +3,43 @@
 
 source "${${(%):-%N}:a:h}/cs-discovery.zsh" || return 1
 
-_cs_codex_reserve_ready() {
-  [[ -z ${CS_STANDALONE-} || -n ${commands[codex-reserve]-} ]] || return 1
-  local primary=$HOME/.codex reserve=$HOME/.codex-reserve name
+# True when cs can run Codex in ~/.codex-$1, a separate folder with its own
+# auth.json and config.toml, including among other named accounts. install.sh sets
+# up reserve, which a standalone cs starts with its codex-reserve command.
+# Another home needs a login, a config.toml or the AGENTS.md that agent-home.sh links.
+# The name stays within the characters that the feeds of cs can hold.
+_cs_codex_home_ready() {
+  emulate -L zsh
+  [[ -n $1 && $1 != *[^A-Za-z0-9._-]* ]] || return 1
+  local primary=$HOME/.codex home=$HOME/.codex-$1 name
+  if [[ $1 == reserve ]]; then
+    [[ -z ${CS_STANDALONE-} || -n ${commands[codex-reserve]-} ]] || return 1
+  else
+    [[ -e $home/auth.json || -e $home/config.toml || -L $home/AGENTS.md ]] || return 1
+  fi
   [[ ! -L $primary || -d $primary ]] || return 1
-  [[ -d $reserve && ! -L $reserve && ! $reserve -ef $primary ]] || return 1
+  [[ -d $home && ! -L $home && ! $home -ef $primary ]] || return 1
+  zmodload -F zsh/stat b:zstat || return 1
+  local -a links
   for name in auth.json config.toml; do
-    [[ ! -L $reserve/$name && ! $reserve/$name -ef $primary/$name &&
+    [[ ! -L $home/$name && ! $home/$name -ef $primary/$name &&
       ( ! -L $primary/$name || -e $primary/$name ) ]] || return 1
+    [[ -e $home/$name ]] || continue
+    [[ -f $home/$name ]] && zstat -A links +nlink -- $home/$name 2>/dev/null &&
+      (( links[1] == 1 )) || return 1
   done
+}
+
+# The names of the ready Codex homes, codex-<name> for each ~/.codex-<name>, in
+# name order, into reply.
+_cs_codex_homes() {
+  emulate -L zsh
+  local h
+  reply=()
+  for h in $HOME/.codex-?*(N); do
+    _cs_codex_home_ready ${${h:t}#.codex-} && reply+=(${${h:t}#.})
+  done
+  return 0
 }
 
 # Build the feed and callbacks consumed by the Rust picker. The same shell
@@ -182,6 +210,168 @@ _cs_list_profiles() {
   }
 }
 
+# cs --list accounts: each account of each installed tool, Claude Code, Codex,
+# agy and Grok in that order, from the saved usage of any age, one line each
+# with tab-separated fields: tool (claude, codex, agy or grok); id, as cs names
+# it: default, a name or a path for a Claude home, codex or codex-<name> for a
+# Codex home, else the tool; pool, Gemini or Claude/GPT on the two lines of
+# agy, else empty; home, the Claude or Codex home; state: ok, out when not
+# logged in, unreadable when Claude cannot read its .claude.json, or empty
+# before the first probe of a Codex, agy or Grok account; account, its email,
+# else the display or organization name of a Claude account; plan; the percent
+# used and reset time of the session, then of the week; the time the usage was
+# saved and the time of the last probe, in seconds; and shares, another Claude
+# home logged in to the same account, which shares its limits. A value that is
+# not known is empty. After a reset, a window keeps its reset time, and its
+# percent is 0 for Claude, else empty, as in cs. With --refresh, first probes
+# each due account as the picker does, with its stamps, and waits up to 20
+# seconds for the probes.
+_cs_list_accounts() {
+  emulate -L zsh
+  local helper=${functions_source[_cs_list_accounts]:a:h}/cs-limits.py line
+  local -a accounts a f
+  _cs_accounts $helper
+  if [[ $1 == --refresh ]]; then
+    _cs_refresh_accounts $helper
+    _cs_accounts $helper
+  fi
+  for line in $accounts; do
+    a=("${(@ps:\t:)line}")
+    _cs_fields "$a[2]"$'\t'"$a[8]"$'\t'"$a[9]"$'\t'"$a[10]"$'\t'"$a[11]" $a[1]
+    a[8]=$f[2] a[10]=$f[4]
+    print -r -- "${(pj:\t:)a}"
+  done
+}
+
+# The lines of cs --list accounts into accounts of the caller, before a passed
+# reset clears its percent, with the usage helper $1. A Claude home lists when
+# it is ~/.claude, has an account or cannot be read, or links its
+# settings.json; ~/.codex when it has an auth.json or config.toml, which cs
+# never reads, or links its AGENTS.md; and each ~/.codex-<name> that
+# _cs_codex_homes names, as cs starts it. A Codex home with no auth.json is not
+# logged in.
+_cs_accounts() {
+  emulate -L zsh
+  zmodload zsh/datetime
+  zmodload -F zsh/stat b:zstat
+  local helper=$1 h j r name other state tool id prog REPLY
+  local -a homes files names bodies targets f mtime reply
+  local -A home row bad first shares
+  accounts=()
+  if (( ${+commands[claude]} )); then
+    for h in $HOME/.claude(|-?*)(N-/); do
+      # The home and profile name are literal TSV fields and login arguments.
+      [[ $h != *[[:cntrl:]]* ]] || continue
+      _cs_acct $h
+      name=${REPLY:-default}
+      homes+=($name) home[$name]=$h
+      files=($h/.claude.json)
+      # Claude Code keeps the account of ~/.claude in ~/.claude.json.
+      [[ -n $REPLY ]] || files=($HOME/.claude.json $files)
+      for j in $files; do
+        [[ -e $j ]] || continue
+        if [[ -f $j && -r $j ]] && r=$(<$j) 2>/dev/null && [[ -n $r && $r != *$'\0'* ]]; then
+          names+=($name) bodies+=("$r")
+        else bad[$name]=1; fi
+      done
+    done
+    _cs_claude_jq
+    prog=$REPLY'
+      def str: if type == "string" then gsub("[[:cntrl:]]"; " ") else "" end;
+      split("\u0000") | to_entries[] | (.key + 1) as $n | .value | (fromjson? // null)
+      | if type != "object" then [$n, "unreadable"]
+        else (.oauthAccount | if type == "object" then . else {} end) as $a
+        | ($a.accountUuid | str) as $id
+        | if $id == "" then [$n, "out"]
+          else [$n, "ok", $id,
+            ([$a.emailAddress, $a.displayName, $a.organizationName] | map(str | select(. != "")) | first // ""),
+            ($a.planDisplayName | str), usage($id)]
+          end
+        end | flatten | @tsv'
+    # Each file is parsed on its own, and the first with an account wins.
+    if (( $#bodies && ${+commands[jq]} )); then
+      for r in ${(f)"$(builtin print -rN -- "$bodies[@]" | jq -Rrs $prog 2>/dev/null)"}; do
+        f=("${(@ps:\t:)r}")
+        name=$names[f[1]]
+        [[ -n $name && -z $row[$name] ]] || continue
+        case $f[2] in
+          ok)
+            row[$name]=${(pj:\t:)f[3,-1]}
+            # Show the first other home that uses the same account.
+            other=$first[$f[3]]
+            if [[ -z $other ]]; then first[$f[3]]=$name
+            else
+              shares[$name]=$other
+              [[ -n $shares[$other] ]] || shares[$other]=$name
+            fi
+            ;;
+          unreadable) bad[$name]=1 ;;
+        esac
+      done
+    fi
+    for name in $homes; do
+      h=$home[$name]
+      # The ID, account, plan and the five usage fields.
+      f=('' '' '' '' '' '' '' '')
+      if [[ -n $row[$name] ]]; then state=ok f=("${(@ps:\t:)row[$name]}")
+      elif [[ -n $bad[$name] ]]; then state=unreadable
+      elif (( ${+commands[jq]} )); then state=out
+      else state=; fi
+      [[ $name == default || $state == (ok|unreadable) || -L $h/settings.json ]] || continue
+      mtime=()
+      _cs_stamp $name
+      zstat -A mtime +mtime -- $REPLY 2>/dev/null && (( mtime[1] > EPOCHSECONDS )) && mtime=()
+      # The account ID stays inside cs.
+      accounts+=("claude"$'\t'"$name"$'\t\t'"$h"$'\t'"$state"$'\t'"${(pj:\t:)${(@)f[2,8]}}"$'\t'"$mtime[1]"$'\t'"$shares[$name]")
+    done
+  fi
+  if (( ${+commands[codex]} )); then
+    h=$HOME/.codex
+    [[ -d $h && ( -e $h/auth.json || -e $h/config.toml || -L $h/AGENTS.md ) ]] && targets+=($h)
+    _cs_codex_homes
+    targets+=($HOME/.$^reply)
+  fi
+  (( ${+commands[agy]} )) && targets+=(agy)
+  (( ${+commands[grok]} )) && targets+=(grok)
+  (( $#targets && ${+commands[python3]} )) && [[ -f $helper ]] || return 0
+  _cs_python
+  for r in ${(f)"$(command "$REPLY" -IS $helper accounts $targets 2>/dev/null)"}; do
+    f=("${(@ps:\t:)r}")
+    tool=$f[1] id=$f[1] h=
+    if [[ $f[1] == /* ]]; then
+      tool=codex h=$f[1] id=${${h:t}#.}
+      [[ -e $h/auth.json ]] || f[3]=out
+    fi
+    accounts+=("$tool"$'\t'"$id"$'\t'"$f[2]"$'\t'"$h"$'\t'"${(pj:\t:)${(@)f[3,11]}}"$'\t')
+  done
+}
+
+# Probes each due account in accounts of the caller with the usage helper $1,
+# as _cs_refresh does: a Claude home that is logged in, a Codex home with an
+# auth.json, agy and Grok.
+_cs_refresh_accounts() {
+  emulate -L zsh
+  zmodload zsh/datetime zsh/zselect 2>/dev/null || return 0
+  zmodload -F zsh/stat b:zstat 2>/dev/null || return 0
+  local cache=${XDG_CACHE_HOME:-$HOME/.cache}/cs line
+  local -a f pids
+  local -i stop
+  trap 'stop=1' TERM HUP INT
+  mkdir -p -- $cache && builtin cd -q -- $cache || return 0
+  for line in $accounts; do
+    (( stop )) && break
+    f=("${(@ps:\t:)line}")
+    # The second agy pool comes from the same probe.
+    [[ $f[3] == Claude/GPT ]] && continue
+    case $f[1] in
+      claude) [[ $f[5] == ok ]] && _cs_probe claude "$f[2]" "$f[12]" ;;
+      codex) [[ -e $f[4]/auth.json ]] && _cs_probe codex "$f[4]" "$f[12]" $1 ;;
+      *) _cs_probe $f[1] "" "$f[12]" $1 ;;
+    esac
+  done
+  _cs_await
+}
+
 # cs --list repos: each repo of ~/.local/src in the order of the tree of cs,
 # the pinned ones first in the order of _cs_pins, one line each with
 # tab-separated fields: <owner>/<repo>, its name, the folder to open, which is
@@ -285,9 +475,9 @@ _cs_acct() {
 # True when the profile name $1 is an agent row, which starts that tool in place of
 # Claude, when it is installed and no Claude home has that name.
 _cs_agent() {
-  [[ $1 == (codex|codex-reserve|agy) && ! -e $HOME/.claude-$1 ]] || return 1
-  [[ $1 != codex-reserve ]] || _cs_codex_reserve_ready || return 1
-  (( ${+commands[${1%-reserve}]} ))
+  [[ $1 == (codex|codex-?*|agy) && ! -e $HOME/.claude-$1 ]] || return 1
+  [[ $1 != codex-?* ]] || _cs_codex_home_ready ${1#codex-} || return 1
+  (( ${+commands[${1%%-*}]} ))
 }
 
 # Copies the session of the transcript $1 into the config home of the profile
@@ -372,46 +562,54 @@ _cs_cell() {
   else REPLY=${(mr:$2:: :)1}; fi
 }
 
-# Saves the limits of each logged-in home to the file limits of the folder $1,
-# one line for each, by name: name, percent and reset time of the session, then
-# of the week, then the time the value was saved, in seconds. The home named in
-# the file flag of $1 joins them, with empty values if it is not logged in. What
-# is missing or has another shape is empty, and so is a value saved for another
-# account: the key is internal to Claude Code, so no shape of it may stop cs. The
-# Codex and agy rows come last. The agy row holds five more fields for its
-# Claude/GPT pool, keeping just one tab stop. Replace the file atomically.
-_cs_limits() {
-  emulate -L zsh
-  local reader=${2:-$1/cs-limits.py}
-  local h j r REPLY flag empty=$'\t\t\t\t'
-  local -a files rows agents names bodies cache
-  local -A cached seen
-  local -i fd=0 reservefd=0 stream
-  local prog='
+# The jq definitions that read a .claude.json in REPLY. usage($id) gives the
+# percent and reset of the session, then of the week, then the time the value
+# was saved, in seconds. What is missing or has another shape is empty, and so
+# is a value saved for an account other than $id: the key is internal to
+# Claude Code, so no shape of it may stop cs.
+_cs_claude_jq() {
+  REPLY='
     def win: if type == "object" and (.utilization | type) == "number"
       then [(.utilization | [., 0] | max | [., 100] | min | floor),
         (try (.resets_at | sub("\\.[0-9]+"; "") | sub("\\+00:00$"; "Z") | fromdateiso8601) catch "")]
       else ["", ""] end;
+    def usage($id): (.cachedUsageUtilization | try .accountUuid catch null) as $saved
+      | (if $saved == null or $saved == $id then .cachedUsageUtilization else null end) as $c
+      | [($c | try .utilization.five_hour catch null | win),
+         ($c | try .utilization.seven_day catch null | win),
+         ($c | try (.fetchedAtMs | if type == "number" and . >= 0 and . <= now * 1000 then . / 1000 | floor else "" end) catch "")];'
+}
+
+# Saves the limits of each logged-in home to the file limits of the folder $1,
+# one line for each, by name: name, percent and reset time of the session, then
+# of the week, then the time the value was saved, in seconds. The home named in
+# the file flag of $1 joins them, with empty values if it is not logged in.
+# _cs_claude_jq reads the values. The Codex and agy rows come last. The agy row
+# holds five more fields for its Claude/GPT pool, keeping just one tab stop.
+# Replace the file atomically.
+_cs_limits() {
+  emulate -L zsh
+  local reader=${2:-$1/cs-limits.py}
+  local h j r REPLY flag empty=$'\t\t\t\t'
+  local -a files rows agents names bodies cache reply
+  local -A cached seen
+  local -i fd=0
+  local prog
+  _cs_claude_jq
+  prog=$REPLY'
     split("\u0000") | to_entries[] | (.key + 1) as $n | .value | fromjson? | objects
     | (try .oauthAccount.accountUuid catch null) as $id
     | select($id | type == "string" and . != "")
-    | (.cachedUsageUtilization | try .accountUuid catch null) as $saved
-    | (if $saved == null or $saved == $id then .cachedUsageUtilization else null end) as $c
-    | [$n, ($c | try .utilization.five_hour catch null | win),
-       ($c | try .utilization.seven_day catch null | win),
-       ($c | try (.fetchedAtMs | if type == "number" then . / 1000 | floor else "" end) catch "")]
-    | flatten | @tsv'
+    | [$n, usage($id)] | flatten | @tsv'
   [[ -e $1/flag ]] && flag=$(<$1/flag)
   # An agent flag selects its row without moving it ahead of Claude profiles.
   _cs_agent "$flag" && flag=
-  for h in codex codex-reserve agy; do _cs_agent $h && agents+=($h); done
+  _cs_codex_homes
+  for h in codex $reply agy; do _cs_agent $h && agents+=($h); done
   cache=(${XDG_CACHE_HOME:-$HOME/.cache}/cs-limits/*.json(N.[1]))
   if (( $#agents && $#cache && ${+commands[python3]} )) && [[ -f $reader ]]; then
     _cs_python
-    exec {fd}< <(command "$REPLY" -IS $reader read 2>/dev/null)
-    if (( ${agents[(Ie)codex-reserve]} )); then
-      exec {reservefd}< <(CODEX_HOME=$HOME/.codex-reserve command "$REPLY" -IS $reader read 2>/dev/null)
-    fi
+    exec {fd}< <(command "$REPLY" -IS $reader read ${(M)agents:#codex-*} 2>/dev/null)
   fi
   if (( ${+commands[jq]} )); then
     for h in $HOME/.claude(|-?*)(N-/) ${(M)flag:#/*}; do
@@ -441,19 +639,14 @@ _cs_limits() {
   fi
   # A home from a flag shows even when it is not logged in.
   [[ -n $flag ]] && rows+=("$flag"$'\t\t\t\t\t')
-  for stream in $fd $reservefd; do
-    (( stream )) || continue
-    for r in ${(f)"$(</dev/fd/$stream)"}; do
+  if (( fd )); then
+    for r in ${(f)"$(</dev/fd/$fd)"}; do
       h=${r%%$'\t'*}
-      if (( stream == reservefd )); then
-        [[ $h == codex ]] || continue
-        h=codex-reserve
-      fi
       r=${r//$'\t'-/$'\t'}
       cached[$h]=${r#*$'\t'}
     done
-    exec {stream}<&-
-  done
+    exec {fd}<&-
+  fi
   rows=(${(ou)rows})
   for h in $agents; do
     r=$h$'\t'${cached[$h]:-$empty}
@@ -465,11 +658,13 @@ _cs_limits() {
 
 # The line $1 of the limits file into the array f of the caller. Preserve
 # Claude's 0% after a reset. Other agents need a fresh reading for that window.
+# $2 names the tool of a line whose name does not, as for any Codex home.
 _cs_fields() {
   zmodload zsh/datetime
   local expired=0
   f=("${(@ps:\t:)1}")
-  if [[ -z $f[1] ]] || _cs_agent "$f[1]"; then expired=; fi
+  if [[ -n $2 ]]; then [[ $2 == claude ]] || expired=
+  elif [[ -z $f[1] ]] || _cs_agent "$f[1]"; then expired=; fi
   [[ -n $f[3] ]] && (( f[3] <= EPOCHSECONDS )) && f[2]=$expired f[3]=
   [[ -n $f[5] ]] && (( f[5] <= EPOCHSECONDS )) && f[4]=$expired f[5]=
   return 0
@@ -581,68 +776,77 @@ _cs_prompt() {
   REPLY="$name ❯ "
 }
 
-# Gets live limits for each listed home of the folder $1 of cs whose saved value
-# is older than 5 minutes or missing, one claude for each home at once: print
-# mode /usage costs no turn or API time and saves the value that _cs_limits reads.
-# No home is tried twice in 5 minutes, as the fetch can be rate limited and cs
-# opens in each new herdr pane: a stamp file for each home, touched before the
-# run, holds the time of the last attempt, and also stops two panes from
-# fetching at once. The Codex and agy helpers throttle their own requests.
-# Runs that end, or that the 20 second limit stops, then
-# update the limits, and through its socket fzf moves the preselection and
-# redraws only the preview and the prompt, so its cursor, query and list stay.
-# The preselection moves only with the prompt that shows it, so with no redraw
-# Enter still starts the profile shown. A failed run leaves the saved value, and
-# with no curl the new one shows at the next open. cs stops this job with a TERM; the trap only sets a
-# flag, so that each claude already started is in pids and is stopped too, with
-# a KILL 2 seconds later for one that ignores the TERM.
-_cs_refresh() {
+# The attempt stamp of the Claude profile $1 into REPLY, in the cache folder of
+# cs, whose mtime is the time of the last probe.
+_cs_stamp() {
+  REPLY=${XDG_CACHE_HOME:-$HOME/.cache}/cs/${1//\//%}
+}
+
+# Starts a probe of the account $2 of the tool $1 when its value, saved at the
+# time $3, is older than 5 minutes or missing, and adds its pid to pids of the
+# caller. The probe saves the value that _cs_limits and cs --list accounts read.
+# For Claude, $2 is the profile name: print mode /usage costs no turn or API
+# time. No home is tried twice in 5 minutes, as the fetch can be rate limited
+# and cs opens in each new herdr pane: a stamp file for each home, from
+# _cs_stamp, touched before the run, holds the time of the last attempt, and
+# also stops two panes from fetching at once. For Codex, agy and Grok, the
+# helper $4 throttles its own requests, and $2 is the Codex home, empty for
+# the one that cs inherits.
+_cs_probe() {
   emulate -L zsh
-  zmodload zsh/datetime zsh/zselect 2>/dev/null || return 0
-  zmodload -F zsh/stat b:zstat 2>/dev/null || return 0
-  local dir=$1 cache=${XDG_CACHE_HOME:-$HOME/.cache}/cs line name stamp pid sig previous REPLY
-  local -a f mtime run pids live
-  local -i stop redraw deadline
-  trap 'stop=1' TERM HUP INT
-  mkdir -p -- $cache && builtin cd -q -- $cache || return 0
-  for line in ${(f)"$(<$dir/limits)"}; do
-    (( stop )) && break
-    f=("${(@ps:\t:)line}")
-    name=$f[1]
-    if _cs_agent "$name"; then
-      # Both agy pools come from one read. Even if only the second has
-      # data, a fresh cache needs no helper to check the attempt stamp.
-      local fetched=${f[6]:-$f[11]}
-      [[ -n $fetched ]] && (( EPOCHSECONDS - fetched < 300 )) && continue
-      if (( ${+commands[python3]} )) && [[ -f $dir/cs-limits.py ]]; then
-        _cs_python
-        run=()
-        [[ $name == codex-reserve ]] && run=(env "CODEX_HOME=$HOME/.codex-reserve")
-        command $run "$REPLY" -IS $dir/cs-limits.py refresh ${name%-reserve} &
-        pids+=($!)
-      fi
-      continue
-    fi
-    [[ -n $f[6] ]] && (( EPOCHSECONDS - f[6] <= 300 )) && continue
-    stamp=$cache/${name//\//%}
-    zstat -A mtime +mtime -- $stamp 2>/dev/null && (( EPOCHSECONDS - mtime[1] < 300 )) && continue
-    touch -- $stamp || continue
-    # As Enter does: the default home needs the variable unset, not set to ~/.claude.
-    case $name in
-      default) run=(env -u CLAUDE_CONFIG_DIR) ;;
-      /*) run=(env "CLAUDE_CONFIG_DIR=$name") ;;
-      *) run=(env "CLAUDE_CONFIG_DIR=$HOME/.claude-$name") ;;
-    esac
-    # Run from the cache folder, which has no project settings or hooks. Claude
-    # Code keeps a folder in the home for each path it runs in, so the path stays.
-    [[ -n ${CS_STANDALONE-} ]] || run+=("CLAUDE_CODE_PLUGIN_CACHE_DIR=$HOME/.claude/plugins")
-    $run claude -p /usage --output-format json \
-      --no-session-persistence --model haiku --max-turns 1 --strict-mcp-config \
-      --mcp-config '{"mcpServers":{}}' --setting-sources project &
+  local tool=$1 name=$2 stamp lock REPLY
+  local -a run mtime
+  local -i claimed
+  if [[ $tool != claude ]]; then
+    [[ -n $3 ]] && (( EPOCHSECONDS - $3 < 300 )) && return 0
+    (( ${+commands[python3]} )) && [[ -f $4 ]] || return 0
+    _cs_python
+    [[ -n $name ]] && run=(env "CODEX_HOME=$name")
+    command $run "$REPLY" -IS $4 refresh $tool < /dev/null > /dev/null 2>&1 &
     pids+=($!)
-  done
-  (( $#pids )) || return 0
-  deadline=$(( EPOCHSECONDS + 20 ))
+    return 0
+  fi
+  [[ -n $3 ]] && (( EPOCHSECONDS - $3 <= 300 )) && return 0
+  _cs_stamp $name
+  stamp=$REPLY
+  # The lock makes the check and the touch one step, so that cs runs that start
+  # together probe the home once: a run that finds it held leaves the probe to
+  # the run that holds it.
+  zmodload zsh/system 2>/dev/null && : >> $stamp.lock &&
+    zsystem flock -t 0 -f lock -- $stamp.lock 2>/dev/null || return 0
+  zstat -A mtime +mtime -- $stamp 2>/dev/null && (( mtime[1] <= EPOCHSECONDS && EPOCHSECONDS - mtime[1] < 300 )) ||
+    { touch -- $stamp && claimed=1 }
+  zsystem flock -u $lock
+  (( claimed )) || return 0
+  # As Enter does: the default home needs the variable unset, not set to ~/.claude.
+  case $name in
+    default) run=(env -u CLAUDE_CONFIG_DIR) ;;
+    /*) run=(env "CLAUDE_CONFIG_DIR=$name") ;;
+    *) run=(env "CLAUDE_CONFIG_DIR=$HOME/.claude-$name") ;;
+  esac
+  # Run from the cache folder, which has no project settings or hooks. Claude
+  # Code keeps a folder in the home for each path it runs in, so the path stays.
+  [[ -n ${CS_STANDALONE-} ]] || run+=("CLAUDE_CODE_PLUGIN_CACHE_DIR=$HOME/.claude/plugins")
+  # Only the value that the run saves counts. Its output can hold private details.
+  $run claude -p /usage --output-format json \
+    --no-session-persistence --model haiku --max-turns 1 --strict-mcp-config \
+    --mcp-config '{"mcpServers":{}}' --setting-sources project < /dev/null > /dev/null 2>&1 &
+  pids+=($!)
+}
+
+# Waits for the probes in pids of the caller until they end or the 20 second
+# limit stops them, with a KILL 2 seconds later for one that ignores the TERM.
+# The stop flag of the caller, which its trap sets, stops them at once. With
+# the folder $1 of a picker, runs that end update its limits, and through its
+# socket fzf moves the preselection and redraws only the preview and the
+# prompt, so its cursor, query and list stay. The preselection moves only with
+# the prompt that shows it, so with no redraw Enter still starts the profile
+# shown. With no curl the new value shows at the next open.
+_cs_await() {
+  emulate -L zsh
+  local dir=$1 pid sig previous
+  local -a live
+  local -i redraw deadline=$(( EPOCHSECONDS + 20 ))
   while (( ($#pids || redraw) && ! stop )); do
     if (( $#pids && EPOCHSECONDS >= deadline )); then
       kill -${sig:-TERM} $pids 2>/dev/null
@@ -654,7 +858,7 @@ _cs_refresh() {
     for pid in $pids; kill -0 $pid 2>/dev/null && live+=($pid)
     # Publish completed probes without waiting for the slowest. A fast one
     # can finish before fzf starts listening, so retry while polling the rest.
-    if (( $#live < $#pids && ! stop && ${+commands[curl]} )); then
+    if [[ -n $dir ]] && (( $#live < $#pids && ! stop && ${+commands[curl]} )); then
       previous=$(<$dir/limits)
       _cs_limits $dir
       # refresh-preview returns the user to the top even if nothing changed.
@@ -668,10 +872,42 @@ _cs_refresh() {
   done
   if (( stop && $#pids )); then
     kill $pids 2>/dev/null
-    : > $dir/ended
+    [[ -n $dir ]] && : > $dir/ended
     zselect -t 200
     kill -KILL $pids 2>/dev/null
   fi
+}
+
+# Gets live limits for each listed home of the folder $1 of cs whose saved value
+# is older than 5 minutes or missing, one probe for each home at once, as
+# _cs_probe starts them and _cs_await publishes them. A failed run leaves the
+# saved value. cs stops this job with a TERM; the trap only sets a flag, so
+# that each probe already started is in pids and is stopped too.
+_cs_refresh() {
+  emulate -L zsh
+  zmodload zsh/datetime zsh/zselect 2>/dev/null || return 0
+  zmodload -F zsh/stat b:zstat 2>/dev/null || return 0
+  local dir=$1 cache=${XDG_CACHE_HOME:-$HOME/.cache}/cs line name home
+  local -a f pids
+  local -i stop
+  trap 'stop=1' TERM HUP INT
+  mkdir -p -- $cache && builtin cd -q -- $cache || return 0
+  for line in ${(f)"$(<$dir/limits)"}; do
+    (( stop )) && break
+    f=("${(@ps:\t:)line}")
+    name=$f[1]
+    if _cs_agent "$name"; then
+      home=
+      [[ $name == codex-?* ]] && home=$HOME/.$name
+      # Both agy pools come from one read. Even if only the second has
+      # data, a fresh cache needs no helper to check the attempt stamp.
+      _cs_probe ${name%%-*} "$home" "${f[6]:-$f[11]}" $dir/cs-limits.py
+    else
+      _cs_probe claude "$name" "$f[6]"
+    fi
+  done
+  (( $#pids )) || return 0
+  _cs_await $dir
 }
 
 # $1 seconds in short form, in REPLY: 40m, 6h, 1d or 1d 1h.
@@ -1288,6 +1524,7 @@ _cs_key() {
 if [[ $ZSH_EVAL_CONTEXT == toplevel ]]; then
   case $1 in
     profiles) _cs_list_profiles "$2" ;;
+    accounts) _cs_list_accounts "$2" ;;
     repos) _cs_list_repos ;;
     pin|unpin) _cs_change_pin "$@" && print -rC1 -- $reply ;;
     sessions) _cs_rows "$PWD" sessions "" "${(M)2:#/*}" "$PWD" < /dev/null ;;

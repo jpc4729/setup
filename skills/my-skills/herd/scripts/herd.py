@@ -2,9 +2,11 @@
 """Start, check, message, wait for and stop the hc workers of one herd run.
 
 A run is a folder with a `logs/` folder. Its workers are the children of the
-caller's hc terminal that have the label `herd=<resolved run folder>`: hc
-keeps the labels, so this script keeps no file. Standard library only. Prints one JSON line, or
-`{"error": ...}` on stderr with exit code 1.
+caller's hc terminal that have the label `herd=<resolved run folder>`, and
+the label `name` is a worker's task name: hc keeps the labels, so this script
+keeps no file. The hc name of a worker adds a hash of its run, as two runs can
+each have a worker of the same task name. Standard library only. Prints one
+JSON line, or `{"error": ...}` on stderr with exit code 1.
 
 Usage:
   herd.py start --run DIR --name NAME --template TOOL-ROLE
@@ -12,24 +14,37 @@ Usage:
   herd.py status --run DIR                 the run's workers and their reports
   herd.py send --run DIR NAME TEXT         move the report aside, then message
   herd.py wait --run DIR [--timeout N]     the next news of a child, then status
-  herd.py stop --run DIR [NAME ...]        end and remove the run's workers
+  herd.py stop --run DIR [--force] [NAME ...]
+                                           end and remove the run's workers
+  herd.py clean --run DIR                  delete a run folder with no live worker
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
 import shlex
+import shutil
 import subprocess as sp
 import sys
 import threading
 from pathlib import Path
 
 TOOLS = ("claude", "codex", "grok")
+# hc allows 32 characters in a name, and the hc name adds `-` and the run hash.
+RUN_HASH_LENGTH = 6
+NAME_LENGTH = 32 - 1 - RUN_HASH_LENGTH
+# Workers started before the run hash was added can use all 32 characters.
 NAME = re.compile(r"[a-z0-9_-]{1,32}")
 RUN_ID = re.compile(r"[A-Za-z0-9._-]+")
-# A model or an effort goes into a label and a shell line.
+# A model or an effort goes into a label.
 CHOICE = re.compile(r"[A-Za-z0-9._:/\[\]-]{1,64}")
+# hc runs a worker in its core's environment, where these pick another account
+# than the default one that the herd uses.
+ACCOUNT_VARIABLES = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME"}
+# The only model of Codex workers, which their templates pin.
+CODEX_MODEL = "gpt-6.3-astra"
 MODEL_ARGS = {
     "claude": ("--model", "{}"),
     "grok": ("-m", "{}"),
@@ -43,10 +58,19 @@ EFFORT_ARGS = {
 # Codex, or a tool that is not known, gets the notes of hc and the worker's send.
 QUIET_APPS = {"claude-code", "claude", "grok"}
 QUIET_PROGRAMS = {"claude", "grok"}
+# The lines of the Codex trust levels, read without tomllib.
+PROJECT_TABLE = re.compile(r'\[projects\.("(?:[^"\\]|\\.)*")\]')
+TRUST_LEVEL = re.compile(r'trust_level\s*=\s*"([^"\\]*)"')
 WAIT_SECONDS = 1800
 SNAPSHOT_SECONDS = 15
 REPORT_CLIP = 300
 STOPPED = ("done", "idle")
+# `scratch` makes run folders here. /tmp is /private/tmp on macOS.
+RUN_ROOTS = (Path("/tmp/agents"), Path("/private/tmp/agents"))
+WORKER_NOTE = (
+    "a worker cannot start workers. Do the work yourself, or name it in your"
+    " report for the coordinator"
+)
 
 
 def fail(message):
@@ -69,6 +93,10 @@ def said(done):
 
 class Refused(ValueError):
     """hc rejected the request before delivery."""
+
+
+class SnapshotError(ValueError):
+    """hc events did not return a valid terminal snapshot."""
 
 
 def hc_json(*args, check=True):
@@ -104,11 +132,26 @@ def coordinator():
     return address
 
 
-def report_mode(address):
-    """quiet or send, from the tool that runs in the coordinator's terminal."""
+def refuse_worker():
+    """Fail in a worker, which Claude workers mark with HERD_WORKER."""
+    if os.environ.get("HERD_WORKER"):
+        fail(f"HERD_WORKER is set, so this is a herd worker: {WORKER_NOTE}")
+
+
+def coordinator_terminal(address):
+    """The caller's live hc terminal. Fail if it is a worker, which every tool's
+    worker is, as start labels its terminal with its run."""
     info = hc_json("get", address, "--json")
     if info.get("state") != "live" or info.get("address") != address:
         fail(f"not a live coordinator: {address}")
+    labels = info.get("labels")
+    if isinstance(labels, dict) and "herd" in labels:
+        fail(f"{address} is a worker of the herd run {labels['herd']}: {WORKER_NOTE}")
+    return info
+
+
+def report_mode(info):
+    """quiet or send, from the tool that runs in the coordinator's terminal."""
     status = info.get("status")
     app = status.get("app") if isinstance(status, dict) else None
     argv = (info.get("foreground") or {}).get("argv") or [""]
@@ -141,24 +184,160 @@ def choice(kind, value):
     return value
 
 
-def shell_args(pattern, value):
-    return [shlex.quote(part.format(value)) for part in pattern]
+def fill(pattern, value):
+    return [part.format(value) for part in pattern]
 
 
-def direct_line(tool, command, model, effort, message):
+def worker_argv(tool, command, model, effort, message):
     """The template's command with a model, an effort and the first message.
 
-    hc cannot change a template's command for one run, so the worker starts as
-    a program, and hc pastes no template text.
+    hc runs a template's command in `sh` and then names the program `sh`, and
+    a trust screen or an announcement can take a first message that hc pastes.
+    So the worker starts as a program with its first message as an argument,
+    and the argv starts with the tool, which hc names the program by.
     """
-    words = [command]
-    # The Codex templates already pin the only permitted model.
+    words = shlex.split(command)
+    # The Codex template already pins its model.
     if model and tool != "codex":
-        words += shell_args(MODEL_ARGS[tool], model)
+        words += fill(MODEL_ARGS[tool], model)
     if effort:
-        words += shell_args(EFFORT_ARGS[tool], effort)
-    words.append(shlex.quote(message))
-    return " ".join(words)
+        words += fill(EFFORT_ARGS[tool], effort)
+    return [*words, message]
+
+
+def check_core_account(tool):
+    """Fail if hc's core environment would start the tool on another account.
+
+    `hc run` takes no environment, and a template that changes it with `env`
+    would give hc the program name `env`.
+    """
+    variable = ACCOUNT_VARIABLES.get(tool)
+    if not variable:
+        return
+    found = hc_json("exec", "--json", "--", "printenv", variable)
+    if found.get("code") == 0:
+        fail(
+            f"hc's core sets {variable}, so a {tool} worker would not use the"
+            f" default account: start the hc core from a shell without {variable}"
+        )
+    if found.get("code") != 1:
+        raise ValueError(f"hc exec printenv {variable} failed: {found}")
+
+
+def git_roots(cwd):
+    """The git root of the cwd and that of its main checkout, or () outside git.
+
+    The main checkout of a worktree holds their common `.git` folder.
+    """
+    found = sp.run(
+        ["git", "-C", str(cwd), "rev-parse", "--path-format=absolute"]
+        + ["--git-common-dir", "--show-toplevel"],
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+    if found.returncode != 0:
+        return ()
+    common, top = (Path(line) for line in found.stdout.splitlines())
+    return top, common.parent if common.name == ".git" else top
+
+
+def projects_of(config):
+    """The tool's settings by folder, with real paths, as /tmp is /private/tmp."""
+    projects = config.get("projects")
+    if not isinstance(projects, dict):
+        return {}
+    return {
+        os.path.realpath(folder): project
+        for folder, project in projects.items()
+        if isinstance(project, dict)
+    }
+
+
+def claude_trust_gap(config, cwd, roots):
+    """Claude Code keys a folder by its main checkout, and it does not ask in a
+    folder below a trusted one."""
+    projects = projects_of(config)
+    if any(
+        projects.get(os.path.realpath(path), {}).get("hasTrustDialogAccepted") is True
+        for folder in (cwd, *roots)
+        for path in (folder, *folder.parents)
+    ):
+        return None
+    return roots[-1] if roots else cwd
+
+
+def codex_trust_gap(config, cwd, roots):
+    """Codex takes the trust level of the first of the cwd, its git root and
+    its main checkout that has one."""
+    projects = projects_of(config)
+    for folder in (cwd, *roots):
+        level = projects.get(os.path.realpath(folder), {}).get("trust_level")
+        if level is not None:
+            return None if level == "trusted" else folder
+    return roots[-1] if roots else cwd
+
+
+def read_toml(text):
+    """Parse TOML. On macOS's Python 3.9 without tomllib, read only the trust
+    levels that codex_trust_gap needs."""
+    try:
+        import tomllib
+    except ImportError:
+        return read_codex_trust(text)
+    return tomllib.loads(text)
+
+
+def read_codex_trust(text):
+    """The `[projects."<path>"]` tables and their `trust_level` lines, in the
+    form that Codex writes them, in the shape that tomllib gives."""
+    projects, table = {}, None
+    for line in text.splitlines():
+        line = line.strip()
+        if line.startswith("["):
+            header = PROJECT_TABLE.fullmatch(line)
+            # A TOML basic string escapes as a JSON string does.
+            table = projects.setdefault(json.loads(header[1]), {}) if header else None
+        elif table is not None and (level := TRUST_LEVEL.fullmatch(line)):
+            table["trust_level"] = level[1]
+    return {"projects": projects}
+
+
+# Each tool's trust file, parser and lookup of the folder that needs trust.
+# Grok trusts its folder by the `--trust` of its templates.
+TRUST = {
+    "claude": (".claude.json", json.loads, claude_trust_gap),
+    "codex": (".codex/config.toml", read_toml, codex_trust_gap),
+}
+
+
+def untrusted(tool, cwd):
+    """None if the tool trusts the cwd, else the folder to trust, its file and a note.
+
+    A trust screen would take the first message, and only the user may answer it.
+    """
+    name, parse, trust_gap = TRUST[tool]
+    path = Path.home() / name
+    note = ""
+    try:
+        config = parse(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        config = {}
+    except (OSError, ValueError) as error:
+        # The tool can be writing the file.
+        config = {}
+        note = f"{path} cannot be read ({error}): retry, or "
+    folder = trust_gap(config if isinstance(config, dict) else {}, cwd, git_roots(cwd))
+    if folder is None:
+        return None
+    note += f"ask the user to start {tool} in {folder} once and trust it"
+    return folder, path, note
+
+
+def hc_name(folder, name):
+    """The task name and a hash of the run, unique among the runs' workers."""
+    run_hash = hashlib.sha256(str(folder).encode()).hexdigest()[:RUN_HASH_LENGTH]
+    return f"{name}-{run_hash}"
 
 
 def move_aside(report):
@@ -205,14 +384,15 @@ def deliver(report, command, *args):
 
 
 def start(args):
+    refuse_worker()
     folder = run_folder(args.run)
     logs = folder / "logs"
-    if not NAME.fullmatch(args.name):
-        fail(f"the name is not 1 to 32 of a-z 0-9 - _: {args.name}")
+    if len(args.name) > NAME_LENGTH or not NAME.fullmatch(args.name):
+        fail(f"the name is not 1 to {NAME_LENGTH} of a-z 0-9 - _: {args.name}")
     tool, role, command, body = read_template(args.template)
     model, effort = choice("model", args.model), choice("effort", args.effort)
-    if tool == "codex" and model and model != "gpt-6.3-astra":
-        fail("Codex workers and reviewers require gpt-6.3-astra")
+    if tool == "codex" and model and model != CODEX_MODEL:
+        fail(f"Codex workers and reviewers require {CODEX_MODEL}")
     cwd = Path(args.cwd).resolve()
     if not cwd.is_dir():
         fail(f"the cwd does not exist: {cwd}")
@@ -220,24 +400,32 @@ def start(args):
     if not brief.is_file():
         fail(f"write the brief first: {brief}")
     address = coordinator()
-    mode = report_mode(address)
+    mode = report_mode(coordinator_terminal(address))
+    if tool in TRUST and (gap := untrusted(tool, cwd)):
+        folder_to_trust, trust_file, note = gap
+        return {
+            "name": args.name,
+            "template": args.template,
+            "started": False,
+            "trusted": False,
+            "folder": str(folder_to_trust),
+            "trust_file": str(trust_file),
+            "note": note,
+        }, 1
+    check_core_account(tool)
 
     task = f"Brief: {brief}. Report: {report}. Coordinator: {address}. Mode: {mode}."
-    labels = [f"herd={folder}", f"tool={tool}", f"role={role}"]
+    labels = [f"herd={folder}", f"name={args.name}", f"tool={tool}", f"role={role}"]
     if model:
         labels.append(f"model={model}")
-    options = ["--name", args.name, "--cwd", str(cwd)]
+    options = ["--name", hc_name(folder, args.name), "--cwd", str(cwd)]
     if mode == "quiet":
         options.insert(0, "--no-notify")
     for label in labels:
         options += ["--label", label]
-    direct = bool(model or effort)
-    if direct:
-        line = direct_line(tool, command, model, effort, f"{body}\n\n{task}")
-        launch = ["--", "sh", "-c", line]
-    else:
-        launch = [args.template, task]
-    started, moved = deliver(report, "run", "--bg", "--json", *options, *launch)
+    message = f"{body}\n\n{task}"
+    argv = worker_argv(tool, command, model, effort, message)
+    started, moved = deliver(report, "run", "--bg", "--json", *options, "--", *argv)
 
     result = {
         "name": args.name,
@@ -246,33 +434,20 @@ def start(args):
         "model": model,
         "effort": effort,
         "mode": mode,
-        "launch": "direct" if direct else "template",
         "brief": str(brief),
         "report": str(report),
         "moved": moved,
     }
-    if direct:
-        result["sent"] = True
-        result["note"] = (
-            "the first message is an argument of the program: hc sent nothing"
-        )
-    else:
-        first = started.get("first_message") or {}
-        result["sent"] = first.get("sent") is True
-        result["reason"] = first.get("reason")
     return result, 0
 
 
-def snapshot(folder):
-    """The caller's children in this run, live and finished.
+def events_snapshot(*filters):
+    """The terminals, live and finished, that pass hc's filters, with their labels.
 
     `hc events` prints one line with all terminals and then never ends. It
     takes no news from the coordinator, which `hc get` and `hc read` do.
-    Another coordinator can use the same folder, so also check the parent.
     """
-    parent = coordinator()
-    label = f"herd={folder}"
-    command = ["hc", "events", "--json", "--label", label, "--children-of", parent]
+    command = ["hc", "events", "--json", *filters]
     stream = sp.Popen(command, stdout=sp.PIPE, stderr=sp.PIPE, text=True)
     timer = threading.Timer(SNAPSHOT_SECONDS, stream.kill)
     timer.start()
@@ -285,17 +460,32 @@ def snapshot(folder):
     try:
         terminals = json.loads(line)["terminals"]
     except (ValueError, KeyError, TypeError):
-        fail(f"hc events gave no snapshot: {(errors.strip() or line.strip())[:1000]}")
+        detail = (errors.strip() or line.strip())[:1000]
+        raise SnapshotError(f"hc events gave no snapshot: {detail}")
     if not isinstance(terminals, list):
-        fail("hc events snapshot has no terminal list")
-    workers = []
+        raise SnapshotError("hc events snapshot has no terminal list")
     for t in terminals:
         if not isinstance(t, dict) or not isinstance(t.get("labels", {}), dict):
-            fail("invalid terminal in hc events snapshot")
+            raise SnapshotError("invalid terminal in hc events snapshot")
+    return terminals
+
+
+def snapshot(folder):
+    """The caller's children in this run, live and finished.
+
+    Another coordinator can use the same folder, so also check the parent.
+    """
+    parent = coordinator()
+    label = f"herd={folder}"
+    workers = []
+    for t in events_snapshot("--label", label, "--children-of", parent):
         if t.get("labels", {}).get("herd") != str(folder) or t.get("parent") != parent:
             continue
         if not isinstance(t.get("address"), str) or not t["address"]:
-            fail("missing worker address in hc events snapshot")
+            raise SnapshotError("missing worker address in hc events snapshot")
+        name = task_name(t)
+        if not isinstance(name, str) or not NAME.fullmatch(name):
+            raise SnapshotError("invalid worker name in hc events snapshot")
         workers.append(t)
     return workers
 
@@ -308,14 +498,28 @@ def first_line(path):
         return None
 
 
+def task_name(terminal):
+    # Before run hashes, hc's terminal name was the task name.
+    return terminal["labels"].get("name", terminal.get("name"))
+
+
+def turn_status(terminal):
+    """The worker's status, such as working, blocked, done or idle."""
+    status = terminal.get("status")
+    return status.get("state") if isinstance(status, dict) else status
+
+
+def turn_ended(terminal):
+    # Direct launches can be idle before the first turn starts.
+    return turn_status(terminal) in STOPPED and bool(terminal.get("turn"))
+
+
 def worker(terminal, logs):
     labels = terminal["labels"]
-    name = terminal.get("name")
+    name = task_name(terminal)
     report = logs / f"{name}.report.md"
     exists = report.is_file()
-    status = terminal.get("status")
-    if isinstance(status, dict):
-        status = status.get("state")
+    status = turn_status(terminal)
     return {
         "name": name,
         "terminal": terminal.get("address"),
@@ -328,8 +532,7 @@ def worker(terminal, logs):
         "exit_code": terminal.get("exit_code"),
         "report": first_line(report),
         "report_exists": exists,
-        # Before its first turn a worker can be idle with no report yet.
-        "needs_report": status in STOPPED and bool(terminal.get("turn")) and not exists,
+        "needs_report": turn_ended(terminal) and not exists,
     }
 
 
@@ -347,10 +550,12 @@ def send(args):
     live = [
         t
         for t in snapshot(folder)
-        if t.get("name") == args.name and t.get("state") == "live"
+        if task_name(t) == args.name and t.get("state") == "live"
     ]
     if not live:
         fail(f"not a live worker of run {folder}: {args.name}")
+    if len(live) > 1:
+        fail(f"more than one live worker of run {folder}: {args.name}")
     address = live[0]["address"]
     report = folder / "logs" / f"{args.name}.report.md"
     # `--` lets the text start with a dash.
@@ -369,6 +574,21 @@ def send(args):
     return result, 0
 
 
+def no_news(child):
+    """Whether a child in an hc wait result carries no news.
+
+    After a timeout hc lists each live child as `running`. A direct launch has
+    no launch task, so its idle prompt at startup also ends the wait.
+    """
+    if child.get("reason") == "running":
+        return True
+    return (
+        child.get("reason") == "status"
+        and child.get("status") == "idle"
+        and child.get("turn") == 0
+    )
+
+
 def wait(args):
     """One `hc wait`, with no loop: the coordinator starts it again."""
     folder = run_folder(args.run)
@@ -385,15 +605,29 @@ def wait(args):
         news.get("reason") not in ("children", "message", "timeout")
         or not isinstance(news.get("children"), list)
         or any(
-            not isinstance(c, dict) or not c.get("terminal") for c in news["children"]
+            not isinstance(c, dict)
+            or not isinstance(c.get("terminal"), str)
+            or not c["terminal"]
+            for c in news["children"]
         )
     ):
         fail(f"invalid hc wait result: {news}")
-    current = run_status(folder)
     # hc waits on all children. A worker can start or exit during the wait.
     addresses = {t["address"] for t in before}
-    addresses.update(w["terminal"] for w in current["workers"])
-    news["children"] = [c for c in news["children"] if c.get("terminal") in addresses]
+    try:
+        current = run_status(folder)
+    except (OSError, ValueError) as error:
+        # The wait already consumed the news. Return it even if status failed.
+        current = None
+        failure = str(error)
+    else:
+        addresses.update(w["terminal"] for w in current["workers"])
+    children = [c for c in news["children"] if not no_news(c)]
+    news["children"] = [c for c in children if c["terminal"] in addresses]
+    # hc gives news once, so the news of the caller's other children goes back too.
+    news["other"] = [c for c in children if c["terminal"] not in addresses]
+    if current is None:
+        return {"wait": news, "status": None, "error": failure}, 1
     if (
         news["reason"] in ("timeout", "children")
         and not news["children"]
@@ -405,7 +639,7 @@ def wait(args):
 
 def stop_one(terminal):
     address = terminal["address"]
-    result = {"name": terminal.get("name"), "terminal": address, "removed": True}
+    result = {"name": task_name(terminal), "terminal": address, "removed": True}
     # A failed kill shows in the rm, which removes only a finished terminal.
     if terminal.get("state") == "live":
         hc("kill", address, "--json")
@@ -419,13 +653,72 @@ def stop(args):
     folder = run_folder(args.run)
     terminals = snapshot(folder)
     if args.names:
-        unknown = sorted(set(args.names) - {t.get("name") for t in terminals})
+        unknown = sorted(set(args.names) - {task_name(t) for t in terminals})
         if unknown:
             fail(f"not a worker of run {folder}: {', '.join(unknown)}")
-        terminals = [t for t in terminals if t.get("name") in args.names]
+        terminals = [t for t in terminals if task_name(t) in args.names]
+    mid_turn = [
+        f"{task_name(t)} ({turn_status(t) or 'no status'})"
+        for t in terminals
+        if t.get("state") == "live" and not turn_ended(t)
+    ]
+    if mid_turn and not args.force:
+        fail(
+            f"the turn of {', '.join(mid_turn)} has not ended, and a worker can"
+            " write its report before its last message: wait for the turn to end,"
+            " or pass --force to stop it anyway"
+        )
     stopped = [stop_one(terminal) for terminal in terminals]
     failed = any(not row["removed"] for row in stopped)
     return {"run": folder.name, "stopped": stopped}, 1 if failed else 0
+
+
+def holds(folder, run):
+    """Whether the folder is the run folder or holds it, also when the path of
+    either differs in case, on a disk that ignores it."""
+    if not isinstance(run, str) or not os.path.isabs(run):
+        return False
+    path = Path(run)
+    return any(
+        place == folder or (place.exists() and os.path.samefile(place, folder))
+        for place in (path, *path.parents)
+    )
+
+
+def clean(args):
+    """Delete the run folder, as Codex runs `rm` only with the user's approval.
+
+    Only a folder made by scratch herd-<slug> that no live worker uses.
+    """
+    given = Path(args.run)
+    folder = run_folder(args.run)
+    blocked = []
+    if given.is_symlink():
+        blocked.append(f"the run folder is a symlink: {given}")
+    root = given.parent.parent.parent
+    if (
+        root not in RUN_ROOTS
+        or folder != root.parent.resolve() / "agents" / given.relative_to(root)
+        or not re.fullmatch(r"herd-[A-Za-z0-9._-]+\.[A-Za-z0-9]{6}", given.name)
+    ):
+        blocked.append(
+            f"expected the original scratch herd-<slug> path under /tmp/agents: {given}"
+        )
+    ledger = folder / "logs/run.md"
+    if not ledger.is_file() or ledger.is_symlink() or ledger.parent.is_symlink():
+        blocked.append("the run must have its own logs/run.md ledger")
+    # hc ls gives no labels, and its label filter matches only the exact path.
+    blocked += [
+        f"{t.get('address')} has not confirmed it finished the run"
+        for t in events_snapshot()
+        if t.get("state") != "finished"
+        and holds(folder, t.get("labels", {}).get("herd"))
+    ]
+    result = {"run": folder.name, "folder": str(folder), "removed": not blocked}
+    if blocked:
+        return {**result, "blockers": blocked}, 1
+    shutil.rmtree(folder)
+    return result, 0
 
 
 def main():
@@ -450,8 +743,13 @@ def main():
     wait_cmd.set_defaults(run_command=wait)
     stop_cmd = commands.add_parser("stop")
     stop_cmd.add_argument("names", nargs="*", help="only these workers")
+    stop_cmd.add_argument(
+        "--force", action="store_true", help="also stop workers mid-turn"
+    )
     stop_cmd.set_defaults(run_command=stop)
-    for command in (start_cmd, status_cmd, send_cmd, wait_cmd, stop_cmd):
+    clean_cmd = commands.add_parser("clean")
+    clean_cmd.set_defaults(run_command=clean)
+    for command in (start_cmd, status_cmd, send_cmd, wait_cmd, stop_cmd, clean_cmd):
         command.add_argument("--run", required=True, help="the run folder")
     args = parser.parse_args()
     try:

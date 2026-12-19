@@ -44,8 +44,13 @@ GIT_EDITOR = "true"
 GIT_MERGE_AUTOEDIT = "no"
 GIT_SEQUENCE_EDITOR = "true"
 
+# Startup tips and recap announcements would take a worker's first message.
+# recap_2026_seen is undocumented: it marks the recap announcement as shown
+# (codex-rs/tui/src/recap/mod.rs at rust-v0.179.0).
 [tui]
 show_tooltips = false
+auto_recap = false
+recap_2026_seen = true
 sidebar_width_percent = 41
 status_line = [
   "current-dir",

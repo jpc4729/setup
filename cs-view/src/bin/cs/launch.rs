@@ -26,22 +26,21 @@ impl Cs {
     }
 
     fn codex(&self, owner: &str) -> Result<Command> {
-        let mut cmd = match owner {
-            "codex" => child("codex"),
-            "codex-reserve" => {
-                ensure!(
-                    cli::reserve_ready(&self.home),
-                    "codex-reserve is no longer available."
-                );
-                if self.cd_file.is_some() {
-                    let mut cmd = child("codex");
-                    cmd.env("CODEX_HOME", self.home.join(".codex-reserve"));
-                    cmd
-                } else {
-                    child(self.dir.join("codex-reserve"))
-                }
+        let mut cmd = if owner == "codex" {
+            child("codex")
+        } else {
+            let home = cli::codex_home(&self.home, owner).context("unknown Codex account")?;
+            ensure!(
+                cli::codex_ready(&self.home, owner),
+                "{owner} is no longer available."
+            );
+            if owner == "codex-reserve" && self.cd_file.is_none() {
+                child(self.dir.join("codex-reserve"))
+            } else {
+                let mut cmd = child("codex");
+                cmd.env("CODEX_HOME", home);
+                cmd
             }
-            _ => bail!("unknown Codex account"),
         };
         if env_set("HERDR_ENV") || env_set("HC_TERMINAL_ID") {
             cmd.arg("--no-daemon");
@@ -101,14 +100,14 @@ impl Cs {
         }
     }
 
-    // Never let a lost reserve login turn a choice into a Claude destination.
+    // Never let a lost Codex login turn a choice into a Claude destination.
     // The transcript copy would create a new Claude home.
     fn is_agent(&self, profile: &str) -> Result<bool> {
         let agent = cli::agent(&self.home, profile);
-        if profile == "codex-reserve" && !agent {
+        if profile.starts_with("codex-") && !agent {
             ensure!(
-                self.home.join(".claude-codex-reserve").is_dir(),
-                "codex-reserve is no longer available."
+                self.home.join(format!(".claude-{profile}")).is_dir(),
+                "{profile} is no longer available."
             );
         }
         Ok(agent)

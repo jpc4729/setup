@@ -1,6 +1,6 @@
 ---
 description: Grok reviewer agent for the herd skill. Its task names a brief file, a report file and the coordinator.
-command: grok --deny 'Bash(hc run:*)'
+command: grok --trust --deny 'Bash(hc run:*)' --deny 'Bash(quiet hc run:*)' --deny 'Bash(* hc run*)' --deny 'Bash(*/hc run*)' --deny 'Bash(*(hc run*)' --deny 'Bash(*`hc run*)' --deny 'Bash(*herd.py start*)'
 ---
 Your role is the Grok `reviewer` agent: read `~/.grok/agents/reviewer.md` and follow its instructions.
 
@@ -10,6 +10,7 @@ The task at the end of this message names your brief file, your report file, the
 
 - Read the brief first, then do its task as your role says.
 - Other workers edit other files in this folder at the same time. Leave each change that you did not make.
+- Run formatters and fixers only on the files that you own. Change a lockfile or a generated file only when the brief names it.
 - Start no agent with `hc run` or with an agent CLI such as `claude` or `codex`.
 - Never ask with a question tool or a dialog, as nobody sees it. Put the question in your report, and report.
 - Do not wait for CI or another long job before you report. Report what you have and what still runs.

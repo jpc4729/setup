@@ -93,13 +93,13 @@ fn clear_logos(tmp: &Path) -> Result<()> {
     Ok(())
 }
 
-// Resolve the inherited home once. A reserve alias can disappear while fzf is
-// open, and every process that lists or starts primary Codex must agree.
+// Resolve the inherited home once. An alias of another account can disappear
+// while fzf is open, and every process that lists or starts primary Codex must agree.
 fn child(program: impl AsRef<OsStr>) -> Command {
     static PRIMARY: LazyLock<Option<PathBuf>> = LazyLock::new(|| {
         let home = PathBuf::from(env::var_os("HOME")?);
         let inherited = PathBuf::from(env::var_os("CODEX_HOME").filter(|v| !v.is_empty())?);
-        cli::inherited_reserve(&home, &inherited).then(|| home.join(".codex"))
+        cli::inherited_account(&home, &inherited).then(|| home.join(".codex"))
     });
     let mut cmd = Command::new(program);
     cmd.env_remove("CS_HELPERS")
@@ -155,9 +155,9 @@ fn saved(sessions: &[u8], target: &str, chosen: &str) -> Option<picker::Selectio
         let [kind, found, _, owner, _, folder, _] = fields[..] else {
             return None;
         };
-        // Both Codex accounts can own one thread ID, so a chosen account picks its own.
+        // Each Codex account can own one thread ID, so a chosen account picks its own.
         let account =
-            kind != "x" || !matches!(chosen, "codex" | "codex-reserve") || owner == chosen;
+            kind != "x" || !(chosen == "codex" || chosen.starts_with("codex-")) || owner == chosen;
         (found == target && account).then(|| picker::Selection {
             key: String::new(),
             kind: kind.to_owned(),
@@ -189,6 +189,13 @@ impl Cs {
     fn run(&self, args: Args) -> Result<ExitCode> {
         let (layout, info) = match args.mode {
             Mode::Profiles => return exec(self.data("profiles").arg(args.chosen)),
+            Mode::Accounts { refresh } => {
+                let mut cmd = self.data("accounts");
+                if refresh {
+                    cmd.arg("--refresh");
+                }
+                return exec(&mut cmd);
+            }
             Mode::Repos => return exec(&mut self.data("repos")),
             Mode::Sessions => return exec(self.data("sessions").arg(args.chosen)),
             Mode::Start(id) => {
@@ -278,10 +285,11 @@ fn session_finds_only_the_entire_target_with_its_owner_and_folder() {
 }
 
 #[test]
-fn session_of_both_codex_accounts_goes_to_the_chosen_one() {
+fn session_of_several_codex_accounts_goes_to_the_chosen_one() {
     let sessions = b"x\t0194\tcodex\tcodex\t1h\t/w\tAudit\n\
-        x\t0194\tcodex\tcodex-reserve\t2h\t/w\tAudit\n";
-    for owner in ["codex", "codex-reserve"] {
+        x\t0194\tcodex\tcodex-reserve\t2h\t/w\tAudit\n\
+        x\t0194\tcodex\tcodex-team\t3h\t/w\tAudit\n";
+    for owner in ["codex", "codex-reserve", "codex-team"] {
         assert_eq!(saved(sessions, "0194", owner).unwrap().owner, owner);
     }
     assert_eq!(saved(sessions, "0194", "").unwrap().owner, "codex");

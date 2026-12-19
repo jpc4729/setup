@@ -68,53 +68,31 @@ codex_requirements() {
   fi
 }
 
-codex_reserve() (
-  local primary="$HOME/.codex" reserve="$HOME/.codex-reserve" name target dest link stamp backup n
-  local shared=(AGENTS.md agents rules requirements.toml hooks.json mcp-oauth-locks)
-  source "$repo/bin/codex-reserve"
-  _codex_reserve_safe
-  # Check before rsync can replace a primary link or mkdir can follow it.
-  for name in "${shared[@]}"; do
-    target="$primary/$name"
-    while [[ -L "$target" ]]; do
-      dest="$(readlink "$target")"
-      while [[ "$dest" == ?*/ ]]; do dest="${dest%/}"; done
-      [[ "$dest" == /* ]] || dest="${target%/*}/$dest"
-      if [[ ! -e "$target" || ("${dest%/*}" -ef "$reserve" && "${dest##*/}" == "$name") ]]; then
-        echo "install.sh: check the primary link at $primary/$name before sharing it with $reserve" >&2
-        return 1
-      fi
-      target="$dest"
-    done
+source "$repo/bin/codex-reserve"
+source "$repo/herdr-app/mods/accounts/agent-home.sh"
+
+# Only homes linked to the primary instructions or settings opt into updates.
+codex_homes=("$HOME/.codex-reserve")
+install_agent_homes() {
+  local file home
+  for file in "$HOME"/.claude-?*/settings.json "$HOME"/.codex-?*/AGENTS.md; do
+    home="${file%/*}"
+    [[ -d "$home" && ! -L "$home" ]] || continue
+    case "${home##*/}" in
+      .claude-*) points_to "$file" "$HOME/.claude/settings.json" || continue ;;
+      .codex-reserve) continue ;;
+      *)
+        points_to "$file" "$HOME/.codex/AGENTS.md" || continue
+        codex_homes+=("$home")
+        continue
+        ;;
+    esac
+    link_agent_home "$home" install "$dry"
   done
-  if [[ -z "$dry" ]]; then
-    umask 077
-    mkdir -p "$reserve" "$primary/mcp-oauth-locks"
-    chmod 700 "$reserve"
-  fi
-  # Herdr can install hooks.json after this link is in place.
-  for name in "${shared[@]}"; do
-    target="$primary/$name"
-    link="$reserve/$name"
-    [[ -L "$link" && "$(readlink "$link")" == "$target" ]] && continue
-    if [[ -n "$dry" ]]; then
-      echo "link $link to $target"
-      continue
-    fi
-    if [[ -e "$link" || -L "$link" ]]; then
-      stamp="$(date -u +%Y%m%dT%H%M%SZ)"
-      backup="$link.bak-$stamp"
-      n=0
-      while [[ -e "$backup" || -L "$backup" ]]; do
-        n=$((n + 1))
-        backup="$link.bak-$stamp.$n"
-      done
-      mv "$link" "$backup"
-      echo "moved $link to $backup"
-    fi
-    ln -s "$target" "$link"
+  for home in "${codex_homes[@]}"; do
+    link_agent_home "$home" install "$dry"
   done
-)
+}
 
 settings_readable() {
   case "$1" in
@@ -329,7 +307,7 @@ else
   done
 fi
 
-codex_reserve
+install_agent_homes
 copy claude "$HOME/.claude"
 copy codex "$HOME/.codex"
 copy grok "$HOME/.grok"
@@ -355,7 +333,10 @@ esac
 for f in $merged; do
   merge "$f" "$HOME/.$f"
 done
-merge codex/config.toml "$HOME/.codex-reserve/config.toml"
+for home in "${codex_homes[@]}"; do
+  _codex_reserve_safe "$home"
+  merge codex/config.toml "$home/config.toml"
+done
 merge worktrunk/config.toml "$HOME/.config/worktrunk/config.toml"
 merge herdr/config.toml "$HOME/.config/herdr/config.toml"
 copy herdr/agent-detection "$HOME/.config/herdr/agent-detection"
@@ -379,7 +360,7 @@ copy herdr-app "$HOME/.config/herdr-app"
 # The app writes main.json at its first start.
 herdr_main="$HOME/.config/herdr-app/layouts/main.json"
 if [[ -n "$dry" ]]; then
-  echo "make $HOME/.config/herdr-app/layouts/repos.json from $herdr_main"
+  echo "make $HOME/.config/herdr-app/layouts/workbench.json from $herdr_main"
 elif [[ -f "$herdr_main" ]]; then
   layout_tmp="$(mktemp "$herdr_main.XXXXXX")"
   if jq -e 'def spaces: .. | objects | select(.id == "spaces" and .content.mod? == "sheet-side" and .content.props.part? == "spaces");
@@ -393,14 +374,14 @@ elif [[ -f "$herdr_main" ]]; then
       | (.. | objects | select(has("terminal_padding")) | .terminal_padding) = [4, 4]
       | .terminal_padding = [4, 4]
     end' "$herdr_main" > "$layout_tmp"; then
-    mv "$layout_tmp" "${herdr_main%/*}/repos.json"
+    mv "$layout_tmp" "${herdr_main%/*}/workbench.json"
   else
     rm -f "$layout_tmp"
-    echo "install.sh: could not build the repos layout from $herdr_main" >&2
+    echo "install.sh: could not build the workbench layout from $herdr_main" >&2
     exit 1
   fi
 else
-  echo "install.sh: start the Herdr app once, then run this again to make its repos layout" >&2
+  echo "install.sh: start the Herdr app once, then run this again to make its workbench layout" >&2
 fi
 codex_requirements
 

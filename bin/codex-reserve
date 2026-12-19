@@ -1,16 +1,35 @@
 #!/usr/bin/env bash
 
-# The installer also checks this before either home has a login.
-_codex_reserve_safe() {
-  local primary="$HOME/.codex" reserve="$HOME/.codex-reserve" name
-  if [[ -L "$reserve" || "$reserve" -ef "$primary" || (-L "$primary" && ! -d "$primary") ]]; then
-    echo "codex-reserve: expected a separate directory at $reserve" >&2
+# A first login can create missing files. Existing files must belong to one home.
+_codex_login_safe() {
+  local home="$1" label="${1##*/.}" name file
+  local -a links=(-c %h)
+  [[ $OSTYPE != darwin* ]] || links=(-f %l)
+  if [[ -L "$home" || (-e "$home" && ! -d "$home") ]]; then
+    echo "$label: expected a separate directory at $home" >&2
     return 1
   fi
   for name in auth.json config.toml; do
-    if [[ -L "$reserve/$name" || "$primary/$name" -ef "$reserve/$name" ||
+    file="$home/$name"
+    if [[ -L "$file" || (-e "$file" && (! -f "$file" || "$(/usr/bin/stat "${links[@]}" "$file")" != 1)) ]]; then
+      echo "$label: each account needs its own $name. Check both paths." >&2
+      return 1
+    fi
+  done
+}
+
+# The installer and the Accounts dialog also check named homes before login.
+_codex_reserve_safe() {
+  local primary="$HOME/.codex" home="${1:-$HOME/.codex-reserve}" name
+  _codex_login_safe "$home" || return 1
+  if [[ "$home" -ef "$primary" || (-L "$primary" && ! -d "$primary") ]]; then
+    echo "${home##*/.}: expected a separate directory at $home" >&2
+    return 1
+  fi
+  for name in auth.json config.toml; do
+    if [[ "$primary/$name" -ef "$home/$name" ||
       (-L "$primary/$name" && ! -e "$primary/$name") ]]; then
-      echo "codex-reserve: each account needs its own $name. Check both paths." >&2
+      echo "${home##*/.}: each account needs its own $name. Check both paths." >&2
       return 1
     fi
   done

@@ -54,4 +54,4 @@ Report:
 - Then one line each: changed files, each change past the brief, checks and their results, assumptions, follow-ups.
 - For a question: the answer with `path:line` evidence, and each number with the command that produced it.
 - Write results, not steps.
-- Keep a `Done`, `Partly done` or `Blocked` report to 1500 characters at most. Name the changed files and checks, not their output or the diff: the parent reads the diff and reruns the checks. The parent can ask you for detail.
+- Keep a `Done` report to 1500 characters at most: one line for each item above, with no steps you took, no restated brief and no command output. The parent reads the diff, reruns the checks and can ask you for detail. Write a `Partly done` report the same way, plus what is left and why.

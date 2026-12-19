@@ -7,6 +7,7 @@ use std::path::{Component, Path, PathBuf};
 #[derive(Debug)]
 pub enum Mode {
     Profiles,
+    Accounts { refresh: bool },
     Repos,
     Sessions,
     Start(String),
@@ -26,7 +27,8 @@ pub struct Args {
 impl Args {
     // A flag anywhere can name a local profile. Keep unknown flags and values
     // for Claude, including empty arguments and arguments with non-UTF-8 bytes.
-    pub fn parse(home: &Path, mut args: impl Iterator<Item = OsString>) -> Result<Self> {
+    pub fn parse(home: &Path, args: impl Iterator<Item = OsString>) -> Result<Self> {
+        let mut args = args.peekable();
         let mut here = false;
         let mut list = None;
         let mut start = None;
@@ -41,9 +43,14 @@ impl Args {
                     list = Some(
                         match args.next().and_then(|v| v.into_string().ok()).as_deref() {
                             Some("profiles") => Mode::Profiles,
+                            // Only here is --refresh an option of cs, so it
+                            // still names a ~/.claude-refresh profile elsewhere.
+                            Some("accounts") => Mode::Accounts {
+                                refresh: args.next_if(|v| v == "--refresh").is_some(),
+                            },
                             Some("repos") => Mode::Repos,
                             Some("sessions") => Mode::Sessions,
-                            _ => bail!("--list takes profiles, repos or sessions"),
+                            _ => bail!("--list takes profiles, accounts, repos or sessions"),
                         },
                     );
                 }
@@ -77,9 +84,9 @@ impl Args {
                         chosen = account(home, &absolute(&dir)?)?;
                     } else if agent(home, name) {
                         chosen = name.to_owned();
-                    } else if name == "codex-reserve" {
+                    } else if codex_home(home, name).is_some() {
                         bail!(
-                            "codex-reserve is unavailable. Check the Codex CLI, reserve directory, auth.json and config.toml."
+                            "{name} is unavailable. Check the Codex CLI, ~/.{name}, auth.json and config.toml."
                         );
                     } else {
                         claude.push(arg);
@@ -221,22 +228,49 @@ fn same_file(a: &Path, b: &Path) -> bool {
     matches!((a.metadata(), b.metadata()), (Ok(a), Ok(b)) if a.dev() == b.dev() && a.ino() == b.ino())
 }
 
-pub fn inherited_reserve(home: &Path, path: &Path) -> bool {
-    let reserve = home.join(".codex-reserve");
-    absolute(path).is_ok_and(|p| p == reserve) || same_file(path, &reserve)
+// The home ~/.codex-<name> of the Codex account codex-<name>, for a name within
+// the characters that the feeds of cs can hold.
+pub fn codex_home(home: &Path, account: &str) -> Option<PathBuf> {
+    let name = account.strip_prefix("codex-")?;
+    (!name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-')))
+    .then(|| home.join(format!(".{account}")))
 }
 
-fn separate_homes(home: &Path) -> bool {
+// Whether the inherited CODEX_HOME is one of the ~/.codex-<name> homes, which
+// leaves ~/.codex to primary Codex.
+pub fn inherited_account(home: &Path, path: &Path) -> bool {
+    let account = |p: &Path| {
+        p.parent() == Some(home)
+            && p.file_name()
+                .and_then(|n| n.to_str())
+                .and_then(|n| n.strip_prefix(".codex-"))
+                .is_some_and(|n| !n.is_empty())
+    };
+    absolute(path).is_ok_and(|p| account(&p))
+        || home.read_dir().is_ok_and(|entries| {
+            entries
+                .flatten()
+                .any(|e| account(&e.path()) && same_file(path, &e.path()))
+        })
+}
+
+fn separate_homes(home: &Path, other: &Path) -> bool {
     let primary = home.join(".codex");
-    let reserve = home.join(".codex-reserve");
-    reserve.is_dir()
-        && !reserve.is_symlink()
+    other.is_dir()
+        && !other.is_symlink()
         && !(primary.is_symlink() && !primary.is_dir())
-        && !same_file(&reserve, &primary)
+        && !same_file(other, &primary)
         && ["auth.json", "config.toml"].iter().all(|name| {
             let a = primary.join(name);
-            let b = reserve.join(name);
-            !b.is_symlink() && (!a.is_symlink() || a.exists()) && !same_file(&a, &b)
+            let b = other.join(name);
+            let private = match b.symlink_metadata() {
+                Ok(file) => file.is_file() && file.nlink() == 1,
+                Err(error) => error.kind() == std::io::ErrorKind::NotFound,
+            };
+            private && (!a.is_symlink() || a.exists()) && !same_file(&a, &b)
         })
 }
 
@@ -250,19 +284,28 @@ fn installed(program: &str) -> bool {
     })
 }
 
-pub fn reserve_ready(home: &Path) -> bool {
-    installed("codex")
-        && (env::var_os("CS_CD_FILE").is_some() || installed("codex-reserve"))
-        && separate_homes(home)
+// As _cs_codex_home_ready of cs-data.zsh: install.sh sets up reserve, which a
+// standalone cs starts with its codex-reserve command. Another home needs a
+// login, a config.toml or the AGENTS.md that agent-home.sh links.
+pub fn codex_ready(home: &Path, account: &str) -> bool {
+    let Some(dir) = codex_home(home, account) else {
+        return false;
+    };
+    let set_up = if account == "codex-reserve" {
+        env::var_os("CS_CD_FILE").is_some() || installed("codex-reserve")
+    } else {
+        dir.join("auth.json").exists()
+            || dir.join("config.toml").exists()
+            || dir.join("AGENTS.md").is_symlink()
+    };
+    installed("codex") && set_up && separate_homes(home, &dir)
 }
 
 pub fn agent(home: &Path, name: &str) -> bool {
-    matches!(name, "codex" | "codex-reserve" | "agy")
-        && !home.join(format!(".claude-{name}")).exists()
-        && if name == "codex-reserve" {
-            reserve_ready(home)
-        } else {
-            installed(name)
+    !home.join(format!(".claude-{name}")).exists()
+        && match name {
+            "codex" | "agy" => installed(name),
+            _ => codex_ready(home, name),
         }
 }
 
@@ -340,23 +383,89 @@ mod tests {
     }
 
     #[test]
-    fn reserve_must_not_share_login_or_config_with_primary() {
+    fn only_list_accounts_takes_refresh() {
+        let home = tempfile::tempdir().unwrap();
+        fs::create_dir(home.path().join(".claude-refresh")).unwrap();
+        let parse =
+            |args: &[&str]| Args::parse(home.path(), args.iter().map(OsString::from)).unwrap();
+        for (args, refresh, chosen) in [
+            (&["--list", "accounts"][..], false, ""),
+            (&["--list", "accounts", "--refresh"], true, ""),
+            (&["--refresh", "--list", "accounts"], false, "refresh"),
+        ] {
+            let parsed = parse(args);
+            assert!(
+                matches!(parsed.mode, Mode::Accounts { refresh: r } if r == refresh),
+                "{args:?}"
+            );
+            assert_eq!(parsed.chosen, chosen);
+        }
+        let error = Args::parse(home.path(), [OsString::from("--list")].into_iter());
+        assert_eq!(
+            error.unwrap_err().to_string(),
+            "--list takes profiles, accounts, repos or sessions"
+        );
+    }
+
+    #[test]
+    fn codex_homes_must_not_share_login_or_config() {
         let home = tempfile::tempdir().unwrap();
         let primary = home.path().join(".codex");
         let reserve = home.path().join(".codex-reserve");
+        let work = home.path().join(".codex-work");
         fs::create_dir(&primary).unwrap();
         fs::create_dir(&reserve).unwrap();
-        assert!(separate_homes(home.path()));
+        fs::create_dir(&work).unwrap();
+        assert!(separate_homes(home.path(), &reserve));
         for name in ["auth.json", "config.toml"] {
             let login = primary.join(name);
             let other = reserve.join(name);
             symlink(&other, &login).unwrap();
-            assert!(!separate_homes(home.path()));
+            assert!(!separate_homes(home.path(), &reserve));
             fs::remove_file(&login).unwrap();
             fs::write(&login, "").unwrap();
             fs::hard_link(&login, &other).unwrap();
-            assert!(!separate_homes(home.path()));
-            fs::remove_file(other).unwrap();
+            assert!(!separate_homes(home.path(), &reserve));
+            fs::remove_file(&login).unwrap();
+            assert!(separate_homes(home.path(), &reserve));
+            let shared = work.join(name);
+            fs::hard_link(&other, &shared).unwrap();
+            assert!(!separate_homes(home.path(), &reserve));
+            assert!(!separate_homes(home.path(), &work));
+            fs::remove_file(shared).unwrap();
+        }
+    }
+
+    #[test]
+    fn codex_accounts_name_only_their_own_home() {
+        let home = tempfile::tempdir().unwrap();
+        let home = home.path();
+        assert_eq!(
+            codex_home(home, "codex-team.2_b"),
+            Some(home.join(".codex-team.2_b"))
+        );
+        for account in [
+            "codex",
+            "codex-",
+            "codex-a/b",
+            "codex-a b",
+            "codex-a\tb",
+            "agy",
+        ] {
+            assert_eq!(codex_home(home, account), None, "{account:?}");
+        }
+        let team = home.join(".codex-team");
+        fs::create_dir(&team).unwrap();
+        symlink(&team, home.join("team")).unwrap();
+        for path in [team, home.join("x/../.codex-team"), home.join("team")] {
+            assert!(inherited_account(home, &path), "{path:?}");
+        }
+        for path in [
+            home.join(".codex"),
+            home.join(".codex-"),
+            home.join("x/.codex-team"),
+        ] {
+            assert!(!inherited_account(home, &path), "{path:?}");
         }
     }
 }

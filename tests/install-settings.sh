@@ -16,6 +16,8 @@ log="$tmp/logs/install"
 mkdir -p "$tmp/logs" "$fake_bin" "$fixture_home"
 mkdir -p "$fixture"/{bin,cs-view,claude,codex,grok,src,worktrunk,herdr/plugins/repo-label,herdr-app,skills/{vendored,my-skills}/fixture}
 cp "$repo/install.sh" "$fixture/"
+mkdir -p "$fixture/herdr-app/mods/accounts"
+cp "$repo/herdr-app/mods/accounts/agent-home.sh" "$fixture/herdr-app/mods/accounts/"
 cp -R "$repo/ghostty" "$fixture/"
 cp "$repo"/bin/{quiet,scratch,agent-stats,codex-reserve,agent-browser} "$fixture/bin/"
 ln -s "$repo"/cs-view/{helpers,assets} "$fixture/cs-view/"
@@ -182,7 +184,19 @@ printf 'late hooks\n' > "$primary/hooks.json"
 initial="$(state "$live")"
 initial_reserve="$(state "$reserve/config.toml")"
 initial_view="$(state "$installed_bin/cs-view")"
+work="$fixture_home/.codex-work"
+team="$fixture_home/.claude-team"
+mkdir "$work" "$team" "$fixture_home/.codex-local"
+ln -s ../.codex/AGENTS.md "$work/AGENTS.md"
+ln -s "$fixture_home/.claude/settings.json" "$team/settings.json"
+ln -s ../custom "$fixture_home/.codex-local/AGENTS.md"
+printf 'private\n' > "$work/auth.json"
 apply normal || fail 'first rerun failed'
+[[ "$(readlink "$team/agents")" == "$fixture_home/.claude/agents" &&
+  "$(readlink "$work/AGENTS.md")" == ../.codex/AGENTS.md && "$(readlink "$work/rules")" == "$primary/rules" &&
+  "$(< "$work/auth.json")" == private && -s "$work/config.toml" && ! "$work/config.toml" -ef "$live" &&
+  ! -e "$fixture_home/.codex-local/config.toml" ]] || fail 'named account discovery or link repair failed'
+named_config="$(state "$work/config.toml")"
 if [[ "$(uname -s)" == Darwin ]]; then
   [[ "$(< "$ghostty")" == $'font-family = Menlo\nfont-codepoint-map = U+FC001-U+FC003=Herdr Tools' ]] ||
     fail 'Ghostty needs exactly one tool logo mapping and its original settings'
@@ -203,15 +217,20 @@ apply normal || fail 'install with a Herdr app layout failed'
 jq -e '[.. | objects | select(.id == "spaces") | .content] == [{"mod": "repo-spaces"}]
   and [.panes[1].children[].id] == ["vitals", "sidebar-footer"]
   and .panes[1].children[0].content.mod == "vitals"
-  and ([.. | objects | .terminal_padding? // empty] | unique) == [[4, 4]]' "$layouts/repos.json" > /dev/null ||
-  fail 'the repos layout lacks repo-spaces, vitals or the 4 px padding'
-cp "$layouts/repos.json" "$tmp/logs/repos.json"
-apply normal || fail 'install with an existing repos layout failed'
-cmp "$layouts/repos.json" "$tmp/logs/repos.json" || fail 'repeat install changed the repos layout'
+  and ([.. | objects | .terminal_padding? // empty] | unique) == [[4, 4]]' "$layouts/workbench.json" > /dev/null ||
+  fail 'the workbench layout lacks repo-spaces, vitals or the 4 px padding'
+[[ "$(state "$work/config.toml")" == "$named_config" ]] || fail 'repeat install replaced the named config'
+cp "$layouts/workbench.json" "$tmp/logs/workbench.json"
+apply normal || fail 'install with an existing workbench layout failed'
+cmp "$layouts/workbench.json" "$tmp/logs/workbench.json" || fail 'repeat install changed the workbench layout'
 printf '%s\n' '{"id":"spaces","content":{"mod":"sheet-side","props":{"part":"spaces"}}}' > "$layouts/main.json"
 if apply normal; then fail 'accepted a layout without a sidebar footer'; fi
-cmp "$layouts/repos.json" "$tmp/logs/repos.json" || fail 'bad main layout replaced the last good layout'
+cmp "$layouts/workbench.json" "$tmp/logs/workbench.json" || fail 'bad main layout replaced the last good layout'
 rm "$layouts/main.json"
+rm "$work/config.toml"
+ln "$live" "$work/config.toml"
+if apply normal; then fail 'accepted a named home with shared config'; fi
+rm "$work/config.toml"
 templates="$fixture_home/.config/herdr-core/templates"
 cmp "$fixture/herdr-core/templates/claude-worker.md" "$templates/claude-worker.md" || fail 'missing Herd worker template'
 [[ ! -e "$templates/claude-worker.md.bak" ]] || fail 'repeat install backed up an unchanged Herd template'

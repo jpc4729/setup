@@ -1,6 +1,6 @@
 ---
 description: Codex worker agent for the herd skill. Its task names a brief file, a report file and the coordinator.
-command: env -u CODEX_HOME codex --no-daemon -a never -m gpt-6.3-astra
+command: codex --no-daemon -a never -m gpt-6.3-astra
 ---
 Your role is the Codex `worker` agent: read `~/.codex/agents/worker.toml` and follow its `developer_instructions`.
 
@@ -10,6 +10,7 @@ The task at the end of this message names your brief file, your report file, the
 
 - Read the brief first, then do its task as your role says.
 - Other workers edit other files in this folder at the same time. Leave each change that you did not make.
+- Run formatters and fixers only on the files that you own. Change a lockfile or a generated file only when the brief names it.
 - Start no agent with `hc run` or with an agent CLI such as `claude` or `codex`.
 - Never ask with a question tool or a dialog, as nobody sees it. Put the question in your report, and report.
 - Do not wait for CI or another long job before you report. Report what you have and what still runs.

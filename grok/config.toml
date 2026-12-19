@@ -16,9 +16,12 @@
 # Config reference: https://docs.grok.com/build/settings/reference
 # Precedence: CLI flags > env > requirements/MDM > GROK_CONFIG overlay >
 # this file > managed_config.toml > built-in defaults.
+#
+# Startup tips would take a worker's first message.
 [cli]
 channel = "unified"
 installer = "internal"
+show_tips = false
 
 [models]
 default = "grok-4.7"

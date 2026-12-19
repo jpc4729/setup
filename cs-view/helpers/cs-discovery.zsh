@@ -23,10 +23,14 @@ _cs_rows() {
   # Control characters in a path could split a snapshot field or an open row ID.
   set -- "$1" "$2" "$3" "$4" "${(@)${@[5,-1]}:#*[[:cntrl:]]*}"
   (( $# > 4 )) || return 0
-  local -i codexfd=0 reservefd=0 agyfd=0 gitfd=0
+  local -i codexfd=0 agyfd=0 gitfd=0 fd
+  local kind acct
+  # The kind, stream and account of each other Codex home, as _cs_snapshot reads them.
+  local -a codexhomes
   {
     # The bounded queries overlap the independent Claude and Git scans.
     local REPLY
+    local -a reply
     # The readers of here keep only the sessions of the folder itself, which
     # need not be a Git checkout, before their limit of 30.
     local -a exact
@@ -35,9 +39,11 @@ _cs_rows() {
     if (( ${+commands[python3]} && ${+commands[codex]} )); then
       local reader=${functions_source[_cs_rows]:a:h}/cs-codex.py
       exec {codexfd}< <(command "$REPLY" -IS "$reader" $exact "${@[5,-1]}")
-      if _cs_codex_reserve_ready; then
-        exec {reservefd}< <(CODEX_HOME=$HOME/.codex-reserve command "$REPLY" -IS "$reader" $exact "${@[5,-1]}")
-      fi
+      _cs_codex_homes
+      for acct in $reply; do
+        exec {fd}< <(CODEX_HOME=$HOME/.$acct command "$REPLY" -IS "$reader" $exact "${@[5,-1]}")
+        codexhomes+=(x $fd $acct)
+      done
     fi
     if (( ${+commands[python3]} && ${+commands[agy]} )); then
       exec {agyfd}< <(command "$REPLY" -IS "${functions_source[_cs_rows]:a:h}/cs-agy.py" $exact "${@[5,-1]}")
@@ -49,7 +55,7 @@ _cs_rows() {
   } always {
     (( gitfd )) && exec {gitfd}<&-
     (( codexfd )) && exec {codexfd}<&-
-    (( reservefd )) && exec {reservefd}<&-
+    for kind fd acct in $codexhomes; do exec {fd}<&-; done
     (( agyfd )) && exec {agyfd}<&-
   }
 }
@@ -308,7 +314,7 @@ _cs_snapshot() {
     done
   fi
 
-  for kind fd acct in x $codexfd codex x $reservefd codex-reserve a $agyfd ""; do
+  for kind fd acct in x $codexfd codex $codexhomes a $agyfd ""; do
     (( fd )) || continue
     # Read the whole pipe without asking zsh's read -d to change the
     # terminal mode from fzf's background discovery process.
@@ -459,8 +465,8 @@ _cs_trow() {
 # fields of a session row of _cs_rows.
 _cs_srow() {
   emulate -L zsh
-  # The logo identifies Codex. Its main account shows as empty, as the
-  # default Claude home does, and codex-reserve as reserve.
+  # The logo identifies Codex. Show only the home suffix, empty for the
+  # primary account, as for the default Claude home.
   local account=${(D)9}
   [[ $3 == x ]] && account=${${9#codex}#-}
   printf '%s\t%s\t\t%s\t%s\t\t%s\t\t%s\ts\t%s\t\t%s\t\t\t%s\t%s\t%s\0' "$3" "$4" "$8" "$9" \

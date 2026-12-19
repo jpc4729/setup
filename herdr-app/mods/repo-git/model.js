@@ -1,0 +1,247 @@
+// The data of the repo-git dialog, with no UI and no herdr import, so that
+// node can test it. Settings maps each field to git config keys and to the
+// commands that read and write them; Output reads the log that repo-spaces
+// writes, one JSON object per line: at, repo, path, argv, code, ms, stdout and
+// stderr.
+
+export const logPath = (homeDir) => `${homeDir}/.local/state/herdr-app/repo-git.log`;
+
+// The values each pull strategy writes, both keys at the same scope.
+export const STRATEGIES = {
+  merge: { "pull.rebase": "false", "pull.ff": "true" },
+  rebase: { "pull.rebase": "true", "pull.ff": "true" },
+  "ff-only": { "pull.rebase": "false", "pull.ff": "only" },
+};
+
+export const INTERVALS = [5, 10, 15, 30, 60];
+const DEFAULT_MINUTES = 10;
+
+// The git config keys of each field of the dialog.
+export const FIELDS = {
+  strategy: ["pull.rebase", "pull.ff"],
+  prune: ["fetch.prune"],
+  autofetch: ["herdr.autofetch"],
+  minutes: ["herdr.autofetchMinutes"],
+};
+
+// Git prints and matches key names in lower case.
+const KEYS = Object.values(FIELDS).flat();
+const byLowerName = new Map(KEYS.map((k) => [k.toLowerCase(), k]));
+const PATTERN = `^(${KEYS.map((k) => k.toLowerCase().replace(".", "\\.")).join("|")})$`;
+
+// Arguments for `exec("env", …)`: git never waits for a password.
+export const gitArgs = (...args) => ["GIT_TERMINAL_PROMPT=0", "git", ...args];
+
+// Every value of the keys in every scope that applies to `checkout`, in the
+// order git reads them; without a checkout, the global ones with their includes.
+export function readArgs(checkout) {
+  const where = checkout ? ["-C", checkout, "config"] : ["config", "--global", "--includes"];
+  return gitArgs(...where, "--show-origin", "--show-scope", "-z", "--get-regexp", PATTERN);
+}
+
+// A global reset removes only keys in the global file itself. Includes stay intact.
+export const globalFileArgs = () => gitArgs("config", "--global", "--no-includes", "--name-only", "-z", "--get-regexp", PATTERN);
+
+// Sets `key` to `value` at `scope` ("all": global config, "repo": the config
+// shared by the checkouts of `checkout`'s repo), or removes it there when
+// `value` is null.
+export function writeArgs(scope, checkout, key, value) {
+  const at = scope === "repo" ? ["-C", checkout, "config", "--local"] : ["config", "--global"];
+  return gitArgs(...at, ...(value == null ? ["--unset-all", key] : ["--replace-all", key, value]));
+}
+
+// --unset-all exits with 5 when the key was not set there, which is no failure.
+export const writeFailed = (code, value) => code !== 0 && !(value == null && code === 5);
+
+// The [key, value] writes of a choice in `field`: a strategy name, a boolean
+// or a number of minutes; null resets every key of the field.
+export function fieldWrites(field, choice) {
+  if (choice == null) return FIELDS[field].map((key) => [key, null]);
+  if (field === "strategy") return Object.entries(STRATEGIES[choice]);
+  if (field === "minutes") return [[FIELDS.minutes[0], String(choice)]];
+  return [[FIELDS[field][0], choice ? "true" : "false"]];
+}
+
+// The output of readArgs: { scope, origin, key, value } in git's order, with
+// value null for a key written with no "=" (true for a boolean).
+export function parseConfig(out) {
+  const parts = (out ?? "").split("\0");
+  const entries = [];
+  for (let i = 0; i + 2 < parts.length; i += 3) {
+    const [scope, origin, item] = parts.slice(i, i + 3);
+    const nl = item.indexOf("\n");
+    const name = nl < 0 ? item : item.slice(0, nl);
+    entries.push({ scope, origin, key: byLowerName.get(name) ?? name, value: nl < 0 ? null : item.slice(nl + 1) });
+  }
+  return entries;
+}
+
+// The output of globalFileArgs, as a Set of keys.
+export const parseNames = (out) => new Set((out ?? "").split("\0").filter(Boolean).map((n) => byLowerName.get(n) ?? n));
+
+// A git boolean: undefined (unset) gives `fallback`, null (no "=") true, and a
+// word that is no boolean null.
+function gitBool(value, fallback) {
+  if (value === undefined) return fallback;
+  if (value === null) return true;
+  const v = value.trim().toLowerCase();
+  if (["true", "yes", "on", "1"].includes(v)) return true;
+  if (["false", "no", "off", "0", ""].includes(v)) return false;
+  return null;
+}
+
+// The strategy that pull.rebase and pull.ff make, else null, as for
+// pull.rebase=merges or when neither is set and git stops on diverged branches.
+export function strategyOf(rebase, ff) {
+  if (rebase === undefined && ff === undefined) return null;
+  const r = gitBool(rebase, false);
+  const f = ff != null && ff.trim().toLowerCase() === "only" ? "only" : gitBool(ff, true);
+  if (r === true && f === true) return "rebase";
+  if (r === false && f === true) return "merge";
+  if (r === false && f === "only") return "ff-only";
+  return null;
+}
+
+// The pull keys as they are set, for a pair that is no strategy.
+export function otherStrategy(rebase, ff) {
+  const set = [["pull.rebase", rebase], ["pull.ff", ff]].filter(([, v]) => v !== undefined);
+  return set.length ? set.map(([k, v]) => `${k}=${v ?? "true"}`).join(", ") : "not set";
+}
+
+function minutes(value) {
+  const n = Number(value);
+  return Number.isInteger(n) && n > 0 ? n : DEFAULT_MINUTES;
+}
+
+// What a field shows from its keys' values, by key, with undefined for unset.
+export function fieldValue(field, values) {
+  if (field === "strategy") return strategyOf(values["pull.rebase"], values["pull.ff"]);
+  if (field === "minutes") return values["herdr.autofetchMinutes"] === undefined ? DEFAULT_MINUTES : minutes(values["herdr.autofetchMinutes"]);
+  return gitBool(values[FIELDS[field][0]], false) === true;
+}
+
+const SHARED = ["system", "global"];
+const EVERY = [...SHARED, "local", "worktree", "command"];
+
+// The last entry for `key` among `scopes`, with its place in git's order.
+function last(entries, key, scopes) {
+  let found = null;
+  entries.forEach((e, index) => {
+    if (e.key === key && scopes.includes(e.scope)) found = { ...e, index };
+  });
+  return found;
+}
+
+const latest = (list) => list.reduce((a, b) => (b && (!a || b.index > a.index) ? b : a), null);
+
+// Each field as the dialog shows it at `scope` ("all" or "repo"): `value`,
+// with `values` by key; `origin`, the entry that set it last, else null for the
+// default; `overridden`, when this repo sets one of its keys; `winner`, an entry
+// of a narrower scope that wins in the checkout, else null; and `resettable`,
+// when a reset at this scope removes something. `globalFile` holds the keys set
+// in the global file itself.
+export function settings(entries, scope, globalFile = new Set()) {
+  const shown = scope === "repo" ? [...SHARED, "local"] : SHARED;
+  const result = {};
+  for (const [field, keys] of Object.entries(FIELDS)) {
+    const picked = keys.map((k) => last(entries, k, shown));
+    const values = Object.fromEntries(keys.map((k, i) => [k, picked[i] ? picked[i].value : undefined]));
+    const inEffect = latest(keys.map((k) => last(entries, k, EVERY)));
+    const overridden = keys.some((k) => last(entries, k, ["local"]));
+    result[field] = {
+      value: fieldValue(field, values),
+      values,
+      origin: latest(picked),
+      overridden,
+      winner: inEffect && !shown.includes(inEffect.scope) ? inEffect : null,
+      resettable: scope === "repo" ? overridden : keys.some((k) => globalFile.has(k)),
+    };
+  }
+  return result;
+}
+
+// Where an entry from readArgs comes from, for the line under its field.
+export function originLabel(entry, homeDir) {
+  if (!entry) return "Not set: the default";
+  if (entry.scope === "local") return "Set for this repo";
+  if (entry.scope === "worktree") return "Set for this checkout only (worktree config)";
+  if (entry.scope === "command") return "Set on git's command line";
+  const path = entry.origin.replace(/^file:/, "");
+  const shown = path.startsWith(`${homeDir}/`) ? `~${path.slice(homeDir.length)}` : path;
+  if (entry.scope === "system") return `Set for this computer in ${shown}`;
+  return `Set in ${shown}`;
+}
+
+// The repo's name for the scope switch: owner/repo for a checkout in
+// ~/.local/src/<owner>/<repo>/<folder>, else the folder of its git common dir.
+export function repoLabel(path, commonDir, homeDir) {
+  const src = `${homeDir}/.local/src/`;
+  const parts = path.startsWith(src) ? path.slice(src.length).split("/") : [];
+  if (parts.length >= 2 && parts[0] && parts[1]) return `${parts[0]}/${parts[1]}`;
+  const dirs = commonDir.replace(/\/+$/, "").split("/");
+  const last = dirs.pop();
+  return last === ".git" ? dirs.pop() : last.replace(/\.git$/, "");
+}
+
+// The checkouts that `git worktree list --porcelain` lists, without a bare entry.
+export const checkoutCount = (porcelain) => (porcelain ?? "").split(/\n\s*\n/)
+  .filter((block) => /^worktree /m.test(block) && !/^bare$/m.test(block)).length;
+
+// The log's entries, newest first. A line cut short by a write in progress is
+// not JSON, and is left out.
+export function logEntries(text) {
+  const rows = [];
+  for (const line of (text ?? "").split("\n")) {
+    if (!line.trim()) continue;
+    let e;
+    try {
+      e = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (e && Array.isArray(e.argv)) rows.push(e);
+  }
+  return rows.reverse();
+}
+
+export const MAX_SHOWN = 100;
+
+// The entries to show: those of the checkout `path`, or all for null.
+export const shownEntries = (entries, path) => (path ? entries.filter((e) => e.path === path) : entries).slice(0, MAX_SHOWN);
+
+const quote = (arg) => (/^[\w@%+=:,./-]+$/.test(arg) ? arg : `'${arg.replace(/'/g, "'\\''")}'`);
+
+// The command as typed in a shell, without the `env NAME=value` in front.
+export function commandLine(argv) {
+  let i = argv[0] === "env" ? 1 : 0;
+  while (i < argv.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[i])) i++;
+  return argv.slice(i).map(quote).join(" ");
+}
+
+export function duration(ms) {
+  if (ms < 1000) return `${Math.round(ms)} ms`;
+  if (ms < 60000) return `${(ms / 1000).toFixed(1)} s`;
+  const s = Math.round(ms / 1000);
+  return `${Math.floor(s / 60)} min ${s % 60} s`;
+}
+
+// How long ago `at` was, from epoch milliseconds or a date string.
+export function ago(at, now) {
+  const time = typeof at === "number" ? at : Date.parse(at);
+  if (!Number.isFinite(time)) return "";
+  const min = Math.floor((now - time) / 60000);
+  if (min < 1) return "just now";
+  if (min < 60) return `${min} min ago`;
+  const h = Math.floor(min / 60);
+  return h < 24 ? `${h} h ago` : `${Math.floor(h / 24)} d ago`;
+}
+
+// The command's output as a Markdown code block, with a fence longer than any
+// run of backticks in it, or null when it printed nothing.
+export function outputMarkdown({ stdout, stderr }) {
+  const text = [stdout, stderr].filter((s) => s?.trim()).map((s) => s.replace(/\s+$/, "")).join("\n");
+  if (!text) return null;
+  const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+  const fence = "`".repeat(Math.max(3, longest + 1));
+  return `${fence}\n${text}\n${fence}`;
+}

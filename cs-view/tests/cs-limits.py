@@ -1,4 +1,4 @@
-"""Exercise the cs usage cache with local Codex and agy commands."""
+"""Exercise the cs usage cache with local Codex, agy and Grok commands."""
 
 import json
 import os
@@ -18,9 +18,29 @@ STATUS = REPO / "herdr/status.sh"
 COMMAND = [sys.executable, "-I", str(SCRIPT)]
 
 
+def login(provider):
+    signed_in = os.environ.get("LOGIN") != "out"
+    if provider == "agy":
+        assert sys.argv[2:] == ["login", "--status"]
+        print("Signed in as agy@example.com (Google OAuth)." if signed_in else "Not signed in.")
+        sys.exit(0 if signed_in else 1)
+    assert sys.argv[2:] == ["whoami", "--format", "json"]
+    print(json.dumps({
+        "status": "authenticated" if signed_in else "unauthenticated",
+        "isAuthenticated": signed_in,
+        "hasAccessToken": signed_in,
+        "userInfo": {"email": "grok@example.com", "userId": 1} if signed_in else None,
+    }))
+
+
 def fake(provider):
     mode = os.environ["MODE"]
+    if provider == "agy" and sys.argv[2:] == ["login"]:
+        return
     print("private diagnostic", file=sys.stderr)
+    if sys.argv[2] in ("login", "whoami"):
+        login(provider)
+        return
     with (Path.home() / "calls").open("a") as log:
         print(provider, os.getpid(), file=log)
     if mode == "gate":
@@ -53,6 +73,11 @@ def fake(provider):
             sys.stdout.write(json.dumps({"id": 2, "result": data}))
             return
         print(json.dumps({"id": 2, "result": data}), flush=True)
+        assert json.loads(input()) == {"id": 3, "method": "account/read", "params": {"refreshToken": False}}
+        account = {"type": "chatgpt", "email": "codex@example.com", "planType": "pro"}
+        if os.environ.get("LOGIN") == "out":
+            account = None
+        print(json.dumps({"id": 3, "result": {"account": account, "requiresOpenaiAuth": True}}), flush=True)
         time.sleep(30)
     else:
         assert sys.argv[2:] == ["usage", "--json"]
@@ -147,7 +172,7 @@ def check_status(home, env):
 
 
 def main(home):
-    for name in ("codex", "agy"):
+    for name in ("codex", "agy", "grok"):
         command = home / name
         command.write_text(f'#!/bin/sh\nexec "$PYTHON" -I "$TEST" {name} "$@"\n')
         command.chmod(0o755)
@@ -166,10 +191,16 @@ def main(home):
         assert not result.stderr, result
         return result.stdout
 
-    def refresh(provider, data=None, mode="ok"):
-        assert run("refresh", provider, DATA=json.dumps(data), MODE=mode) == ""
+    def refresh(provider, data=None, mode="ok", **options):
+        assert run("refresh", provider, DATA=json.dumps(data), MODE=mode, **options) == ""
         if calls.exists():
             stopped(int(calls.read_text().split()[-1]))
+
+    def accounts(*targets, **options):
+        return [row.split("\t") for row in run("accounts", *targets, **options).splitlines()]
+
+    def recent(*times):
+        assert all(0 <= time.time() - int(t) < 30 for t in times), times
 
     def check(*expected):
         rows = run("read").splitlines()
@@ -178,6 +209,19 @@ def main(home):
             name, short, reset, week, end, fetched = row.split("\t")
             assert (name, short, reset, week, end) == values, row
             assert 0 <= time.time() - int(fetched) < 30, row
+
+    # `login` answers the Accounts dialog's login.sh as `accounts` decides the state.
+    def login_of(provider, **options):
+        result = sp.run(
+            [*COMMAND, "login", provider], env={**env, "MODE": "ok", **options},
+            check=False, capture_output=True, text=True, timeout=10,
+        )
+        return result.returncode, result.stdout.strip()
+
+    assert login_of("agy") == (0, "agy@example.com")
+    assert login_of("agy", LOGIN="out") == (1, "")
+    assert login_of("grok") == (0, "grok@example.com")
+    assert login_of("grok", LOGIN="out") == (1, "")
 
     check()
     assert not calls.exists() and not cache.exists()
@@ -195,6 +239,15 @@ def main(home):
     codex = ("codex", "0", "-", "76", "1797655035")
     check(codex)
     assert run("read", CODEX_HOME=str(home / "other")) == ""
+    # Each Codex home has its own account, read in the same app-server session.
+    primary, other = str(home / ".codex"), str(home / "other")
+    rows = accounts(primary, other)
+    assert [row[:9] for row in rows] == [
+        [primary, "", "ok", "codex@example.com", "pro", "0", "", "76", "1797655035"],
+        [other, *[""] * 8],
+    ], rows
+    recent(*rows[0][9:])
+    assert rows[1][9:] == ["", ""], rows
     refresh("codex", mode="broken")
     assert len(calls.read_text().splitlines()) == 1
     stale = time.time() - 310
@@ -214,6 +267,15 @@ def main(home):
         if path.is_file():
             os.utime(path, (old, old))
     check()
+    # The accounts keep a reading of any age, with the time it was saved.
+    [row] = accounts(primary)
+    assert row[2:9] == ["ok", "codex@example.com", "pro", "0", "", "76", "1797655035"], row
+    assert row[9] == row[10] == str(int(old)), row
+
+    # The dialog must be able to retry when the local clock moves back.
+    future = time.time() + 3600
+    os.utime(next((cache / "cs-limits").glob("codex-*.attempt")), (future, future))
+    assert accounts(primary)[0][10] == ""
 
     refresh("codex", {"rateLimits": {**limits, "secondary": None}}, mode="exit-after-reply")
     weekly = ("codex", "-", "-", "76", "1797655035")
@@ -252,6 +314,29 @@ def main(home):
         stopped(pid)
     assert len(calls.read_text().splitlines()) == 1
     assert run("read", CODEX_HOME=str(home / "other")).startswith("agy\t100\t")
+    rows = accounts("agy")
+    assert [row[:9] for row in rows] == [
+        ["agy", "Gemini", "ok", "agy@example.com", "", "100", "1893456000", "54", "1893456000"],
+        ["agy", "Claude/GPT", "ok", "agy@example.com", "", "0", "", "2", ""],
+    ], rows
+    recent(*rows[0][9:], *rows[1][9:])
+    # Grok has a weekly limit and no 5-hour window, and never shows in the picker.
+    calls.unlink()
+    refresh("grok", {
+        "status": "ok", "plan": "Ultra", "period": "weekly", "usedPercent": 2.1048831121942415,
+        "resetsAt": "2030-01-01T00:00:00Z", "payAsYouGo": {"mode": "unlimited", "usedCents": 0},
+    })
+    assert calls.read_text().split()[0] == "grok"
+    [row] = accounts("grok")
+    assert row[:9] == ["grok", "", "ok", "grok@example.com", "Ultra", "", "", "2", "1893456000"], row
+    assert "grok" not in run("read")
+    # A signed-out account is out, even with no usage to save.
+    out = {"XDG_CACHE_HOME": str(home / "out"), "LOGIN": "out"}
+    refresh("codex", {"rateLimits": limits}, **out)
+    refresh("agy", agy, **out)
+    refresh("grok", {"status": "error"}, **out)
+    rows = accounts(primary, "agy", "grok", **out)
+    assert [row[2:5] for row in rows] == [["out", "", ""]] * 4, rows
     check_status(home, env)
 
     env["XDG_CACHE_HOME"] = str(home / "bad")
@@ -285,6 +370,19 @@ def main(home):
     env["XDG_CACHE_HOME"] = str(home / "cancel")
     refresh("agy", agy, mode="failed")
     check()
+    # A probe started before login must not publish the old account after it.
+    env["XDG_CACHE_HOME"] = str(home / "relogin")
+    wrapper = REPO / "herdr-app/mods/accounts/login.sh"
+    (home / "release").unlink()
+    calls.unlink()
+    with start_agy("gate") as job:
+        wait_for_provider()
+        with sp.Popen(["/bin/bash", wrapper, "agy", "agy", ""], env={**env, "MODE": "ok", "PATH": f"{home}:/bin:/usr/bin"},
+                      stdin=sp.DEVNULL, stdout=sp.PIPE) as login_job:
+            time.sleep(0.3)
+            (home / "release").touch()
+            assert login_job.wait(timeout=3) == job.wait(timeout=3) == 0
+    assert all(row[2:] == [""] * 9 for row in accounts("agy"))
     env["XDG_CACHE_HOME"] = str(home / "hang")
     calls.unlink()
     with start_agy("hang") as job:
@@ -303,6 +401,11 @@ def main(home):
     refresh("codex", {"rateLimits": limits})
     assert len(calls.read_text().splitlines()) == 3
     assert "codex" not in run("read")
+    # A single picker read includes each named Codex home and agy only once.
+    refresh("codex", {"rateLimits": limits}, CODEX_HOME=str(home / ".codex-team"))
+    batch = run("read", "codex-empty", "codex-team").splitlines()
+    assert batch[:-1] == run("read").splitlines()
+    assert batch[-1].split("\t")[:-1] == ["codex-team", *codex[1:]], batch
     print("cs usage cache: all checks passed")
 
 

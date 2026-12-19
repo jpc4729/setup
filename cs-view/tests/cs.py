@@ -15,6 +15,7 @@ import subprocess
 import sys
 import termios
 import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from pathlib import Path
 
@@ -68,20 +69,30 @@ def fake(tool, args):
         assert args[:2] == ["agent", "focus"], args
     if tool == "claude" and args[:2] == ["-p", "/usage"]:
         # The limits refresh of cs: save new limits, as claude does.
-        state = Path(os.environ["CLAUDE_CONFIG_DIR"]) / ".claude.json"
+        state = Path(os.environ.get("CLAUDE_CONFIG_DIR", Path.home())) / ".claude.json"
+        if "CS_TEST_PROBES" in os.environ:
+            with open(os.environ["CS_TEST_PROBES"], "a") as log:
+                print(state.parent.name, file=log)
         state.write_text(
             json.dumps(account(int(os.environ["CS_TEST_USAGE"]), time.time()))
         )
         return
     if tool == "codex" and args == ["app-server"]:
-        reserve = os.environ.get("CODEX_HOME") == str(Path.home() / ".codex-reserve")
+        name = Path(os.environ.get("CODEX_HOME", ".codex")).name.removeprefix(".codex-")
+        used, title = {
+            ".codex": (42, "Known Codex thread"),
+            "reserve": (81, "Reserve thread"),
+            "team": (55, "Team thread"),
+        }[name]
         for line in sys.stdin:
             request = json.loads(line)
             if request["method"] == "initialize":
                 result = {}
             elif request["method"] == "account/rateLimits/read":
-                window = {"windowDurationMins": 300, "usedPercent": 81 if reserve else 42}
+                window = {"windowDurationMins": 300, "usedPercent": used}
                 result = {"rateLimits": {"primary": window}}
+            elif request["method"] == "account/read":
+                result = {"account": {"email": f"{name.lstrip('.')}@example.com", "planType": "pro"}}
             elif request["method"] == "thread/list":
                 result = {
                     "data": [
@@ -89,7 +100,7 @@ def fake(tool, args):
                             "id": THREAD,
                             "cwd": os.environ["CS_TEST_CWD"],
                             "updatedAt": int(time.time()),
-                            "name": "Reserve thread" if reserve else "Known Codex thread",
+                            "name": title,
                         }
                     ]
                 }
@@ -102,6 +113,15 @@ def fake(tool, args):
         assert args[2:] == ["--limit", "0", "--sort", "age"]
         print("ID SIZE MODIFIED STATUS TITLE")
         print(CONVERSATION, "1.2 MB 2026-12-01 07:00 idle Known agy session")
+        return
+    if tool == "agy" and args == ["login", "--status"]:
+        print("Signed in as agy@example.com (Google OAuth).")
+        return
+    if tool == "grok" and args == ["whoami", "--format", "json"]:
+        print(json.dumps({"isAuthenticated": True, "userInfo": {"email": "grok@example.com"}}))
+        return
+    if tool == "grok" and args == ["usage", "--json"]:
+        print(json.dumps({"status": "ok", "plan": "Ultra", "period": "weekly", "usedPercent": 38}))
         return
     if tool == "agy" and args == ["usage", "--json"]:
         bucket = {"id": "gemini-5h", "window": "5h", "remaining_fraction": 0.7}
@@ -176,7 +196,124 @@ def run_picker(
     )
 
 
+def test_codex_login(home):
+    """The installed login helper also protects a direct login to the primary home."""
+    primary, reserve, work = (home / name for name in (".codex", ".codex-reserve", ".codex-work"))
+    for folder in (primary, reserve, work):
+        folder.mkdir(parents=True)
+
+    def check(folder, allowed):
+        guard = "_codex_login_safe" if folder == primary else "_codex_reserve_safe"
+        run = subprocess.run(
+            ["/bin/bash", "-ec", 'source "$1"; "$2" "$3"', "bash", REPO / "bin/codex-reserve", guard, folder],
+            env={"HOME": str(home), "PATH": "/bin:/usr/bin"},
+            check=False,
+            capture_output=True,
+            text=True,
+        )
+        assert run.returncode == (0 if allowed else 1), run
+        if not allowed:
+            assert folder.name[1:] in run.stderr, run
+
+    check(primary, True)
+    for name in ("auth.json", "config.toml"):
+        (reserve / name).touch()
+        (work / name).hardlink_to(reserve / name)
+        check(work, False)
+        check(reserve, False)
+        (work / name).unlink()
+        check(work, True)
+        (primary / name).hardlink_to(reserve / name)
+        check(primary, False)
+        (primary / name).unlink()
+        (primary / name).symlink_to(reserve / name)
+        check(primary, False)
+        check(reserve, False)
+        (primary / name).unlink()
+    primary.rmdir()
+    primary.symlink_to(work)
+    check(primary, False)
+
+
+def test_accounts(home, env, direct):
+    """The Accounts dialog lists cached values, then refreshes only due accounts."""
+    now = int(time.time())
+    probes = home / "probes"
+    env = {
+        **env, "HOME": str(home), "CODEX_HOME": str(home / ".codex-team"),
+        "CS_TEST_USAGE": "90", "CS_TEST_PROBES": str(probes),
+    }
+    home.mkdir()
+    for suffix in ("", "-work", "-linked", "-broken", "-empty", "-tab\there", "-line\nbreak"):
+        folder = home / f".claude{suffix}"
+        folder.mkdir()
+        if suffix in ("-linked", "-tab\there", "-line\nbreak"):
+            (folder / "settings.json").symlink_to(home / ".claude/settings.json")
+    default = account(12, now - 60)
+    default["oauthAccount"].update(emailAddress="me@example.com", planDisplayName="Max")
+    default["cachedUsageUtilization"]["utilization"]["five_hour"] = {
+        "utilization": 12, "resets_at": "2020-01-01T00:00:00Z",
+    }
+    (home / ".claude.json").write_text(json.dumps(default))
+    (home / ".claude-broken/.claude.json").write_text("{")
+    work = home / ".claude-work/.claude.json"
+    work.write_text(json.dumps(account(20, now - 2 * 86400)))
+    for suffix in ("", "-reserve", "-team", "-new", "-linked", "-bare", "-shared", "-bad name"):
+        (home / f".codex{suffix}").mkdir()
+    for suffix in ("", "-reserve", "-team", "-bad name"):
+        (home / f".codex{suffix}/auth.json").touch()
+    (home / ".codex-alias").symlink_to(home / ".codex")
+    (home / ".codex-new/config.toml").touch()
+    (home / ".codex-linked/AGENTS.md").symlink_to(home / ".codex/AGENTS.md")
+    (home / ".codex-shared/auth.json").hardlink_to(home / ".codex-reserve/auth.json")
+
+    def rows(*args):
+        result = direct("--list", "accounts", *args, env=env, cwd=home)
+        assert all(len(row) == 14 for row in result), result
+        return result
+
+    before = rows()
+    assert [row[1] for row in before] == [
+        "default", "broken", "linked", "work", "codex", "codex-linked", "codex-new",
+        "codex-team", "agy", "agy", "grok",
+    ], before
+    assert before[0][:9] == [
+        "claude", "default", "", str(home / ".claude"), "ok", "me@example.com", "Max", "0", "1577836800",
+    ]
+    assert before[0][13] == "work" and before[3][11:] == [str(now - 2 * 86400), "", "default"]
+    assert [row[4] for row in before[1:8]] == ["unreadable", "out", "ok", "", "out", "out", ""]
+    assert not probes.exists() and not (home / ".cache").exists()
+    (home / ".codex-shared/auth.json").unlink()
+    after = rows("--refresh")
+    assert after[3][7] == after[3][9] == "90" and probes.read_text().splitlines() == [".claude-work"]
+    assert [row[:8] for row in after[4:9] if row[4] != "out"] == [
+        ["codex", "codex", "", str(home / ".codex"), "ok", "codex@example.com", "pro", "42"],
+        ["codex", "codex-reserve", "", str(home / ".codex-reserve"), "ok", "reserve@example.com", "pro", "81"],
+        ["codex", "codex-team", "", str(home / ".codex-team"), "ok", "team@example.com", "pro", "55"],
+    ], after
+    assert [row[:6] for row in after[9:]] == [
+        ["agy", "agy", "Gemini", "", "ok", "agy@example.com"],
+        ["agy", "agy", "Claude/GPT", "", "ok", "agy@example.com"],
+        ["grok", "grok", "", "", "ok", "grok@example.com"],
+    ], after
+    assert after[-1][6:10] == ["Ultra", "", "", "38"]
+    probes.unlink()
+    assert rows("--refresh") == after and not probes.exists()
+
+    # A bad clock must not prevent future probes. Concurrent refreshes share a stamp.
+    stale = account(50, now)
+    stale["cachedUsageUtilization"]["fetchedAtMs"] = 1e300
+    work.write_text(json.dumps(stale))
+    os.utime(home / ".cache/cs/work", (now + 3600, now + 3600))
+    assert rows()[3][11:13] == ["", ""]
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(rows, ["--refresh"] * 4))
+    assert probes.read_text().splitlines() == [".claude-work"]
+    assert rows()[3][7] == "90"
+
+
 def test(root):
+    test_codex_login(root / "downloads/login")
     bin_dir = root / "scripts/bin"
     home = root / "downloads/home"
     checkout = home / ".local/src/acme/widgets/main"
@@ -419,7 +556,7 @@ def test(root):
     for _ in range(2):
         assert change("unpin", "other/repo") == [["acme/widgets"]]
     assert change("unpin", "acme/widgets") == []
-    direct("--list", "other", error="--list takes profiles, repos or sessions")
+    direct("--list", "other", error="--list takes profiles, accounts, repos or sessions")
     direct("--start", "low", error="--start needs --here")
     direct("--here", "--start", error="--start needs a profile")
     direct("--here", "--start", "missing", error="missing is not a profile of cs --here")
@@ -608,6 +745,9 @@ def test(root):
     primary.mkdir()
     launcher = bin_dir / "codex-reserve"
     launcher.symlink_to(REPO / "bin/codex-reserve")
+    (bin_dir / "grok").symlink_to(fake_tool)
+    test_accounts(root / "downloads/accounts", env, direct)
+    (bin_dir / "grok").unlink()
     inherited = {**env, "CODEX_HOME": str(reserve)}
     start_primary = ["codex", str(checkout), str(primary), CODEX_APPROVAL]
 
@@ -698,6 +838,29 @@ def test(root):
     )
     case(start_primary, ("--codex-reserve",), b"\x07", env=inherited)
     case(["shell", str(checkout), None], ("--codex-reserve",), b"\x14")
+    # Every account has the same thread ID. Both direct and interactive resume
+    # must preserve the owner even when CODEX_HOME names a different one.
+    team = home / ".codex-team"
+    team.mkdir()
+    (team / "auth.json").hardlink_to(other)
+    unavailable()
+    assert [row[4] for row in rows(env) if row[0] == "x"] == ["codex"]
+    (team / "auth.json").unlink()
+    (team / "AGENTS.md").symlink_to(primary / "AGENTS.md")
+    assert [row[0] for row in direct("--list", "profiles", env=env)] == [
+        "codex", "codex-reserve", "codex-team", "agy", ""
+    ]
+    direct("--here", "--start", "codex-team", env=desktop, cwd=checkout, command=installed)
+    assert json.loads(log.read_text()) == [
+        "codex", str(checkout), str(team), "--no-daemon", CODEX_APPROVAL
+    ]
+    log.unlink()
+    direct("--here", "--session", THREAD, "--codex-team", env=inherited, cwd=nested)
+    resumed = ["codex", str(nested), str(team), CODEX_APPROVAL, "resume", THREAD]
+    assert json.loads(log.read_text()) == resumed
+    log.unlink()
+    case(resumed, ("Team thread", "--codex"), env=inherited)
+    case(start_primary, ("--codex-team",), b"\x07", env={**env, "CODEX_HOME": str(team)})
     shadow = home / ".claude-codex-reserve"
     shadow.mkdir()
     case(["claude", str(checkout), str(shadow)], ("--codex-reserve",), b"\r")

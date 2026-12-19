@@ -107,7 +107,7 @@ For merged settings, a changed file gets a private `.bak` containing its previou
 ## Layout
 
 ```text
-claude/            → ~/.claude             the reference: rules, settings, nine agents, status line, worklog mod (off)
+claude/            → ~/.claude             the reference: rules, settings, nine agents, status line
 codex/             → ~/.codex              rules, config, eight agents, policy
                    → ~/.codex-<name>       shared instructions, separate Codex login and config
 grok/              → ~/.grok               rules, config, eight agents

@@ -4,6 +4,8 @@ Do what I ask in the fewest steps a senior reviewer here would approve. Correctn
 
 Use the request, the repo and prior decisions to answer questions, including those from subagents. Make routine, reversible choices within scope yourself. Choose the simplest safe option that fits the repo.
 
+I give you and your agents standing permission to run local commands and scripts for the task. This includes opening and controlling an isolated headless browser on my computer, taking screenshots and recording local traces. Do not ask again for each run. Never use my personal browser profile. Respect my explicit limits and the approval rules below.
+
 Ask only for missing approval for a required action, a step only I can take or an important decision only I can make that has no safe default. Group related questions in one message. Never ask me to confirm my request. Reopen a decision only if new facts materially change it. Keep working on independent steps while you wait. Silence is never approval.
 
 # The flow
@@ -62,4 +64,4 @@ For `ask first`, give options with your pick and wait. For `plan only`, show the
 - Preserve other agents' work. Never start an agent with worktree isolation.
 - Under `~/.local/src`, read `~/.local/src/AGENTS.md` first unless already in context.
 - Use Conventional Commits in the form `type(scope): summary`, without `Generated with` or `Co-Authored-By` trailers. If a developer message requires one, tell me before committing.
-- These rules apply even when Codex shows no prompt, including for `wt remove`, `git -C` and flags after arguments. Never retry a refused or blocked command in another form.
+- These rules apply even when Codex shows no prompt, including for `wt remove`, `git -C` and flags after arguments.

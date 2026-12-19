@@ -1,8 +1,7 @@
 # install.sh merges these settings into each account's config.toml.
 # Keep machine-specific settings such as the optional notify command there.
 
-# Full Access for ordinary work; explicit prompt rules still require approval.
-approval_policy = "on-request"
+approval_policy = "never"
 model = "gpt-6.3-astra"
 review_model = "gpt-6.3-astra"
 model_reasoning_effort = "xhigh"

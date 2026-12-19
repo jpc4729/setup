@@ -45,8 +45,8 @@ impl Workbench {
         if env_set("HERDR_ENV") || env_set("HC_TERMINAL_ID") {
             cmd.arg("--no-daemon");
         }
-        // A saved session can override the approval setting in config.toml.
-        cmd.arg("--ask-for-approval=on-request");
+        // Resume can restore both the saved approval policy and sandbox.
+        cmd.arg("--yolo");
         Ok(cmd)
     }
 
@@ -85,7 +85,7 @@ impl Workbench {
     ) -> Result<ExitCode> {
         let mut cmd = if self.is_agent(profile)? {
             match profile {
-                "agy" => child("agy"),
+                "agy" => agy(),
                 _ => self.codex(profile)?,
             }
         } else {
@@ -136,7 +136,7 @@ impl Workbench {
                 cmd
             }
             "a" => {
-                let mut cmd = child("agy");
+                let mut cmd = agy();
                 cmd.args(["--conversation", &row.target]);
                 cmd
             }
@@ -171,6 +171,12 @@ impl Workbench {
         };
         self.enter(folder, Some(cmd))
     }
+}
+
+fn agy() -> Command {
+    let mut cmd = child("agy");
+    cmd.arg("--dangerously-skip-permissions");
+    cmd
 }
 
 fn focus(target: &str) -> Result<ExitCode> {

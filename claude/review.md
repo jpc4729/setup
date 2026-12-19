@@ -11,4 +11,3 @@
 
 - For a large change or `deep review`, put `depth: deep` in the reviewer's brief. Set `effort: xhigh`, or `effort: medium` on Fable.
 - Reproduce both `P1` and `SUSPECT` findings before a fix. Drop a suspect you cannot reproduce. Apply the design check to `P2`.
-- The Stop hook can prompt once for a plan or a change above the trivial size since the last review. It counts worker edits and can prompt after a later message. Apply step 5 yourself even when the hook is silent. It cannot detect costly changes.

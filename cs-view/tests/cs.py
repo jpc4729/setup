@@ -24,7 +24,8 @@ HELPERS = REPO / "cs-view/helpers"
 RENDERER = REPO / "cs-view/target/release/cs-view"
 THREAD = "01234567-89ab-7def-8123-456789abcdef"
 CONVERSATION = "12345678-89ab-4def-8123-456789abcdef"
-CODEX_APPROVAL = "--ask-for-approval=on-request"
+CODEX_APPROVAL = "--yolo"
+AGY_APPROVAL = "--dangerously-skip-permissions"
 
 
 def account(used, saved):
@@ -769,13 +770,13 @@ def test(root):
 
     (bin_dir / "agy").symlink_to(fake_tool)
     case(
-        ["agy", str(checkout), None],
+        ["agy", str(checkout), None, AGY_APPROVAL],
         ("--agy", "--verbose"),
         b"\r",
         env={**env, "PATH": f"{with_curl}:{bin_dir}", "TMPDIR": str(short)},
         ready=lambda output: "agy 30% ❯".encode() in output,
     )
-    case(["agy", str(checkout), None], ("--codex",), b"\t\r")
+    case(["agy", str(checkout), None, AGY_APPROVAL], ("--codex",), b"\t\r")
     case(
         ["claude", str(checkout), str(profile), "--resume", "claude-id"],
         ("Known Claude transcript", "--agy"),
@@ -802,7 +803,7 @@ def test(root):
         )
         db.commit()
     case(
-        ["agy", str(nested), None, "--conversation", CONVERSATION],
+        ["agy", str(nested), None, AGY_APPROVAL, "--conversation", CONVERSATION],
         ("Known agy session", "--codex"),
         env={**env, "HERDR_ENV": "1"},
     )

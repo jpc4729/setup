@@ -35,6 +35,30 @@ _codex_reserve_safe() {
   done
 }
 
+# A saved session can restore older permissions. Keep explicit overrides.
+_resume_with_yolo() {
+  local command="" policy='^[[:space:]]*(approval_policy|sandbox_mode|profile|permissions|default_permissions)[[:space:]]*='
+  while (($#)); do
+    case "$1" in
+      --) break ;;
+      --remote | --remote=* | --cloud | -h | --help | --version | --yolo | --dangerously-bypass-approvals-and-sandbox | \
+        --approve-for-me | --not-so-yolo | --full-auto | --ask-for-approval | --ask-for-approval=* | --sandbox | --sandbox=* | \
+        --profile | --profile=* | -[aps]*) return 1 ;;
+      --config=*) [[ ${1#--config=} =~ $policy ]] && return 1 ;;
+      -c?*) [[ ${1#-c} =~ $policy ]] && return 1 ;;
+      -c | --config | -[imC] | --enable | --disable | --remote-auth-token-env | --env | --image | --model | --local-provider | --cd | --add-dir)
+        (($# > 1)) || return 1
+        if [[ $1 == -c || $1 == --config ]] && [[ $2 =~ $policy ]]; then return 1; fi
+        shift
+        ;;
+      -*) ;;
+      *) command="${command:-$1}" ;;
+    esac
+    shift
+  done
+  [[ $command == resume || $command == fork ]]
+}
+
 if [[ ${BASH_SOURCE[0]-} == "$0" ]]; then
   set -eu
   _codex_reserve_safe
@@ -43,5 +67,6 @@ if [[ ${BASH_SOURCE[0]-} == "$0" ]]; then
     echo "codex-reserve: run install.sh to create $CODEX_HOME" >&2
     exit 1
   fi
+  if _resume_with_yolo "$@"; then set -- --yolo "$@"; fi
   exec codex "$@"
 fi

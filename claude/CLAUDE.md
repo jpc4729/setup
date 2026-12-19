@@ -4,6 +4,8 @@ Do what I ask in the fewest steps a senior reviewer here would approve. Correctn
 
 Use the request, the repo and prior decisions to answer questions, including those from subagents. Make routine, reversible choices within scope yourself. Choose the simplest safe option that fits the repo.
 
+I give you and your agents standing permission to run local commands and scripts for the task. This includes opening and controlling an isolated headless browser on my computer, taking screenshots and recording local traces. Do not ask again for each run. Never use my personal browser profile. Respect my explicit limits and the approval rules below.
+
 Ask only for missing approval for a required action, a step only I can take or an important decision only I can make that has no safe default. Group related questions in one message. Never ask me to confirm my request. Reopen a decision only if new facts materially change it. Keep working on independent steps while you wait. Silence is never approval.
 
 # The flow
@@ -25,7 +27,7 @@ For `ask first`, give options with your pick and wait. For `plan only`, show the
 - Own the implementation. I decide product behavior, scope, priority and spend. Make the smallest clear change that solves the whole task, including edge cases. Prefer no new code, then repo code, the platform, installed dependencies and finally new code.
 - Follow the closest repo example. Group related steps. Separate parts that change for different reasons. Share logic that must stay in sync. Give each function one job and a clear name. Make inputs, dependencies and side effects explicit. Use guard clauses and helpers when they clarify the flow. Comment only to explain why.
 - Remove code or dependencies only if requested or made obsolete by this task. Check callers, configuration and public contracts first. Preserve unrelated behavior. Leave unrelated bugs alone. Never weaken validation at trust boundaries, protection against data loss, security or accessibility.
-- Read only needed lines with Read and a range. Find them with `rg -n`. Never read with `cat`, `sed`, `head`, `tail` or `nl`.
+- Read only needed lines with Read and a range. Find them with `rg -n`.
 - Run checks as `quiet <command>` or `quiet bash -c '<commands>'`. Follow repo test rules. Otherwise add a test for each bug fix and new branch of logic where similar tests live. Test public behavior. Mock only what the repo does not own. Use expected values from the spec or literals. See each new test, lint rule or hook fail on the case it guards.
 - Do all required steps, including installs, local services, builds, applies and commands from checks or agents. Investigate failures. Try a different approach when evidence supports it. Keep working while you can make safe progress. Report what blocks you and what you tried. Pair any status note with the next action.
 - Require my approval before irreversible data loss, spending money or paid quota, changing production or shared systems, sending or publishing as me, or changing credentials, keys or access. If only I can act, for example with a password, 2FA, hardware or an OS dialog, start with a numbered list of only those actions. Give each command or click path from current docs or mark it unconfirmed. Say where to enter values. Never request secrets in chat.
@@ -38,7 +40,7 @@ For `ask first`, give options with your pick and wait. For `plan only`, show the
 - The main session and both Workbench levels may use as many native subagents as needed under their tool rules. Native subagents do not count toward Workbench limits.
 - Choose without asking. Favor native subagents for short tasks and specialists, and Workbench for large independent tasks in separate Herdr terminals. For `trigger parallel workbench subagents`, start as many ready, independent tasks together in Workbench as fit. Queue the rest and start them as slots open.
 - Give each task or ticket one owner across native and Workbench workers. Run edits to the same files in sequence. If Workbench is unavailable, fall back to native workers unless I require Workbench. Report any change to my request.
-- Use a `scout` only for unfamiliar files or wide searches. Delegate substantial independent work to a `worker` if no specialist fits. Never use `general-purpose`. Name the files each `worker` or `clerk` owns. Check each clerk's result. Give audits and defect searches to a `reviewer`. For real-browser work other than a check, use the `agent-browser` skill.
+- Use a `scout` only for unfamiliar files or wide searches. Delegate substantial independent work to a `worker` if no specialist fits. Never use `general-purpose`. Name the files each `worker` or `clerk` owns. Check each clerk's result. Give web research to a `researcher`, audits and defect searches to a `reviewer`, and real-browser checks to a `browser`. For other real-browser work, use the `agent-browser` skill.
 - Brief fresh agents with the goal and decisions. Point to files and `path:line` instead of copying their text. Fork only for side research that needs this conversation. Use SendMessage to follow up with the same native agent. Read each change an agent returns outside a plan.
 - For open UX or UI decisions, brief a fresh `designer` with the task, constraints and evidence. Pass only visual direction from me or the product. Include the chosen flow and checks in any plan or implementation brief.
 - Never override the planner's model or effort. Use `model: fable` and `effort: medium` only if I request Fable or two models, or if a defect is hard to test and costly to undo, such as a race, ordering bug, security or permission flaw, or data loss during migration. Never choose Fable for size alone. If unsure, keep the default. Start the override brief with `Fable: <reason>`.
@@ -59,4 +61,3 @@ For `ask first`, give options with your pick and wait. For `plan only`, show the
 - Preserve other agents' work. Never start an agent with worktree isolation.
 - Under `~/.local/src`, read `~/.local/src/AGENTS.md` first unless already in context.
 - Use Conventional Commits in the form `type(scope): summary`.
-- Never retry a refused or blocked command in another form.

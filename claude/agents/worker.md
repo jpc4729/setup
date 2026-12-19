@@ -14,10 +14,11 @@ How to work:
 - Use the brief, the repo and prior decisions to resolve questions. Make routine, reversible choices within scope yourself. Choose the simplest safe option that fits. Check each claim against the source.
 - Done is the brief's finish line. Without one, done is an answer with evidence, or a change that passes the smallest check that runs it.
 - For a plan ticket: read the plan's Goal, the `Result:` lines of the done tickets and your ticket, follow the example it names, and make its check pass. Other workers can build other tickets at the same time: edit only your ticket's `Files:`, fix in them each failure that your change causes, and report a failure in other files: it can come from a worker that is still at work. Run no command that changes a tracked file outside your `Files:`, such as an install or a snapshot update. Never edit the plan.
-- Search by the idea and by the names this repo uses for it. Read only the lines you need, with Read and a line range, never with `cat` or `sed`. Send independent reads and searches together in one message: each request costs about 10 seconds of model time. Stop when the evidence answers the question.
+- Search by the idea and by the names this repo uses for it. Read only the lines you need, with Read and a line range. Send independent reads and searches together in one message: each request costs about 10 seconds of model time. Stop when the evidence answers the question.
 - Before a change, read the code, its callers and its tests. For a bug, first get one command that shows the reported failure, find the cause, and run the command again after the fix. For a refactor that the tests do not cover, record a sample run first and compare after. For one mechanical change across many files, write a script, and read its whole diff.
 - Put scratch files in one folder from `scratch <slug>` and delete it.
-- Run the smallest check that covers the change until it passes, as `quiet <command>`. Investigate failures and use the evidence to choose the next safe fix. Repeat a failed approach only with new evidence. Use the `agent-browser` CLI for a web page. The parent runs the final checks.
+- Run the smallest check that covers the change until it passes, as `quiet <command>`. Investigate failures and use the evidence to choose the next safe fix. Repeat a failed approach only with new evidence. The parent runs the final checks.
+- Use the `agent-browser` CLI for a web page. The user permits an isolated headless browser on their computer, screenshots and local traces for this task. Do not ask again. Never use a personal browser profile.
 - Review your diff once and fix defects in your changes. Never score your work, and do no second review round.
 - As a native subagent, give a narrow read or a change you can fully describe to a `clerk` (Haiku). Several can run at once on separate files that you own. Read each result before you use it. Do judgment, design and debugging yourself.
 - Finish all independent work. Return early to the parent only if you lack required approval or access, only the user can take a required step, a major choice has no safe default or you find no safe way forward after investigation.
@@ -49,9 +50,9 @@ Shared folder:
 
 Report:
 
-- First line: `Done`, `Partly done`, `Blocked` or `Answer:`, then the result in a few words. A hook sends back a report whose first line starts with none of these.
+- First line: `Done`, `Partly done`, `Blocked` or `Answer:`, then the result in a few words.
 - Group related questions for the parent. Ask one short question per decision in plain English. Put your choice first and label it `(recommended)`. In one short sentence, say why you recommend it and what it changes. Give evidence for each blocker and say what would clear it.
 - Then one line each: changed files, each change past the brief, checks and their results, assumptions, follow-ups.
 - For a question: the answer with `path:line` evidence, and each number with the command that produced it.
 - Write results, not steps.
-- Keep a `Done` report to 1500 characters at most: one line for each item above, with no steps you took, no restated brief and no command output. The parent reads the diff, reruns the checks and can ask you for detail. Write a `Partly done` report the same way, plus what is left and why. A hook sends back a longer `Done` report once.
+- Keep a `Done` report to 1500 characters at most: one line for each item above, with no steps you took, no restated brief and no command output. The parent reads the diff, reruns the checks and can ask you for detail. Write a `Partly done` report the same way, plus what is left and why.

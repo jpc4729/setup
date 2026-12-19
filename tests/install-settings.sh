@@ -199,6 +199,7 @@ for name in AGENTS.md agents rules requirements.toml hooks.json mcp-oauth-locks;
   [[ "$(readlink "$reserve/$name")" == "$primary/$name" ]] || fail "reserve did not link $name"
 done
 [[ -d "$primary/mcp-oauth-locks" && ! -e "$primary/hooks.json" ]] || fail 'expected shared MCP locks and no hooks yet'
+[[ -d "$reserve/rules" && -z "$(ls -A "$reserve/rules/")" ]] || fail 'missing or nonempty shared rule directory'
 printf 'late hooks\n' > "$primary/hooks.json"
 [[ "$(< "$reserve/hooks.json")" == 'late hooks' ]] || fail 'late primary hooks did not reach reserve'
 initial="$(state "$live")"
@@ -233,6 +234,14 @@ cmp "$tmp/logs/custom-cs" "$installed_bin/cs" || fail 'installer replaced a cust
 [[ "$(state "$reserve/config.toml")" == "$initial_reserve" && -z "$(find "$reserve" -name '*.bak*')" ]] ||
   fail 'first rerun changed reserve settings or backed up a correct link'
 
+for revision in 5ca347f8d84e48fd1971402b1b201816dd78587a 59c9cf29c83fff3fbc2ead18b91a1f79bc0bb9b0; do
+  legacy="$revision:skills/my-skills/workbench"
+  git -C "$repo" cat-file -e "$legacy" 2> /dev/null || continue
+  git -C "$repo" archive "$legacy" | tar -xf - -C "$skills/workbench"
+  apply normal || fail 'Workbench upgrade failed'
+  diff -r "$repo/skills/my-skills/workbench" "$skills/workbench" || fail 'old Workbench launch checks stayed active'
+done
+
 printf '\nlocal edit\n' >> "$skills/workbench/SKILL.md"
 apply normal || fail 'install beside an edited Workbench skill failed'
 [[ "$(tail -1 "$skills/workbench/SKILL.md")" == 'local edit' && "$(readlink "$links/workbench")" == ../../.agents/skills/workbench ]] ||
@@ -260,6 +269,35 @@ unlink "$skills/workbench"
 mv "$tmp/logs/setup-workbench" "$skills/workbench"
 
 # Use the actual previous release when the checkout has its history.
+rules="$primary/rules"
+old_rules=cc2965be0b96d9a78e9257c5c4505289fcc652ce:codex/rules
+if git -C "$repo" cat-file -e "$old_rules" 2> /dev/null; then
+  mkdir -p "$rules"
+  git -C "$repo" archive "$old_rules" | tar -xf - -C "$rules"
+  mv "$rules/secrets.rules" "$tmp/logs/custom-rule"
+  ln -s "$tmp/logs/custom-rule" "$rules/secrets.rules"
+  printf 'mine\n' > "$rules/package-managers.rules.retired"
+  ln -s "$tmp/logs/missing" "$rules/git.rules.retired"
+  apply build-fail -n || fail 'Codex rules dry run failed'
+  [[ -f "$rules/filesystem.rules" && ! -e "$rules/filesystem.rules.retired" ]] || fail 'dry run changed Codex rules'
+  apply normal || fail 'Codex rules upgrade failed'
+  for name in allow git filesystem package-managers; do
+    [[ ! -e "$rules/$name.rules" ]] || fail "$name rule stayed active"
+  done
+  [[ -f "$rules/allow.rules.retired" && -f "$rules/filesystem.rules.retired" &&
+    -f "$rules/git.rules.retired.1" && -L "$rules/git.rules.retired" &&
+    -f "$rules/package-managers.rules.retired.1" && "$(< "$rules/package-managers.rules.retired")" == mine ]] || fail 'missing or replaced backup'
+  cp "$rules/git.rules.retired.1" "$rules/git.rules"
+  printf '\nlocal\n' >> "$rules/git.rules"
+  apply normal || fail 'repeat Codex rules upgrade failed'
+  [[ "$(tail -1 "$rules/git.rules")" == local && -L "$rules/secrets.rules" ]] || fail 'changed a local rule'
+  mv "$rules" "$tmp/logs/linked-rules"
+  ln -s "$tmp/logs/linked-rules" "$rules"
+  mv "$rules/allow.rules.retired" "$rules/allow.rules"
+  apply normal || fail 'linked Codex rules upgrade failed'
+  [[ -L "$rules" && -f "$rules/allow.rules" ]] || fail 'changed a linked rule directory'
+fi
+
 legacy=2e98a1b9692851a25225d62ce1a1945edcba784f:skills/my-skills/herd
 if git -C "$repo" cat-file -e "$legacy" 2> /dev/null; then
   old="$skills/herd"
@@ -326,7 +364,15 @@ launch() {
   PATH="$installed_bin:$fake_bin:$PATH" HOME="$1" CODEX_HOME="$1/.codex" codex-reserve resume "two words"
 }
 launch "$fixture_home" || fail 'installed reserve launcher failed'
-[[ "$(< "$fixture_home/launch")" == "$reserve"$'\nresume\ntwo words' ]] || fail 'reserve launcher changed the arguments or home'
+[[ "$(< "$fixture_home/launch")" == "$reserve"$'\n--yolo\nresume\ntwo words' ]] || fail 'reserve launcher restored old permissions or changed its home'
+PATH="$installed_bin:$fake_bin:$PATH" HOME="$fixture_home" codex-reserve fork --profile readonly
+[[ "$(< "$fixture_home/launch")" == "$reserve"$'\nfork\n--profile\nreadonly' ]] || fail 'reserve launcher overrode a profile'
+PATH="$installed_bin:$fake_bin:$PATH" HOME="$fixture_home" codex-reserve fork -c 'sandbox_mode = "read-only"'
+[[ "$(< "$fixture_home/launch")" == "$reserve"$'\nfork\n-c\nsandbox_mode = "read-only"' ]] || fail 'reserve launcher overrode sandbox_mode'
+PATH="$installed_bin:$fake_bin:$PATH" HOME="$fixture_home" codex-reserve fork -c 'default_permissions=":read-only"'
+[[ "$(< "$fixture_home/launch")" == "$reserve"$'\nfork\n-c\ndefault_permissions=":read-only"' ]] || fail 'reserve launcher overrode default_permissions'
+PATH="$installed_bin:$fake_bin:$PATH" HOME="$fixture_home" codex-reserve --model test fork --last
+[[ "$(< "$fixture_home/launch")" == "$reserve"$'\n--yolo\n--model\ntest\nfork\n--last' ]] || fail 'reserve launcher missed a fork'
 rm "$reserve/config.toml"
 ln "$live" "$reserve/config.toml"
 if apply normal; then fail 'accepted a hard link to the current primary config'; fi
@@ -580,7 +626,21 @@ if apply normal; then fail 'invalid source TOML was accepted'; fi
 
 # Upgrade an existing home with the shipped settings, roles and skill.
 cp "$repo/codex/config.toml" "$fixture/codex/"
-cp -R "$repo/codex/rules" "$repo/codex/AGENTS.md" "$fixture/codex/"
+cp "$repo/codex/AGENTS.md" "$fixture/codex/"
+cp "$repo/claude/settings.json" "$fixture/claude/"
+cp "$repo/grok/config.toml" "$fixture/grok/"
+cat > "$fixture_home/.claude/settings.json" << 'JSON'
+{
+  "permissions": {"allow":["old"], "ask":["old"], "deny":["old"], "defaultMode":"acceptEdits", "additionalDirectories":["local"]},
+  "hooks": {
+    "SessionStart":[{"hooks":[{"command":"restore"}]}],
+    "PreToolUse":[{"matcher":"Bash","hooks":[{"command":"~/.claude/hooks/bash-reads.sh"},{"command":"~/own/bash-reads.sh"}]}],
+    "Stop":[{"hooks":[{"command":"~/.claude/hooks/review-gate.sh"}]}],
+    "SubagentStop":[{"hooks":[{"command":"~/.claude/hooks/worker-report.sh"}]}]
+  }
+}
+JSON
+printf '%s\n' '[permission]' 'allow = ["old"]' 'ask = ["old"]' 'deny = ["old"]' 'local = true' > "$fixture_home/.grok/config.toml"
 cp "$repo/herdr/config.toml" "$fixture/herdr/"
 printf '%s\n' '[ui]' 'local = true' 'tab_bar_right = [{type = "hostname"}]' > "$herdr/config.toml"
 for tool in claude codex grok; do
@@ -595,10 +655,17 @@ printf '%s\n' 'model = "old"' 'review_model = "old"' 'model_reasoning_effort = "
   '[plugins."paper-desktop@paper"]' 'enabled = false' '[projects.personal]' 'trust_level = "trusted"' > "$live"
 printf '%s\n' '[projects.reserve]' 'trust_level = "untrusted"' '[[skills.config]]' 'name = "local"' 'enabled = true' > "$reserve/config.toml"
 apply normal || fail 'agent upgrade failed'
+jq -e '
+  .permissions == {defaultMode:"bypassPermissions",additionalDirectories:["local"]} and
+  .skipDangerousModePermissionPrompt and .statusLine.command == "~/.claude/statusline-command.sh" and
+  .hooks == {SessionStart:[{hooks:[{command:"restore"}]}],PreToolUse:[{matcher:"Bash",hooks:[{command:"~/own/bash-reads.sh"}]}]}
+' "$fixture_home/.claude/settings.json" > /dev/null || fail 'Claude kept old gates or lost local settings'
+yq -p toml -o json '.' "$fixture_home/.grok/config.toml" | jq -e '
+  .ui.permission_mode == "always-approve" and .ui.yolo and .permission == {local:true}
+' > /dev/null || fail 'Grok kept old rules or lost local settings'
 for home in "$primary" "$reserve"; do
-  yq -p toml -o json -e '.approval_policy == "on-request" and .sandbox_mode == "danger-full-access"' "$home/config.toml" > /dev/null ||
-    fail "expected on-request approvals and full access in $home"
-  cmp "$repo/codex/rules/git.rules" "$home/rules/git.rules" || fail "missing Git rules in $home"
+  yq -p toml -o json -e '.approval_policy == "never" and .sandbox_mode == "danger-full-access"' "$home/config.toml" > /dev/null ||
+    fail "expected full access without approvals in $home"
   cmp "$repo/codex/AGENTS.md" "$home/AGENTS.md" || fail "missing Codex instructions in $home"
 done
 yq -p toml -o json '.' "$herdr/config.toml" | jq -e '
@@ -632,8 +699,8 @@ apply normal || fail 'rerun with shipped settings failed'
 designer="$fixture_home/.claude/agents/designer.md"
 yq --front-matter=extract -o=json "$designer" | jq -e '
   .name == "designer" and (.description | trim | length > 0) and .omitClaudeMd == true and
-  (has("skills") | not) and (.tools | split(",") | map(trim) | sort == ["Glob", "Grep", "Read"])
-' > /dev/null || fail 'expected a Claude designer with read-only tools and no preloaded skills or CLAUDE.md'
+  (has("skills") | not)
+' > /dev/null || fail 'expected a Claude designer with no preloaded skills or CLAUDE.md'
 for role in .codex/agents/designer.toml .grok/agents/designer.md; do
   [[ -s "$fixture_home/$role" ]] || fail "$role was not installed"
 done

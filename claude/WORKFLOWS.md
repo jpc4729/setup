@@ -21,8 +21,6 @@ The first matching rule applies.
 - Trivial changes need only Claude's own review. These are typo or comment fixes, or changes to at most 2 files and 30 lines in total.
 - Normal changes get one `reviewer`.
 
-The Stop hook can remind Claude to review a plan or a change over the size limit. It cannot tell when a small change is risky.
-
 ## What to type
 
 ```

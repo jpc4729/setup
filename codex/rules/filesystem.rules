@@ -1,9 +1,0 @@
-# rmdir can only remove empty directories.
-# Prefix rules do not inspect commands hidden inside scripts or other tools.
-prefix_rule(
-    pattern = [["rm", "trash"]],
-    decision = "prompt",
-    justification = "The user approves deleting data. Confirm the exact targets, including generated directories, before executing.",
-    match = ["rm -rf dist", "rm -f -r dist", "rm file.txt", "trash dist"],
-    not_match = ["ls dist", "rmdir tmp"],
-)

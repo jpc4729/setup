@@ -8,7 +8,7 @@ metadata:
 
 # Workbench
 
-Each Workbench worker or reviewer runs in a child herdr-core (`hc`) terminal. The user can watch it and take over in Herdr. Keep your normal approval rules.
+Each Workbench worker or reviewer runs in a child herdr-core (`hc`) terminal. The user can watch it and take over in Herdr. Run local commands in scope without asking. The user permits isolated local headless browsers and traces for the task. Never use a personal browser profile.
 
 - The main session may run up to 3 live direct Workbench workers or reviewers across all runs. Each depth 1 worker or reviewer may run 1 live Workbench child across its runs. Depth 2 starts no Workbench agents. Idle and blocked terminals count until they finish or you stop them.
 - The main session and both Workbench levels may use as many native subagents as needed under their tool rules. Native subagents do not count toward Workbench limits and cannot use this skill.
@@ -46,7 +46,7 @@ Each Workbench worker or reviewer runs in a child herdr-core (`hc`) terminal. Th
    python3 -I ~/.agents/skills/workbench/scripts/herd.py start --run <run folder> --name <name> --template <template> --cwd <checkout> [--model <model>] [--effort <effort>]
    ```
 
-4. Start as many ready workers together as fit. If the launcher reports a Workbench limit, keep the task queued. Do not count this as a failed start or switch to a native worker. With `started: false` and `trusted: false`, no worker started. Never edit the `trust_file`. Use the fallback above and include the `folder` and `note` when reporting the failure. If a launch is uncertain, check `herd.py status --run <run folder>` and the terminal before any retry or reassignment. After two failed starts, stop retrying.
+4. Start as many ready workers together as fit. If the launcher reports a Workbench limit, keep the task queued. Do not count this as a failed start or switch to a native worker. If a launch is uncertain, check `herd.py status --run <run folder>` and the terminal before any retry or reassignment. After two failed starts, stop retrying.
 5. A worker that stays without a status after the first wait can be at a startup screen. Read it with `hc read <terminal> --lines 40` and tell the user what it shows. Never answer a trust, login or permission screen yourself.
 6. Tell the user each worker's name, template and model, and that the workers end when this session ends.
 
@@ -79,7 +79,7 @@ Use the `mode` in your child's start result. Claude Code and Grok use `quiet`. C
 
 ## Finish
 
-- Only the main session runs the final checks and review under its rules. Claude Code's review gate skips hc workers. Select the review tier from the plan, risk and size of the whole change. Send fixes to the original worker if still live. If it has stopped, use the saved brief and report to assign the fix to one owner.
+- Only the main session runs the final checks and review under its rules. Select the review tier from the plan, risk and size of the whole change. Send fixes to the original worker if still live. If it has stopped, use the saved brief and report to assign the fix to one owner.
 - At depth 1, relay a question or dialog to your parent without stopping the child. Keep its run open for the answer. Only the user can answer a dialog. If the child's run uses quiet mode, restart its background wait before ending your turn. Before your final report, verify the child's work, stop it and clean its run. Include the child's result and any cleanup blockers. Do not start another final review.
 - After verification at depth 1 or final review in the main session, stop remaining workers with `herd.py stop --run <run folder>`. It stops and removes only workers that this session started for this run. Wait for each worker to finish its turn and stop any child. Use `--force` only if you must interrupt a worker. This also ends its child. Never stop a terminal that you did not start.
 - Then delete the run folder with `herd.py clean --run <run folder>` and its original path. Never delete it by hand. Cleanup requires the original scratch path and its own `logs/run.md` file. An unknown worker state also blocks cleanup. If the result has `removed: false`, keep the folder and report its `blockers`. Give each worker's name, template, model and result.

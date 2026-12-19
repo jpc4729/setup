@@ -23,14 +23,17 @@ done
 # the keys here win, and every key the app wrote survives.
 merged="claude/settings.json codex/config.toml grok/config.toml"
 
-# A merge never deletes a key, so this jq filter deletes what claude/settings.json
-# set before and has dropped: the advisor, the history limit, the compaction env
-# var, the mod path that turned worklog on, the Fable 5.1 effort, and the hooks
-# that ran deleted scripts. Hook entries of your own stay.
-claude_drop='del(.advisorModel, .cleanupPeriodDays, .env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, .env.CLAUDE_CODE_PLUGIN_DIRS, .modelSettings."claude-fable-5-1")
-  | if .hooks then .hooks |= with_entries(
-      .value |= map(select(any(.hooks[]?; (.command // "") | test("/(session-plans|verifier-report)\\.sh$")) | not))
-      | select(.value | length > 0)) else . end'
+# Delete retired settings. A user hook can share a matcher with a retired hook.
+claude_drop='del(.advisorModel, .cleanupPeriodDays, .env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, .env.CLAUDE_CODE_PLUGIN_DIRS,
+    .modelSettings."claude-fable-5-1", .permissions.allow, .permissions.ask, .permissions.deny)
+  | if .hooks then
+    .hooks |= with_entries(
+      .value |= map(
+        .hooks |= map(select((.command // "") | test("^~/\\.claude/hooks/(bash-reads|block-dangerous-git|block-worktree|nested-agents|plan-tickets|review-gate|session-plans|verifier-report|worker-report)\\.sh$") | not))
+        | select(.hooks | length > 0))
+      | select(.value | length > 0))
+    | if .hooks == {} then del(.hooks) else . end
+  else . end'
 
 # copy <repo dir> <home dir>
 copy() {
@@ -38,8 +41,11 @@ copy() {
   for f in $merged; do
     [[ "${f%/*}" == "$1" ]] && excludes+=(--exclude "/${f##*/}")
   done
-  # The managed policy is installed separately.
-  [[ "$1" != codex ]] || excludes+=(--exclude "/requirements.toml")
+  # Leave user hooks and rules alone, even if empty folders remain in the checkout.
+  case "$1" in
+    claude) excludes+=(--exclude "/hooks") ;;
+    codex) excludes+=(--exclude "/requirements.toml" --exclude "/rules") ;;
+  esac
   [[ -n "$dry" ]] || mkdir -p "$2"
   # A folder's README.md and WORKFLOWS.md document the repo, not the home.
   rsync -a ${dry:+"$dry"} --backup --suffix=.bak --exclude .DS_Store \
@@ -115,8 +121,7 @@ merge_settings() {
     *.toml)
       filter="[.] | .[0] as \$live | .[1] as \$enforced | \$live * \$enforced"
       case "$1" in
-        # Grok moved its git rules to permission.ask.
-        grok/config.toml) filter+=' | del(.permission.deny)' ;;
+        grok/config.toml) filter+=' | del(.permission.allow) | del(.permission.ask) | del(.permission.deny)' ;;
         codex/config.toml)
           # has checks keys literally, unlike yq's wildcard string equality.
           selector='pick(["name", "path"]) | @json'
@@ -310,6 +315,73 @@ fi
 install_agent_homes
 copy claude "$HOME/.claude"
 copy codex "$HOME/.codex"
+
+# Keep the shared rules directory on new installs. Move only exact copies
+# from either repository, leaving local edits, links and backups intact.
+rules="$HOME/.codex/rules"
+if [[ ! -L "$HOME/.codex" && ! -L "$rules" ]]; then
+  if [[ ! -e "$rules" ]]; then
+    [[ -n "$dry" ]] || mkdir -m 700 "$rules"
+  fi
+  for name in allow filesystem git package-managers secrets; do
+    rule="$rules/$name.rules"
+    [[ ! -L "$rule" && -f "$rule" ]] || continue
+    digest="$(shasum -a 256 < "$rule")"
+    grep -Fqx "${digest%% *} $name" << 'RULES' || continue
+0d29415033dcfede31ded093bf169941a6dca3c88140afafb0b94601309c8463 allow
+221ec25f1e114097bc09fd1b6f9940dc809cbee6c9a7632be0d902e814bd092b allow
+2e83a9f8af9b0726e777178ec55d8416a2c0756bcfd56d4c61910b5264ff9466 allow
+3efd924736af5dab48a6386836c9e4b9c915da5d1ad375a883560ee178e8b9d0 allow
+6271c50c5d89d892d3fca0abaef4d40a3e274032fa07af6aff9fcc2ec5f0633c allow
+6fecbacc6860e746f0a977ae47bb26c4541216dac316dc506d7081af7e985211 allow
+7820b6add99b98731deadc42918e7393319a401a0a364af06738ea5096e2a581 allow
+97538e85899396e02e1d3ec18259dbc092b6eb0ce7bda09337069f5854e1d2e2 allow
+bdbdca91df98a3ec7bdf36d8dffe008107ff1c4da13b47059ce749df59871a61 allow
+be762063f592bf974f720d621ce185eb5508d5d6c3c2e5676a2366de9f3e2eb4 allow
+cd098eb5e4de6b0c62ee851c18c7b6eb5ff0e416e3c06e2f641f1f9980fc80c6 allow
+e9856c6e7fceb90b3802f1c273a92cfe986b7ffb3d9e2d4dc0acacd2ecd5db1c allow
+11ff62c8e18edf8e91e0461b9b0f7612fa70b40759a447151308c295702ef760 filesystem
+a0261710ffbea1a6329d2e14f528617257e97d317172576eba788ad1ce6f0b16 filesystem
+ede2c5f0e3209f9ff96e5d911b68664a9402c8dd38e44325dcc3d25be5fd9747 filesystem
+0157f850a71db33f1db7f86921c82db727db707a5988b8ff2cd5036d0c32d620 git
+02fbbed632a5f2c20948a36ae94ea09af24624837d0228e24ef56357c375d62a git
+0b5e3816db44fbd310d130447bb9d3d7e1fd4522ac85f9b64803462c1f65a8e9 git
+15be4f662bcb2e73ac49ab5ce71a4026a48a44f02429171aa55faa9af42a778d git
+1c89c912a7074463c49342db575b2168b49666c48e0a667fe203698ed02ee7b4 git
+20e90bdb34dc33dc828da740ad5b2ea37b4720f1d34db313fdfc789e338317a2 git
+34768cbf05a09ff850ba555901fdd6a6cb7a966419a9adb6649e38da1db4927b git
+4d4b26ea8be67ac1549af531dd2c125f8a24385b9a8c9b78ce291d997535675a git
+54efad90c799acfbdb1e45f1eca3c0d308e620996eedc67c9dccff7d28ca6010 git
+5ad00edb26a2dcfdf30fbbbfc9ef23d5646564428c3f4ed1b7363f3c8b5efb48 git
+65dc572a139d798c258de65f28a67ff9547d8a2126f19913909766409ae2c24e git
+6e425007352affdf44b3b4c3c43873a426592d7d3031c35a32f287d59df08cc9 git
+7ad6f286f6aba6bf9f3d119c1aec43a0efef77a633b5503e399093a2a93acf5a git
+7e8ff41da1c4a8782f4566a070ddedc9dbd025c56caada255f8ced1cf4960519 git
+8cba06f1a5e2a8728a0f6cbeb289770abbc0a58a0453289fa7be52350ef424c5 git
+ade0b9a968e1c87eb9a7129309cd9f1cdf77208ac27063e619a2a104d15f4d52 git
+b55239a8bef40513129090a42e13ba380a0f86e5414e5f26d34e70cd5d725dbd git
+b782cd1af1f742fc4e91b921642ac548ee636b33d127e9262e00d6582fb29d2b git
+2385a8cb0e75dc405e4460ea605c0a6ded1fd4f287943b144aa678cfd95362b6 package-managers
+8751173eaba63da8e0537f7d8c972c867ab92eeae5f01daea9605b92ea86bc7e package-managers
+ca3c74f1f6db1adb2cfb85cf9b4f2f0d57214bc66f55e31030af90ce75bc38ef package-managers
+db36fb271b10a3a6d7ea6f0e9ad09e22f248a9c25ee6be1d9e165bab0591286a package-managers
+00b9744518ce005ad1e2beb9d5e359f33c407ad59fe8210219fc1098befe7bc6 secrets
+0e95d190199071b735be46f4637d1f783513f7facccc7062ef8faba5f103299d secrets
+bc1043950bd85f135d5911ddad46b58e84533a8160444d6405c01e88b0b2e119 secrets
+c340ede4deb4da6a8261fb18234a2b1aaa03fa06c705b0c7a7b4c70a278d77b9 secrets
+d6bca254b90c9f6ceeb80d8b464cf2886f8a1369ca46e6f8fa34e40cc6509ce9 secrets
+RULES
+    backup="$rule.retired"
+    n=0
+    while [[ -e "$backup" || -L "$backup" ]]; do
+      n=$((n + 1))
+      backup="$rule.retired.$n"
+    done
+    echo "move $rule to $backup"
+    [[ -n "$dry" ]] || mv -n "$rule" "$backup"
+  done
+fi
+
 copy grok "$HOME/.grok"
 copy src "$HOME/.local/src"
 
@@ -385,25 +457,45 @@ else
 fi
 codex_requirements
 
-# Only retire the three files and Claude link shipped by setup at 2e98a1b.
-# Keep the whole directory outside skill discovery, including its permissions.
-retire_herd() (
-  local old="$HOME/.agents/skills/herd" link="$HOME/.claude/skills/herd" backup="$HOME/.agents/herd.bak"
+# Only replace a skill and link that match an unedited setup release.
+known_skill() (
+  local old="$HOME/.agents/skills/$1" link="$HOME/.claude/skills/$1" file
   [[ -d "$old" && ! -L "$old" && -L "$link" && "$link" -ef "$old" &&
-    "$(readlink "$link")" == ../../.agents/skills/herd ]] || return 0
-  [[ ! -L "$HOME/.agents" && ! -L "$HOME/.agents/skills" && ! -L "$HOME/.claude" && ! -L "$HOME/.claude/skills" ]] || return 0
-  cd "$old"
+    "$(readlink "$link")" == "../../.agents/skills/$1" ]] || return 1
+  [[ ! -L "$HOME/.agents" && ! -L "$HOME/.agents/skills" && ! -L "$HOME/.claude" && ! -L "$HOME/.claude/skills" ]] || return 1
+  cd "$old" || return 1
   shopt -s dotglob nullglob
   local files=(* agents/* scripts/*)
-  [[ ${#files[@]} == 5 && -f SKILL.md && -f agents/openai.yaml && -f scripts/herd.py ]] || return 0
+  [[ ${#files[@]} == 5 && -f SKILL.md && -f agents/openai.yaml && -f scripts/herd.py ]] || return 1
   for file in "${files[@]}"; do
-    [[ ! -L "$file" ]] || return 0
+    [[ ! -L "$file" ]] || return 1
   done
-  shasum -a 256 -c - > /dev/null 2>&1 << 'HASHES' || return 0
+  if [[ $1 == herd ]]; then
+    # 2e98a1b
+    shasum -a 256 -c - > /dev/null 2>&1 << 'HASHES'
 81624953ffced8f9454037be5704e7801884bd526ddc2b892a4c6543be5e8126  SKILL.md
 43a39af46e7c7e5f051a637b1b26e1e6bda9ca032df2aff6e05f6c552d06a5a8  agents/openai.yaml
 b0e28ad4e715d7d2c66aa54d1b21c9c1833413dd339dab7317936db2ad383a65  scripts/herd.py
 HASHES
+    return
+  fi
+  # Workbench 5ca347f and 59c9cf2.
+  shasum -a 256 -c - > /dev/null 2>&1 << 'HASHES' && return 0
+9a1f4afbce768e1071942f466306b3f40406518789ce1e15ea2ec0f9300f70c6  SKILL.md
+3ea119c1402a1e094ba209d689ddc075ba419ffc3d6f69ef082766c74d088909  agents/openai.yaml
+cbd7a8a6eb714aed29c3cb2902db0760fc6594fda77257bd58224dd42577c7fc  scripts/herd.py
+HASHES
+  shasum -a 256 -c - > /dev/null 2>&1 << 'HASHES'
+50c0fc37ae6ef2abb5de089d80e5c5f21f3383965dfb4dc3adca625b24187669  SKILL.md
+3ea119c1402a1e094ba209d689ddc075ba419ffc3d6f69ef082766c74d088909  agents/openai.yaml
+df46fa4ba7c468da24935d6dfe1476a925596b8fedbfef555eafd87bfac83f02  scripts/herd.py
+HASHES
+)
+
+# Keep the whole directory outside skill discovery, including its permissions.
+retire_herd() (
+  local old="$HOME/.agents/skills/herd" link="$HOME/.claude/skills/herd" backup="$HOME/.agents/herd.bak"
+  known_skill herd || return 0
   if [[ -e "$backup" || -L "$backup" ]]; then
     echo "install.sh: $backup already exists. Left $old in place." >&2
     return
@@ -420,16 +512,16 @@ for dir in "$repo"/skills/vendored/*/ "$repo"/skills/my-skills/*/; do
   name="$(basename "$dir")"
   home="$HOME/.agents/skills"
   link="$HOME/.claude/skills/$name"
-  # An existing Workbench may have local edits or extra files. Only a matching
-  # installation can replace Herd, and it needs no second sync.
+  # Skip the current release and protect any local changes or extra files.
   if [[ "$name" == workbench && (-e "$home/$name" || -L "$home/$name" || -e "$link" || -L "$link") ]]; then
     if [[ -d "$home/$name" && ! -L "$home/$name" ]] && points_to "$link" "$home/$name" &&
       diff -qr "$dir" "$home/$name/" > /dev/null; then
       retire_herd
-    else
+      continue
+    elif ! known_skill workbench; then
       echo "install.sh: existing workbench skill or link left alone" >&2
+      continue
     fi
-    continue
   fi
   [[ -n "$dry" ]] || mkdir -p "$home/$name"
   rsync -a ${dry:+"$dry"} --delete --exclude .DS_Store "$dir" "$home/$name/"

@@ -56,19 +56,14 @@ mixpanel_enabled = false
 [toolset.bash]
 timeout_secs = 120.0
 
-# Ask before any tool call not already allowed, matching codex on-request.
-# `permission_mode` wins over the legacy `yolo` key, which is left out.
-# Opt into auto-approve for one session with `grok --always-approve`.
-# Ask rules and PreToolUse hooks apply in every mode. Under always-approve,
-# Grok keeps only the ask rules that match a shell command's segments.
 [ui]
-permission_mode = "ask"
+permission_mode = "always-approve"
+yolo = true
 
 # Decouple from Claude Code and Grok Build desktop — Grok scans only its own native sources.
 # Skills come from ~/.agents/skills/, which Grok finds on its own, and rules
-# from ~/.grok/AGENTS.md; the [permission] block carries the git ask rules. Two
-# ~/.claude reads have no compat cell: the shared plugin cache (see [plugins]
-# below) and the settings.json permission rules. All compat cells default true.
+# from ~/.grok/AGENTS.md. Grok always reads the shared plugin cache
+# (see [plugins] below) and the permission rules in Claude's settings.json.
 #
 # Home and project `.claude/settings.json` permission rules merge with Grok's
 # (Skill() prefixes skip). Generic top-level CLAUDE.md still loads; home
@@ -120,194 +115,6 @@ enabled = []
 # The skills Claude's skillOverrides turn off. Grok lists them as [disabled].
 [skills]
 disabled = ["thermo-nuclear-code-quality-review"]
-
-# The git rule in code: each git, gh and wt write asks for approval. Ask wins
-# over allow (deny > ask > allow) regardless of source. Under always-approve,
-# Grok keeps the ask rules that match a shell command's segments (documented,
-# not tested). The Bash entries of Claude's permissions.ask, with two
-# Grok changes. `git reset*` also matches a bare `git reset`, which Grok's
-# `git reset *` glob would not match. The two `:?*` rules match a `:ref`
-# delete push. Claude has none: it reads a trailing
-# `:*` as a plain prefix, as Grok does, and Grok's `?` avoids that ending.
-# Claude's EnterWorktree and Agent(isolation:*) entries are not copied:
-# Grok skips them as unknown tools. AGENTS.md alone forbids worktree isolation.
-[permission]
-ask = [
-  "Bash(git reset*)",
-  "Bash(git -* reset *)",
-  "Bash(git -* reset)",
-  "Bash(git clean -*f*)",
-  "Bash(git -* clean -*f*)",
-  "Bash(git branch -d *)",
-  "Bash(git -* branch -d *)",
-  "Bash(git branch -D *)",
-  "Bash(git -* branch -D *)",
-  "Bash(git branch -m *)",
-  "Bash(git -* branch -m *)",
-  "Bash(git branch -M *)",
-  "Bash(git -* branch -M *)",
-  "Bash(git branch -f *)",
-  "Bash(git -* branch -f *)",
-  "Bash(git branch --delete*)",
-  "Bash(git -* branch --delete*)",
-  "Bash(git branch --move*)",
-  "Bash(git -* branch --move*)",
-  "Bash(git branch --force*)",
-  "Bash(git -* branch --force*)",
-  "Bash(git branch * -d*)",
-  "Bash(git -* branch * -d*)",
-  "Bash(git branch * -D*)",
-  "Bash(git -* branch * -D*)",
-  "Bash(git branch * -m*)",
-  "Bash(git -* branch * -m*)",
-  "Bash(git branch * -M*)",
-  "Bash(git -* branch * -M*)",
-  "Bash(git branch * -f*)",
-  "Bash(git -* branch * -f*)",
-  "Bash(git branch -C *)",
-  "Bash(git -* branch -C *)",
-  "Bash(git branch * -C*)",
-  "Bash(git -* branch * -C*)",
-  "Bash(git branch * --delete*)",
-  "Bash(git -* branch * --delete*)",
-  "Bash(git branch * --move*)",
-  "Bash(git -* branch * --move*)",
-  "Bash(git branch * --force*)",
-  "Bash(git -* branch * --force*)",
-  "Bash(git tag -d*)",
-  "Bash(git -* tag -d*)",
-  "Bash(git tag * -d*)",
-  "Bash(git -* tag * -d*)",
-  "Bash(git tag -f*)",
-  "Bash(git -* tag -f*)",
-  "Bash(git tag * -f*)",
-  "Bash(git -* tag * -f*)",
-  "Bash(git tag *--delete*)",
-  "Bash(git -* tag *--delete*)",
-  "Bash(git tag *--force*)",
-  "Bash(git -* tag *--force*)",
-  "Bash(git checkout *)",
-  "Bash(git -* checkout *)",
-  "Bash(git checkout-index*)",
-  "Bash(git -* checkout-index*)",
-  "Bash(git read-tree*)",
-  "Bash(git -* read-tree*)",
-  "Bash(git sparse-checkout*)",
-  "Bash(git -* sparse-checkout*)",
-  "Bash(git restore*)",
-  "Bash(git -* restore*)",
-  "Bash(git stash*)",
-  "Bash(git -* stash*)",
-  "Bash(git switch *)",
-  "Bash(git -* switch *)",
-  "Bash(git bisect *)",
-  "Bash(git -* bisect *)",
-  "Bash(git rebase*)",
-  "Bash(git -* rebase*)",
-  "Bash(git pull *--rebase*)",
-  "Bash(git -* pull *--rebase*)",
-  "Bash(git pull -r*)",
-  "Bash(git -* pull -r*)",
-  "Bash(git pull * -r*)",
-  "Bash(git -* pull * -r*)",
-  "Bash(git * --abort)",
-  "Bash(git filter-branch*)",
-  "Bash(git -* filter-branch*)",
-  "Bash(git filter-repo*)",
-  "Bash(git -* filter-repo*)",
-  "Bash(git commit *--amend*)",
-  "Bash(git -* commit *--amend*)",
-  "Bash(git rm *)",
-  "Bash(git -* rm *)",
-  "Bash(git gc*)",
-  "Bash(git -* gc*)",
-  "Bash(git prune*)",
-  "Bash(git -* prune*)",
-  "Bash(git reflog expire*)",
-  "Bash(git -* reflog expire*)",
-  "Bash(git reflog delete*)",
-  "Bash(git -* reflog delete*)",
-  "Bash(git reflog drop*)",
-  "Bash(git -* reflog drop*)",
-  "Bash(git update-ref*)",
-  "Bash(git -* update-ref*)",
-  "Bash(git symbolic-ref *HEAD refs/*)",
-  "Bash(git -* symbolic-ref *HEAD refs/*)",
-  "Bash(git symbolic-ref -d*)",
-  "Bash(git -* symbolic-ref -d*)",
-  "Bash(git symbolic-ref * -d*)",
-  "Bash(git -* symbolic-ref * -d*)",
-  "Bash(git symbolic-ref *--delete*)",
-  "Bash(git -* symbolic-ref *--delete*)",
-  "Bash(git worktree remove*)",
-  "Bash(git -* worktree remove*)",
-  "Bash(git worktree prune*)",
-  "Bash(git -* worktree prune*)",
-  "Bash(git worktree add *)",
-  "Bash(git -* worktree add *)",
-  "Bash(git worktree move*)",
-  "Bash(git -* worktree move*)",
-  "Bash(git push *--force*)",
-  "Bash(git -* push *--force*)",
-  "Bash(git push -f*)",
-  "Bash(git -* push -f*)",
-  "Bash(git push * -f*)",
-  "Bash(git -* push * -f*)",
-  "Bash(git push * +*)",
-  "Bash(git -* push * +*)",
-  "Bash(git push *--delete*)",
-  "Bash(git -* push *--delete*)",
-  "Bash(git push -d*)",
-  "Bash(git -* push -d*)",
-  "Bash(git push * -d*)",
-  "Bash(git -* push * -d*)",
-  "Bash(git push *--mirror*)",
-  "Bash(git -* push *--mirror*)",
-  "Bash(git push *--prune*)",
-  "Bash(git -* push *--prune*)",
-  "Bash(git push* :?*)",
-  "Bash(git -* push* :?*)",
-  "Bash(git fetch *--force*)",
-  "Bash(git -* fetch *--force*)",
-  "Bash(git fetch -f*)",
-  "Bash(git -* fetch -f*)",
-  "Bash(git fetch * -f*)",
-  "Bash(git -* fetch * -f*)",
-  "Bash(git fetch * +*)",
-  "Bash(git -* fetch * +*)",
-  "Bash(gh pr checkout *)",
-  "Bash(gh pr co *)",
-  "Bash(gh pr merge*)",
-  "Bash(gh pr close -d*)",
-  "Bash(gh pr close * -d*)",
-  "Bash(gh pr close *--delete-branch*)",
-  "Bash(gh repo sync*)",
-  "Bash(gh repo delete*)",
-  "Bash(gh repo archive*)",
-  "Bash(gh repo rename*)",
-  "Bash(gh release delete*)",
-  "Bash(gh api *DELETE*)",
-  "Bash(wt switch *)",
-  "Bash(wt -* switch *)",
-  "Bash(wt remove*)",
-  "Bash(wt -* remove*)",
-  "Bash(wt merge*)",
-  "Bash(wt -* merge*)",
-  "Bash(wt step*)",
-  "Bash(wt -* step*)",
-  "Bash(wt hook*)",
-  "Bash(wt -* hook*)",
-]
-allow = [
-  "Bash(git status)",
-  "Bash(git diff *)",
-  "Bash(git log *)",
-  "Bash(git show *)",
-  "Bash(git add *)",
-  "Bash(shellcheck *)",
-  "Bash(shfmt *)",
-  "Bash(zsh -n *)",
-]
 
 # xAI plugin marketplace (Grok manages this block at runtime; kept so a fresh
 # sync does not trigger re-detection on next launch).

@@ -4,7 +4,6 @@ description: >
   Designs user flows and interfaces or evaluates how well an existing design supports a task. Brief it with the open decision, constraints and evidence, including relevant files or screens. Returns a recommendation, tradeoffs and checks. Read-only.
 model: claude-opus-5-5
 effort: high
-tools: Read, Grep, Glob
 omitClaudeMd: true
 ---
 

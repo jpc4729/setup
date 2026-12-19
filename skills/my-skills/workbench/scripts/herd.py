@@ -61,9 +61,6 @@ EFFORT_ARGS = {
 # Codex, or a tool that is not known, gets the notes of hc and the worker's send.
 QUIET_APPS = {"claude-code", "claude", "grok"}
 QUIET_PROGRAMS = {"claude", "grok"}
-# The lines of the Codex trust levels, read without tomllib.
-PROJECT_TABLE = re.compile(r'\[projects\.("(?:[^"\\]|\\.)*")\]')
-TRUST_LEVEL = re.compile(r'trust_level\s*=\s*"([^"\\]*)"')
 WAIT_SECONDS = 1800
 SNAPSHOT_SECONDS = 15
 REPORT_CLIP = 300
@@ -260,116 +257,6 @@ def check_core_account(tool):
         raise ValueError(f"hc exec printenv {variable} failed: {found}")
 
 
-def git_roots(cwd):
-    """The git root of the cwd and that of its main checkout, or () outside git.
-
-    The main checkout of a worktree holds their common `.git` folder.
-    """
-    found = sp.run(
-        ["git", "-C", str(cwd), "rev-parse", "--path-format=absolute"]
-        + ["--git-common-dir", "--show-toplevel"],
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    if found.returncode != 0:
-        return ()
-    common, top = (Path(line) for line in found.stdout.splitlines())
-    return top, common.parent if common.name == ".git" else top
-
-
-def projects_of(config):
-    """The tool's settings by folder, with real paths, as /tmp is /private/tmp."""
-    projects = config.get("projects")
-    if not isinstance(projects, dict):
-        return {}
-    return {
-        os.path.realpath(folder): project
-        for folder, project in projects.items()
-        if isinstance(project, dict)
-    }
-
-
-def claude_trust_gap(config, cwd, roots):
-    """Claude Code keys a folder by its main checkout, and it does not ask in a
-    folder below a trusted one."""
-    projects = projects_of(config)
-    if any(
-        projects.get(os.path.realpath(path), {}).get("hasTrustDialogAccepted") is True
-        for folder in (cwd, *roots)
-        for path in (folder, *folder.parents)
-    ):
-        return None
-    return roots[-1] if roots else cwd
-
-
-def codex_trust_gap(config, cwd, roots):
-    """Codex takes the trust level of the first of the cwd, its git root and
-    its main checkout that has one."""
-    projects = projects_of(config)
-    for folder in (cwd, *roots):
-        level = projects.get(os.path.realpath(folder), {}).get("trust_level")
-        if level is not None:
-            return None if level == "trusted" else folder
-    return roots[-1] if roots else cwd
-
-
-def read_toml(text):
-    """Parse TOML. On macOS's Python 3.9 without tomllib, read only the trust
-    levels that codex_trust_gap needs."""
-    try:
-        import tomllib
-    except ImportError:
-        return read_codex_trust(text)
-    return tomllib.loads(text)
-
-
-def read_codex_trust(text):
-    """The `[projects."<path>"]` tables and their `trust_level` lines, in the
-    form that Codex writes them, in the shape that tomllib gives."""
-    projects, table = {}, None
-    for line in text.splitlines():
-        line = line.strip()
-        if line.startswith("["):
-            header = PROJECT_TABLE.fullmatch(line)
-            # A TOML basic string escapes as a JSON string does.
-            table = projects.setdefault(json.loads(header[1]), {}) if header else None
-        elif table is not None and (level := TRUST_LEVEL.fullmatch(line)):
-            table["trust_level"] = level[1]
-    return {"projects": projects}
-
-
-# Each tool's trust file, parser and lookup of the folder that needs trust.
-# Grok trusts its folder by the `--trust` of its templates.
-TRUST = {
-    "claude": (".claude.json", json.loads, claude_trust_gap),
-    "codex": (".codex/config.toml", read_toml, codex_trust_gap),
-}
-
-
-def untrusted(tool, cwd):
-    """None if the tool trusts the cwd, else the folder to trust, its file and a note.
-
-    A trust screen would take the first message, and only the user may answer it.
-    """
-    name, parse, trust_gap = TRUST[tool]
-    path = Path.home() / name
-    note = ""
-    try:
-        config = parse(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        config = {}
-    except (OSError, ValueError) as error:
-        # The tool can be writing the file.
-        config = {}
-        note = f"{path} cannot be read ({error}): retry, or "
-    folder = trust_gap(config if isinstance(config, dict) else {}, cwd, git_roots(cwd))
-    if folder is None:
-        return None
-    note += f"ask the user to start {tool} in {folder} once and trust it"
-    return folder, path, note
-
-
 def hc_name(folder, name):
     """The task name and a hash of the run, unique among the runs' workers."""
     run_hash = hashlib.sha256(str(folder).encode()).hexdigest()[:RUN_HASH_LENGTH]
@@ -450,17 +337,6 @@ def start(args):
     info = coordinator_terminal(address)
     depth = child_depth(info)
     mode = report_mode(info)
-    if tool in TRUST and (gap := untrusted(tool, cwd)):
-        folder_to_trust, trust_file, note = gap
-        return {
-            "name": args.name,
-            "template": args.template,
-            "started": False,
-            "trusted": False,
-            "folder": str(folder_to_trust),
-            "trust_file": str(trust_file),
-            "note": note,
-        }, 1
     check_core_account(tool)
 
     task = (
@@ -763,10 +639,7 @@ def holds(folder, run):
 
 
 def clean(args):
-    """Delete the run folder, as Codex runs `rm` only with the user's approval.
-
-    Only a folder made by scratch herd-<slug> that no live worker uses.
-    """
+    """Delete a scratch run folder only when no live worker uses it."""
     given = Path(args.run)
     folder = run_folder(args.run)
     blocked = []

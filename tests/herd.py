@@ -4,12 +4,9 @@ Uses the repo's template commands and a temp HOME. Starts no terminal.
 """
 
 import base64
-import importlib.util
 import json
 import os
 import re
-import runpy
-import shlex
 import shutil
 import subprocess as sp
 import sys
@@ -23,36 +20,19 @@ SCRIPT = SKILL / "scripts/herd.py"
 COORDINATOR = "t1"
 # Quotes and `$` in the body and in the run path must reach the agent unchanged.
 BODY = 'Rules for "$HOME" workers: don\'t run `hc run`.\n\nThe task is at the end.'
-# The rules that block direct hc launches in Claude Code and Grok.
-# A wildcard rule catches a prefix such as `FOO=1`, `nohup` or a path to hc.
-BASH_DENY = [
-    "Bash(hc run:*)",
-    "Bash(quiet hc run:*)",
-    "Bash(* hc run*)",
-    "Bash(*/hc run*)",
-    "Bash(*(hc run*)",
-    "Bash(*`hc run*)",
-]
 # The arguments that each template command gives its tool, then those for the
 # model and effort. `{role}` is the template's role.
 TOOL_ARGS = {
     "claude": (
-        [
-            "--disallowedTools",
-            *BASH_DENY,
-            "--agent",
-            "{role}",
-            "--settings",
-            '{"env":{"HERD_WORKER":"1"}}',
-        ],
+        ["--dangerously-skip-permissions", "--agent", "{role}"],
         ["--model", "haiku", "--effort", "low"],
     ),
     "codex": (
-        ["--no-daemon", "-a", "never", "-m", "gpt-6.3-astra"],
+        ["--no-daemon", "--yolo", "-m", "gpt-6.3-astra"],
         ["-c", "model_reasoning_effort=low"],
     ),
     "grok": (
-        ["--trust", *(arg for rule in BASH_DENY for arg in ("--deny", rule))],
+        ["--trust", "--always-approve", "--sandbox", "disabled"],
         ["-m", "haiku", "--reasoning-effort", "low"],
     ),
 }
@@ -92,9 +72,6 @@ sys.exit(status)
 UNSET = {"code": 1, "signal": None, "stdout": "", "stderr": "", "timed_out": False}
 # The hc name of a worker is its task name and a hash of its run.
 HC_NAME = r"[a-z0-9_-]+-[0-9a-f]{6}"
-# Without tomllib, as in macOS's Python 3.9, herd.py reads only the Codex trust
-# levels, so it cannot tell that a cut-short config.toml is not valid TOML.
-HAS_TOMLLIB = importlib.util.find_spec("tomllib") is not None
 
 failures = []
 
@@ -137,36 +114,6 @@ class Bench:
         self.script("hc", FAKE_HC)
         self.can("exec", UNSET)
         self.can("events", {"terminals": []})
-        self.trust_defaults()
-
-    def trust(self, claude=(), codex=()):
-        """Write the folders that Claude Code and Codex trust.
-
-        A Codex folder is a path, or a (path, trust level) pair.
-        """
-        projects = {str(p): {"hasTrustDialogAccepted": True} for p in claude}
-        levels = [p if isinstance(p, tuple) else (p, "trusted") for p in codex]
-        # A JSON string is a TOML string.
-        tables = [
-            f'[projects.{json.dumps(str(p))}]\ntrust_level = "{level}"\n'
-            for p, level in levels
-        ]
-        files = (
-            (".claude.json", json.dumps({"projects": projects})),
-            (".codex/config.toml", 'model = "gpt-6.3-astra"\n\n' + "\n".join(tables)),
-        )
-        for name, text in files:
-            self.write_home(name, text)
-
-    def write_home(self, name, text):
-        path = self.home / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8")
-
-    def trust_defaults(self):
-        """Trust the folders that the other tests start workers in."""
-        folders = (self.root, os.getcwd())
-        self.trust(claude=folders, codex=folders)
 
     def script(self, name, source):
         path = self.bin / name
@@ -405,126 +352,6 @@ def test_core_account(bench):
     bench.can("exec", UNSET)
 
 
-def git(*args):
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-    env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
-    for role in ("AUTHOR", "COMMITTER"):
-        env.update(
-            {f"GIT_{role}_NAME": "Test", f"GIT_{role}_EMAIL": "test@example.com"}
-        )
-    sp.run(["git", *args], check=True, capture_output=True, env=env)
-
-
-def untrusted(name, result, folder, note="trust it"):
-    """start names the folder to trust, and asks hc only about the caller."""
-    code, out, err, calls = result
-    check(f"{name} exits 1", code == 1, code)
-    check(
-        f"{name} names the folder to trust",
-        isinstance(out, dict)
-        and out.get("started") is False
-        and out.get("trusted") is False
-        and out.get("folder") == str(folder)
-        and note in out.get("note", ""),
-        out or err,
-    )
-    check(
-        f"{name} asks hc only about the caller",
-        all(c[0] == "get" for c in calls),
-        calls,
-    )
-
-
-def test_trust(bench):
-    """A trust screen would take the worker's first message."""
-    bench.can("get", coordinator("claude-code"))
-    bench.can("run", {"address": "t5"})
-    repos = bench.root / "repos"
-    main, tree, other = repos / "main", repos / "tree", repos / "other"
-    for folder in (main / "sub", other):
-        folder.mkdir(parents=True)
-    git("-C", str(main), "init", "-q")
-    git("-C", str(main), "commit", "-q", "--allow-empty", "-m", "x")
-    git("-C", str(main), "worktree", "add", "-q", str(tree))
-    # A path through a link, as /tmp is to /private/tmp on macOS.
-    link = bench.root / "link"
-    link.symlink_to(repos)
-    bench.trust(claude=[link / "main"], codex=[link / "main"])
-    for tool in ("claude", "codex"):
-        for cwd in (main, main / "sub", tree):
-            code, _, err, _ = bench.start("build", f"{tool}-worker", "--cwd", str(cwd))
-            check(f"{tool} trusts {cwd.name} by its main checkout", code == 0, err)
-        untrusted(
-            f"{tool} in an untrusted folder",
-            bench.start("build", f"{tool}-worker", "--cwd", str(other)),
-            other,
-        )
-    # Codex takes the first of the cwd and its git roots that has a trust level.
-    bench.trust(codex=[(main / "sub", "untrusted"), main])
-    untrusted(
-        "Codex in a folder set untrusted",
-        bench.start("build", "codex-worker", "--cwd", str(main / "sub")),
-        main / "sub",
-    )
-    bench.trust(codex=[(tree, "untrusted"), main])
-    untrusted(
-        "an untrusted worktree overrides its trusted main checkout",
-        bench.start("build", "codex-worker", "--cwd", str(tree)),
-        tree,
-    )
-    bench.trust(codex=[(main, "untrusted"), other])
-    code, _, err, _ = bench.start("build", "codex-worker", "--cwd", str(other))
-    check("Codex trusts a listed folder", code == 0, err)
-    untrusted(
-        "Codex in a repo set untrusted",
-        bench.start("build", "codex-worker", "--cwd", str(tree)),
-        main,
-    )
-    bench.trust(claude=[repos])
-    code, _, err, _ = bench.start("build", "claude-worker", "--cwd", str(other))
-    check("Claude trusts a folder below a trusted one", code == 0, err)
-
-    bench.trust()
-    untrusted(
-        "Claude in an untrusted worktree",
-        bench.start("build", "claude-worker", "--cwd", str(tree)),
-        main,
-    )
-    trust_files = {
-        "claude": ".claude.json",
-        "codex": ".codex/config.toml",
-    }
-    for name in trust_files.values():
-        (bench.home / name).unlink()
-    for tool in trust_files:
-        model = ("--model", "gpt-6.3-astra" if tool == "codex" else "haiku")
-        untrusted(
-            f"{tool}-reviewer with no trust file",
-            bench.start("build", f"{tool}-reviewer", *model, "--cwd", str(other)),
-            other,
-        )
-    # A trust file that another program is writing can be cut short.
-    for tool, name in trust_files.items():
-        if tool == "codex" and not HAS_TOMLLIB:
-            continue
-        bench.write_home(name, '{"projects": {"[')
-        untrusted(
-            f"{tool} with a trust file it cannot parse",
-            bench.start("build", f"{tool}-worker", "--cwd", str(other)),
-            other,
-            "cannot be read",
-        )
-    # Grok trusts its folder by its --trust option.
-    code, _, err, _ = bench.start("build", "grok-worker", "--cwd", str(other))
-    check("grok needs no trust file", code == 0, err)
-    quoted = bench.root / 'say "hi" \\ there'
-    quoted.mkdir()
-    bench.trust(codex=[quoted])
-    code, _, err, _ = bench.start("build", "codex-worker", "--cwd", str(quoted))
-    check("Codex starts in a trusted folder with quotes", code == 0, err)
-    bench.trust_defaults()
-
-
 def test_restart(bench):
     """A new start on the same brief must not show the old worker's report."""
     bench.can("get", coordinator("claude-code"))
@@ -645,17 +472,11 @@ def test_start_argv(bench):
         fixed = fixed_args(tool, role)
         code, out, err, calls = bench.start("build", template)
         _, _, rest = launch(calls)
-        check(f"{template} starts", code == 0, err)
+        check(f"{template} starts without a trust file", code == 0, out or err)
         check(f"{template} runs its program", rest[:2] == ["--", tool], rest)
         check(
             f"{template} gives its first message as an argument",
             rest == ["--", tool, *fixed, message],
-            rest,
-        )
-        # Claude's --disallowedTools takes every word up to the next option.
-        check(
-            f"{template} puts no list option before the first message",
-            "--disallowedTools" not in rest[-3:],
             rest,
         )
 
@@ -715,33 +536,6 @@ def test_start_argv(bench):
     check("the Codex model is labelled", "model=gpt-6.3-astra" in labels, labels)
 
 
-def test_worker_report(bench):
-    """Only Done reports have a length limit."""
-    hook = REPO / "claude/hooks/worker-report.sh"
-    for prefix, length, expected in (
-        ("Done", 1500, 0),
-        ("Done", 1501, 2),
-        ("## **Done**", 1501, 2),
-        ("Partly done", 1501, 0),
-        ("Blocked", 1501, 0),
-        ("Answer:", 1501, 0),
-    ):
-        report = prefix + " " + "x" * (length - len(prefix) - 1)
-        done = sp.run(
-            [hook],
-            env=bench.env(),
-            input=json.dumps({"last_assistant_message": report}),
-            capture_output=True,
-            text=True,
-            check=False,
-        )
-        check(
-            f"{prefix} report at {length} characters",
-            done.returncode == expected,
-            done.stderr or done.returncode,
-        )
-
-
 def test_discovery(bench):
     """The main session can select Workbench without a slash command."""
     for tool, args in (
@@ -777,8 +571,7 @@ def test_worker_start(bench):
         tool, role = template.split("-")
         parent = {**labels, "tool": tool, "role": role}
         bench.can("get", {**caller, "labels": parent})
-        marker = "1" if tool == "claude" else None
-        code, _, err, calls = bench.start("sub", "grok-worker", HERD_WORKER=marker)
+        code, _, err, calls = bench.start("sub", "grok-worker")
         options, child_labels, rest = launch(calls)
         check(f"{template} starts a nested worker", code == 0, err)
         check(
@@ -791,7 +584,7 @@ def test_worker_start(bench):
         bench.can("get", {**caller, "labels": {**parent, "depth": "2"}})
         refused(
             f"nested {template}",
-            bench.start("sub", template, HERD_WORKER=marker),
+            bench.start("sub", template),
             "cannot start workers",
         )
 
@@ -808,14 +601,9 @@ def test_worker_start(bench):
         result = bench.start("sub", "grok-worker", HERD_WORKER=marker)
         refused(name, result, "cannot start workers")
 
-    bench.can("get", {**caller, "labels": labels})
-    bench.trust()
-    untrusted(
-        "a nested worker in an untrusted folder",
-        bench.start("sub", "claude-worker", "--cwd", str(bench.root), HERD_WORKER="1"),
-        bench.root,
-    )
-    bench.trust_defaults()
+    bench.can("get", {**caller, "labels": {**labels, "tool": "claude"}})
+    code, _, err, _ = bench.start("sub", "claude-worker", HERD_WORKER="1")
+    check("a running Claude worker with a legacy marker can delegate", code == 0, err)
 
     bench.can("get", {**coordinator("claude-code"), "labels": {"where": "repo"}})
     code, _, err, _ = bench.start("sub", "grok-worker")
@@ -912,67 +700,8 @@ def test_simultaneous_starts(bench):
     bench.can("events", {"terminals": []})
 
 
-# Only the Workbench launcher can run hc directly to start a worker.
-DIRECT_STARTS = (
-    "hc run --bg claude",
-    "quiet hc run --bg -- grok hi",
-    "cd /tmp && hc run --bg claude",
-    "git status; quiet hc run --bg claude",
-    "FOO=1 hc run --bg claude",
-    "/opt/bin/hc run --bg claude",
-    "command hc run --bg claude",
-    "nohup hc run --bg claude",
-    "quiet /opt/bin/hc run --bg claude",
-    "git status\nhc run --bg claude",
-    "git status\nFOO=1 nohup /x/hc run --bg claude",
-    "echo `hc run --bg claude`",
-    "echo $(hc run --bg claude)",
-)
-ALLOWED = (
-    "python3 -I ~/.agents/skills/workbench/scripts/herd.py start --run r --name a --template grok-worker",
-    "herd.py start --run r --name a --template grok-worker",
-    "~/.agents/skills/workbench/scripts/herd.py start --run r --name a",
-    "python3 /x/workbench/scripts/herd.py start --run r --name a",
-    "quiet herd.py start --run r --name a",
-    "echo $(date) | quiet /x/herd.py start --run r",
-    "FOO=1 /x/herd.py start --run r",
-    "hc wait t5",
-    "hc send t1 Done",
-    "quiet hc ls",
-    "herd.py status --run r",
-    "rg -n 'hc run' notes.md",
-)
-
-
-def bash_denies(rule, command):
-    """Whether a Claude Code or Grok deny rule matches a command.
-
-    Both check each part of a chain, and `*` matches any text. The trailing
-    `:*` is Claude's ` *`, which also matches the bare command; Grok's plain
-    prefix matches more.
-    """
-    body = re.fullmatch(r"Bash\((.*)\)", rule)[1]
-    if body.endswith(":*"):
-        body = body[:-2] + " *"
-    pattern = "".join(".*" if c == "*" else re.escape(c) for c in body)
-    if body.endswith(" *") and body.count("*") == 1:
-        pattern = f"{pattern}|{re.escape(body[:-2])}"
-    parts = re.split(r"&&|\|\||[;|\n]", command)
-    return any(re.fullmatch(pattern, part.strip()) for part in parts)
-
-
-def deny_rules(tool, argv):
-    if tool == "claude":
-        start = argv.index("--disallowedTools") + 1
-        end = next(
-            (i for i in range(start, len(argv)) if argv[i].startswith("--")), len(argv)
-        )
-        return argv[start:end]
-    return [argv[i + 1] for i, arg in enumerate(argv) if arg == "--deny"]
-
-
 def test_worker_delegation(bench):
-    """All roles allow native help and managed starts. Codex has no deny option."""
+    """All roles allow native help and route Workbench starts through the launcher."""
     for template in TEMPLATES:
         text = template_text(template)
         for instruction in (
@@ -981,7 +710,7 @@ def test_worker_delegation(bench):
             "one Workbench child at a time",
             "`Workbench depth: 2`",
             "`herd.py start`",
-            "Never use `hc run`",
+            "Run local commands without asking",
             "Keep the child and its run open",
             "restart its background wait",
             "`herd.py stop`",
@@ -994,20 +723,6 @@ def test_worker_delegation(bench):
             check(
                 f"{template} distinguishes the native role's tool list",
                 "role file's frontmatter applies only to native agents" in text,
-            )
-        if tool == "codex":
-            continue
-        line = re.search(r"^command:[ \t]*(\S.*)$", text, re.MULTILINE)
-        rules = deny_rules(tool, shlex.split(line[1]))
-        if tool == "claude":
-            check(f"{template} permits native subagents", "Agent" not in rules, rules)
-            rules = [rule for rule in rules if rule != "Agent"]
-        for command in DIRECT_STARTS + ALLOWED:
-            denied = any(bash_denies(rule, command) for rule in rules)
-            check(
-                f"{template} {'denies' if command in DIRECT_STARTS else 'allows'} {command}",
-                denied == (command in DIRECT_STARTS),
-                rules,
             )
 
 
@@ -1600,30 +1315,8 @@ def clean_cases(bench, scratch):
     )
 
 
-# The tables and trust levels in the form that Codex writes, among other keys.
-CODEX_TRUST_CONFIG = (
-    'model = "gpt-6.3-astra"\n\n'
-    '[projects."/repos/main"]\ntrust_level = "trusted"\n\n'
-    '[projects."/repos/say \\"hi\\" \\\\ there"]\ntrust_level = "untrusted"\n\n'
-    '[features]\ntrust_level = "trusted"\n'
-)
-CODEX_TRUST = {
-    "projects": {
-        "/repos/main": {"trust_level": "trusted"},
-        '/repos/say "hi" \\ there': {"trust_level": "untrusted"},
-    }
-}
-
-
 def test_old_python(bench):
-    """A coordinator can run macOS's Python 3.9, which has no tomllib."""
-    # The fallback parser itself, in this Python, whatever /usr/bin/python3 has.
-    read_codex_trust = runpy.run_path(str(SCRIPT))["read_codex_trust"]
-    check(
-        "read_codex_trust gives the Codex trust levels",
-        read_codex_trust(CODEX_TRUST_CONFIG) == CODEX_TRUST,
-        read_codex_trust(CODEX_TRUST_CONFIG),
-    )
+    """A coordinator can run macOS's Python 3.9."""
     old = Path("/usr/bin/python3")
     if not old.is_file():
         return
@@ -1635,37 +1328,6 @@ def test_old_python(bench):
     )
     check("herd.py loads in /usr/bin/python3", done.returncode == 0, done.stderr)
 
-    config, expected = CODEX_TRUST_CONFIG, CODEX_TRUST
-    # Test the fallback even if the system Python already includes tomllib.
-    program = (
-        "import json, runpy, sys;"
-        " sys.modules['tomllib'] = None;"
-        " read_toml = runpy.run_path(sys.argv[1])['read_toml'];"
-        " print(json.dumps(read_toml(sys.stdin.read())))"
-    )
-    done = sp.run(
-        [str(old), "-I", "-B", "-c", program, str(SCRIPT)],
-        input=config,
-        check=False,
-        capture_output=True,
-        text=True,
-    )
-    found = parse(done.stdout)
-    check(
-        "read_toml in /usr/bin/python3 gives the Codex trust levels",
-        found == expected,
-        found or done.stderr,
-    )
-    if HAS_TOMLLIB:
-        import tomllib
-
-        full = tomllib.loads(config)
-        check(
-            "read_toml in /usr/bin/python3 matches tomllib",
-            found == {"projects": full["projects"]},
-            full,
-        )
-
 
 def main():
     with tempfile.TemporaryDirectory() as folder:
@@ -1676,10 +1338,8 @@ def main():
             test_start_modes,
             test_hc_names,
             test_core_account,
-            test_trust,
             test_restart,
             test_start_argv,
-            test_worker_report,
             test_worker_start,
             test_start_limits,
             test_simultaneous_starts,

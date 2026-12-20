@@ -6,6 +6,7 @@ import { checkoutGroups, checkoutsOf, withoutPlace, rowText, enteredAt, icon, to
 // Mods cannot import each other, but this test may: repo-agents copies repo-spaces' place,
 // title and state glyph rules, and takes the rail width of repo-spaces and vitals.
 import * as spaces from "../herdr-app/mods/repo-spaces/model.js";
+import * as menus from "../herdr-app/mods/repo-spaces/menus.js";
 import * as vitals from "../herdr-app/mods/vitals/model.js";
 
 const home = "/Users/me";
@@ -185,15 +186,15 @@ test("the age counts from the app's state change, else from when the list saw it
 test("the state glyphs, colors and header button match repo-spaces'", () => {
   const t = { blocked: "#b", done: "#d", working: "#w", idle: "#i", unknown: "#u" };
   for (const s of ["blocked", "done", "working", "idle", null, "other"]) {
-    assert.equal(icon(s), spaces.icon(s), s);
-    assert.equal(tone(t, s), spaces.tone(t, s), s);
+    assert.equal(icon(s), menus.icon(s), s);
+    assert.equal(tone(t, s), menus.tone(t, s), s);
   }
-  assert.equal(HEADER_RIGHT, spaces.HEADER_RIGHT);
+  assert.equal(HEADER_RIGHT, menus.HEADER_RIGHT);
 });
 
 test("the section turns into the rail below the width of Spaces' and Vitals' rail", () => {
   for (const width of [159, 160, 199, 200, 268]) {
-    assert.equal(railed(width), spaces.sidebarLayout(width).rail, `${width}`);
+    assert.equal(railed(width), menus.sidebarLayout(width).rail, `${width}`);
     assert.equal(railed(width), vitals.form(width) === "bars", `${width}`);
   }
 });
@@ -209,12 +210,21 @@ const host = `
   export const panes = () => app.sessions.map((s) => s.pane);
   export const spaces = () => [...new Map(app.sessions.map((s) => [s.space.id, s.space])).values()];
   export const terminals = () => [], focused = () => app.focused, home = () => ${JSON.stringify(home)}, checking = () => true;
-  export const shared = (key) => (key === "agents.sort" ? app.sort : null), layoutOptions = () => ({});
+  export const shared = (key) => (key === "agents.sort" ? app.sort : app.shared?.get(key)), layoutOptions = () => ({});
+  export const setShared = (key, value) => app.shared.set(key, value);
+  export const layout = () => ({ children: [{ id: "sidebar", size: { px: app.width } }] });
+  export const props = () => ({}), theme = () => ({}), closeOverlay = () => {}, openOverlay = () => {}, nextCommand = () => {};
   export const setAgentOrder = (addresses) => { app.order = addresses; return null; };
   export const hc = async () => ({ code: 0 }), window = () => null;
   export const run = (...command) => { app.runs.push(command); return null; };
-  export const div = () => new Proxy({}, { get: (_row, _key, self) => () => self });
-  export const image = div, svg = div, h_flex = div;
+  export class View {}
+  export const div = () => new Proxy({}, { get: (row, key, self) => (arg, fn) => {
+    if (key === "id") row.id = arg;
+    if (key === "when" && arg) fn(self);
+    if (key === "on_click" && row.id === "sheet-agents-expand") app.expand = arg;
+    return self;
+  } });
+  export const image = div, svg = div, h_flex = div, v_flex = div;
 `;
 const storage = new Map();
 globalThis.localStorage = { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, String(value)) };
@@ -224,6 +234,21 @@ registerHooks({
 });
 const { AgentList } = await import("../herdr-app/mods/repo-agents/agents.js");
 const { RowFocus } = await import("../herdr-app/mods/repo-agents/focus.js");
+const { default: RepoAgents } = await import("../herdr-app/mods/repo-agents/main.js");
+
+test("Expand opens every narrow rail even when the remembered width is also narrow", () => {
+  for (const [width, remembered, expected] of [[160, 199, 268], [180, 320, 320], [199, 160, 268]]) {
+    app.runs = [];
+    app.width = width;
+    app.shared = new Map([["layout", "workbench"], ['["sidebar.width","workbench"]', remembered]]);
+    app.expand = null;
+    const view = new RepoAgents();
+    view.init({}, {});
+    view.render({});
+    app.expand();
+    assert.deepEqual(app.runs, [["layout.resize", { id: "sidebar", px: expected }]], String(width));
+  }
+});
 
 test("the Agents and Spaces rows share one focus.js, byte for byte", () => {
   const [agentsFocus, spacesFocus] = ["repo-agents", "repo-spaces"].map((mod) => readFileSync(new URL(`../herdr-app/mods/${mod}/focus.js`, import.meta.url)));

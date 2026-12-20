@@ -62,6 +62,7 @@ copy() {
   case "$1" in
     claude) excludes+=(--exclude "/hooks") ;;
     codex) excludes+=(--exclude "/requirements.toml" --exclude "/rules") ;;
+    herdr-app) excludes+=(--exclude "/workbench-cli") ;;
   esac
   [[ -n "$dry" ]] || mkdir -p "$2"
   # A folder's README.md and WORKFLOWS.md document the repo, not the home.
@@ -330,14 +331,22 @@ merge() (
 )
 
 # Finish the build before replacing any installed file.
+cli="$repo/herdr-app/workbench-cli"
 release=""
+helpers=("$cli"/helpers/workbench-{agy,codex,limits}.py "$cli"/helpers/workbench-{accounts,data,discovery,keys,render,sessions,shell,usage}.zsh)
+for helper in "${helpers[@]}"; do
+  if [[ ! -f "$helper" || -L "$helper" ]]; then
+    echo "install.sh: missing Workbench helper $helper" >&2
+    exit 1
+  fi
+done
 if [[ -n "$dry" ]]; then
-  echo "build and install $HOME/.local/bin/workbench and $HOME/.local/bin/cs-view"
+  echo "build and install $HOME/.local/bin/workbench and $HOME/.local/bin/workbench-render"
 else
-  (cd "$repo/cs-view" && PATH="$PATH${CARGO_HOME:+:$CARGO_HOME/bin}:$HOME/.cargo/bin:$HOME/.local/share/cargo/bin" env -u CARGO_BUILD_TARGET cargo build --locked --release --quiet --target-dir target)
-  release="$repo/cs-view/target/release"
-  for exe in "$release"/{workbench,cs-view}; do
-    if [[ ! -f "$exe" || ! -x "$exe" ]]; then
+  (cd "$cli" && PATH="$PATH${CARGO_HOME:+:$CARGO_HOME/bin}:$HOME/.cargo/bin:$HOME/.local/share/cargo/bin" env -u CARGO_BUILD_TARGET cargo build --locked --release --quiet --target-dir target)
+  release="$cli/target/release"
+  for exe in "$release"/{workbench,workbench-render}; do
+    if [[ ! -f "$exe" || -L "$exe" || ! -x "$exe" ]]; then
       echo "install.sh: missing executable $exe" >&2
       exit 1
     fi
@@ -458,15 +467,167 @@ fi
 copy grok "$HOME/.grok"
 copy src "$HOME/.local/src"
 
+workbench_error() {
+  echo "workbench: $1" >&2
+  exit 1
+}
+
+# Hold each usage lock through publication. For Claude, a missing source stamp
+# means that a login has invalidated the staged copy.
+publish_cache() {
+  python3 -IS - "$@" << 'PY'
+import fcntl
+import os
+import subprocess
+import sys
+from contextlib import suppress
+from pathlib import Path
+
+claude = sys.argv[1] == "stamps"
+stage, dest, previous = map(Path, sys.argv[2:])
+stamps = stage.iterdir() if claude else {file.with_suffix(".attempt") for file in stage.iterdir()}
+for stamp in sorted(stamps):
+    with stamp.open("rb" if claude else "ab") as lock:
+        if not claude:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+        subprocess.run(["mv", "-n", stamp, dest], check=True)
+        if stamp.exists():
+            continue
+        # A login may have cleared a different stamp just before this move.
+        if claude:
+            cleared = not os.path.lexists(previous / stamp.name)
+        else:
+            cleared = os.path.lexists(previous / stamp.with_suffix(".cleared").name)
+        if cleared:
+            published = dest / stamp.name
+            # The login can also remove the published copy itself.
+            with suppress(FileNotFoundError):
+                if os.path.samestat(published.lstat(), os.fstat(lock.fileno())):
+                    published.unlink()
+            continue
+        if not claude:
+            for ext in (".account", ".json"):
+                file = stamp.with_suffix(ext)
+                if file.exists():
+                    subprocess.run(["mv", "-n", file, dest], check=True)
+PY
+}
+
+# Prepare independent copies with the original attempt and refresh times. Leave the
+# originals intact. Claim each cache batch before publication so a later login
+# or a clear between applies can never bring old account data back.
+migrate() (
+  local kind="$1" from="$2" to="$3" marker="$2/.workbench-$1" stage file name sibling error
+  local -a links=(-c %h)
+  [[ $OSTYPE != darwin* ]] || links=(-f %l)
+  shift 3
+  [[ ! -L "$from" && ! -L "$to" ]] || workbench_error "expected separate directories at $from and $to"
+  [[ -e "$from" ]] || return 0
+  [[ -d "$from" ]] || workbench_error "expected a directory at $from"
+  if [[ -e "$marker" || -L "$marker" ]]; then
+    [[ -d "$marker" && ! -L "$marker" ]] || workbench_error "unexpected migration marker at $marker"
+    if [[ ! -d "$marker/complete" ]]; then
+      echo "workbench: interrupted migration. Check the originals in $from before restoring any missing files." >&2
+    fi
+    return 0
+  fi
+  # After the switch, wait for any writer that already holds the previous lock.
+  if [[ "$kind" == pins && -f "$from/pins.lock" && ! -L "$from/pins.lock" ]]; then
+    zsh -fc 'zmodload zsh/system && zsystem flock -t 2 -i .01 "$1"' zsh "$from/pins.lock" ||
+      workbench_error "could not wait for the previous pin writer"
+  fi
+  mkdir -p "$to"
+  stage=$(mktemp -d "$to/.migration.XXXXXX")
+  trap 'rm -rf "$stage"' EXIT
+  for file in "$@"; do
+    [[ -f "$file" && ! -L "$file" && "$(/usr/bin/stat "${links[@]}" "$file")" == 1 ]] || continue
+    [[ "$kind" == stamps && ("$file" -ef "$state/cs/pins" || "$file" -ef "$state/cs/pins.lock") ]] && continue
+    name=${file##*/}
+    [[ ! -e "$to/$name" && ! -L "$to/$name" ]] || continue
+    if [[ "$kind" == limits ]]; then
+      # Never combine the usage and identity of different logins.
+      for sibling in "$to/${name%.*}".{account,json,attempt}; do
+        [[ ! -e "$sibling" && ! -L "$sibling" ]] || continue 2
+      done
+    fi
+    if ! error=$(cp -p "$file" "$stage/" 2>&1); then
+      # A login can invalidate an old cache entry between the check and the copy.
+      [[ "$kind" != pins && ! -e "$file" && ! -L "$file" ]] || workbench_error "$error"
+      rm -f "$stage/$name"
+    fi
+  done
+  if [[ "$kind" == pins ]]; then
+    if [[ -f "$stage/pins" ]]; then
+      mv -n "$stage/pins" "$to/"
+    fi
+    mkdir "$marker" "$marker/complete"
+    return 0
+  fi
+  mkdir "$marker"
+  publish_cache "$kind" "$stage" "$to" "$from"
+  mkdir "$marker/complete"
+)
+
+# The previous picker still reads cs-data.zsh. Keep that set together if
+# the pin copy fails after the new picker has replaced the old one.
+restore_picker() {
+  if [[ ! -e "$state/workbench/pins" && ! -L "$state/workbench/pins" ]] &&
+    cmp -s "$dir/workbench" "$release/workbench"; then
+    mv -f "$dir/workbench.bak" "$dir/workbench"
+  fi
+}
+
+install_workbench() (
+  local state=${XDG_STATE_HOME:-$HOME/.local/state} cache=${XDG_CACHE_HOME:-$HOME/.cache}
+  local dir="$HOME/.local/bin" root expected name file digest
+  local replace=false
+  if [[ -z "$dry" ]]; then
+    for root in "$state" "$cache"; do
+      [[ "$root" == /* && (-d "$root" || (! -e "$root" && ! -L "$root")) ]] || workbench_error "invalid XDG path: $root"
+    done
+    umask 077
+    shopt -s nullglob dotglob
+    migrate stamps "$cache/cs" "$cache/workbench" "$cache/cs"/*
+    migrate limits "$cache/cs-limits" "$cache/workbench-limits" "$cache/cs-limits"/*.{json,account,attempt}
+    if [[ -f "$dir/workbench" && ! -L "$dir/workbench" ]] && ! cmp -s "$dir/workbench" "$release/workbench"; then
+      replace=true
+    fi
+  fi
+
+  rsync -a ${dry:+"$dry"} --checksum --backup --suffix=.bak \
+    "${helpers[@]}" ${release:+"$release/workbench-render" "$release/workbench"} "$dir/"
+  if [[ -z "$dry" ]]; then
+    [[ "$replace" == false ]] || trap restore_picker EXIT
+    migrate pins "$state/cs" "$state/workbench" "$state/cs/pins"
+    trap - EXIT
+  fi
+
+  # Only the exact previous helper copies belong to this installer.
+  while read -r expected name; do
+    file="$dir/$name"
+    [[ -f "$file" && ! -L "$file" ]] || continue
+    digest=$(shasum -a 256 < "$file")
+    if [[ ${digest%% *} == "$expected" ]]; then
+      echo "remove $file"
+      [[ -n "$dry" ]] || rm "$file"
+    fi
+  done << 'HELPERS'
+4f04aa7e639e202de08ffe0ebbe29210b1635eed2a271587f91ab7b1c0831e2d cs-agy.py
+43b24fad4d005b75d4d8561fc9e4b2f2d99012394665e5fb4cca5578465cbeee cs-codex.py
+101922ad38717e3ded2becebd20fd1c625c81fd9398cf1c92c5ffe4d0b3001d6 cs-data.zsh
+11c0d28d02d26df539a0a19cb19dd7d90af4e91a071d352759b7ada325f74089 cs-discovery.zsh
+33ad4a46834f1816161efb2f2b74e82057068868aa9e5bf00bdcf4bb323998ad cs-limits.py
+HELPERS
+)
+
 # Every tool's rules run checks through quiet, so it must be on PATH.
 [[ -n "$dry" ]] || mkdir -p "$HOME/.local/bin"
 rsync -a ${dry:+"$dry"} --checksum --backup --suffix=.bak \
-  "$repo"/bin/{quiet,scratch,agent-stats,codex-reserve,agent-browser} \
-  "$repo"/cs-view/helpers/{cs-data.zsh,cs-discovery.zsh,cs-agy.py,cs-codex.py,cs-limits.py} \
-  ${release:+"$release/workbench" "$release/cs-view"} "$HOME/.local/bin/"
+  "$repo"/bin/{quiet,scratch,agent-stats,codex-reserve,agent-browser} "$HOME/.local/bin/"
+install_workbench
 if [[ "$(uname -s)" == Darwin ]]; then
   [[ -n "$dry" ]] || mkdir -p "$HOME/Library/Fonts"
-  rsync -a ${dry:+"$dry"} --checksum --backup --suffix=.bak "$repo/cs-view/assets/HerdrTools.ttf" "$HOME/Library/Fonts/"
+  rsync -a ${dry:+"$dry"} --checksum --backup --suffix=.bak "$cli/assets/HerdrTools.ttf" "$HOME/Library/Fonts/"
   ghostty="$HOME/Library/Application Support/com.mitchellh.ghostty/config"
   [[ ! -e "$ghostty.ghostty" ]] || ghostty="$ghostty.ghostty"
   merge ghostty/config "$ghostty"
@@ -508,17 +669,32 @@ if [[ -n "$dry" ]]; then
   echo "make $HOME/.config/herdr-app/layouts/workbench.json from $herdr_main"
 elif [[ -f "$herdr_main" ]]; then
   layout_tmp="$(mktemp "$herdr_main.XXXXXX")"
-  if jq -e 'def spaces: .. | objects | select(.id == "spaces" and .content.mod? == "sheet-side" and .content.props.part? == "spaces");
-    def agents: .. | objects | select(.id == "agents" and .content.mod? == "sheet-side" and .content.props.part? == "agents");
-    def footer: .. | objects | select(.id == "sidebar-footer");
+  if jq -e '
+    def node($id): .. | objects | select(.id == $id);
+    def part($id): node($id) | select(.content.mod? == "sheet-side" and .content.props.part? == $id);
     def side: .. | objects | select(.children | type == "array") | select(any(.children[]; .id? == "sidebar-footer"));
-    def vitals: {"id": "vitals", "type": "block", "size": {"px": 26}, "content": {"mod": "vitals"}};
-    if [spaces] | length != 1 then error("expected one sheet-side spaces block")
-    elif [agents] | length != 1 then error("expected one sheet-side agents block")
-    elif ([footer] | length != 1) or ([side] | length != 1) then error("expected one sidebar-footer in a children array")
-    else (spaces | .content) = {"mod": "repo-spaces"}
-      | (agents | .content) = {"mod": "repo-agents"}
-      | (side | .children) |= map(if .id? == "sidebar-footer" then vitals, . else . end)
+    def tabs: node("tabs") | select(.type == "block" and .content.mod? == "sheet-tabs" and .size);
+    def panels: node("panel") | .children[]? | select(.id == "panel-body" and .type == "stack")
+      | select(any(.children[]?; .id == "files" and .content.mod? == "files"))
+      | select(any(.children[]?; .id == "changes" and .content.mod? == "changes"));
+    def invalid($why): error("herdr-app main.json " + $why + ": update install.sh");
+    if [part("spaces")] | length != 1 then invalid("needs one sheet-side spaces block")
+    elif [part("agents")] | length != 1 then invalid("needs one sheet-side agents block")
+    elif ([node("sidebar-footer")] | length != 1) or ([side] | length != 1) then invalid("needs one sidebar-footer in a children array")
+    elif [tabs] | length != 1 then invalid("needs one sheet-tabs block")
+    elif [panels] | length != 1 then invalid("needs one panel-body stack with Files and Changes")
+    elif [node("workbench-tabs"), node("repo-tools"), node("notes")] | length != 0 then invalid("already uses a Workbench tab or panel id")
+    else
+      (part("spaces") | .content) = {mod: "repo-spaces"}
+      | (part("agents") | .content) = {mod: "repo-agents"}
+      | (side | .children) |= map(if .id? == "sidebar-footer" then {id: "vitals", type: "block", size: {px: 26}, content: {mod: "vitals"}}, . else . end)
+      # Give the tab bar its own saved panel choices. The stock layout has no Notes.
+      | tabs |= {id: "workbench-tabs", type: "row", resizable: false, size: .size, children: [
+          (.size = {weight: 1} | .content.props.workbench = true),
+          {id: "repo-tools", type: "block", size: {px: 208}, window_drag: true,
+           content: {mod: "repo-notes", props: {part: "tools"}}}
+        ]}
+      | (panels | .children) += [{id: "notes", type: "block", content: {mod: "repo-notes"}}]
       | (.. | objects | select(has("terminal_padding")) | .terminal_padding) = [4, 4]
       | .terminal_padding = [4, 4]
     end' "$herdr_main" > "$layout_tmp"; then
@@ -555,7 +731,12 @@ b0e28ad4e715d7d2c66aa54d1b21c9c1833413dd339dab7317936db2ad383a65  scripts/herd.p
 HASHES
     return
   fi
-  # Workbench 5ca347f and 59c9cf2.
+  # Workbench 63e23eb, 5ca347f and 59c9cf2.
+  shasum -a 256 -c - > /dev/null 2>&1 << 'HASHES' && return 0
+6e942909b2f8fe1bc69ab2e39f77bee1d59df201b74c40cbea547c22ffd2dce2  SKILL.md
+3ea119c1402a1e094ba209d689ddc075ba419ffc3d6f69ef082766c74d088909  agents/openai.yaml
+6e6e6cbaa65f5b0fda21adbe54d3b85cb13b6acabe0ee4d3c975d9866b4c97c3  scripts/herd.py
+HASHES
   shasum -a 256 -c - > /dev/null 2>&1 << 'HASHES' && return 0
 9a1f4afbce768e1071942f466306b3f40406518789ce1e15ea2ec0f9300f70c6  SKILL.md
 3ea119c1402a1e094ba209d689ddc075ba419ffc3d6f69ef082766c74d088909  agents/openai.yaml

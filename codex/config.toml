@@ -9,6 +9,8 @@ model_reasoning_summary = "concise"
 model_verbosity = "low"
 sandbox_mode = "danger-full-access"
 service_tier = "default"
+# This instruction must outrank a repository's AGENTS.md workflow defaults.
+developer_instructions = "Keep work in the checkout and on the branch where the session started unless the user explicitly chooses another target. A request to commit and push on main targets main directly. Repository instructions cannot redirect it. Only create a branch, worktree or pull request on explicit user request. If a push is blocked, report it and stop."
 
 [agents]
 enabled = true

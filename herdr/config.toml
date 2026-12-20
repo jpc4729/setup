@@ -16,7 +16,7 @@ pane_borders = "always"
 # Herdr caps each command at 80 characters. Keep host and quota data separate.
 tab_bar_right = [
   { type = "command", command = "~/.config/herdr/status.sh", interval_seconds = 5, timeout_seconds = 2 },
-  { type = "command", command = "python3 -I ~/.local/bin/cs-limits.py status 2>/dev/null || :", interval_seconds = 30, timeout_seconds = 2 },
+  { type = "command", command = "python3 -I ~/.local/bin/workbench-limits.py status 2>/dev/null || :", interval_seconds = 30, timeout_seconds = 2 },
   { type = "hostname" },
 ]
 tab_bar_right_separator = " · "

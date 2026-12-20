@@ -11,7 +11,7 @@ Say what you want. For a question, analysis, review or verification alone, Claud
 5. Claude always reviews the whole task diff. If you request a commit, the review comes first. It checks reported defects, fixes those in scope and sends the fixes back once.
 6. Claude gives the result, changes, checks and any risk or blocker. If a defect or a `not ready` verdict remains, it says so first.
 
-The main session can run up to 3 live Workbench workers or reviewers directly across all runs. Each can run 1 live Workbench child. The child cannot start another Workbench agent. The main session and both levels can use native subagents as needed under their tool rules. Native subagents do not use Workbench slots.
+The main session can run up to 3 live Workbench workers or reviewers directly across all runs. Each can run 1 live Workbench child. The child cannot start another Workbench agent. The main session and both levels can use native subagents as needed under their tool rules. Native subagents do not use Workbench slots. The Workbench limits work only when agents cooperate, so agents start each Workbench worker or reviewer only with `herd.py start`, never with a direct `hc run`.
 
 ## Who reviews a change
 

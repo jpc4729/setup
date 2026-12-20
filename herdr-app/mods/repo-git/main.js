@@ -17,11 +17,18 @@ import {
   originLabel, repoLabel, checkoutCount, logPath, logEntries, shownEntries, commandLine, duration, ago, outputMarkdown,
 } from "./model.js";
 
+/** @import { Color, Context, Element, KeyEvent } from "gpui-kit" */
+/** @import { Choices, Field, LogEntry, Scope, Setting, TabId } from "./model.js" */
+/** @typedef {Record<string, Color>} Theme */
+/** @typedef {ReturnType<typeof settings>} Settings */
+
 const TIMEOUT = 10000;
 const LOG_EVERY = 3000;
 const SAVED_FOR = 1500;
+/** @param {string} name */
 const icon = (name) => svg(`mods/workspace-chrome/${name}.svg`).size(12).flex_none();
 
+/** @type {[Choices["strategy"], string, string][]} */
 const STRATEGIES = [
   ["merge", "Merge", "Fast-forwards when it can, else makes a merge commit."],
   ["rebase", "Rebase", "Replays your unpushed commits on top. Stops if the checkout has uncommitted changes."],
@@ -29,25 +36,43 @@ const STRATEGIES = [
 ];
 const NAMES = { strategy: "pull strategy", prune: "pruning", autofetch: "auto-fetch", minutes: "auto-fetch interval" };
 
+/** @param {unknown} error */
+function errorMessage(error) {
+  const message = error && typeof error === "object" && "message" in error ? error.message : null;
+  return String(message ?? error);
+}
+
 // Runs git with no prompt. A git that cannot start gives exit code -1.
-const git = (args) => exec("env", args, { timeout: TIMEOUT }).catch((e) => ({ code: -1, stdout: "", stderr: String(e?.message ?? e) }));
+/** @param {string[]} args */
+const git = (args) => exec("env", args, { timeout: TIMEOUT }).catch((e) => ({ code: -1, stdout: "", stderr: errorMessage(e) }));
+/** @param {string} text */
 const firstLine = (text) => (text ?? "").trim().split("\n")[0];
+/** @param {string} path */
 const tilde = (path) => (path.startsWith(`${home()}/`) ? `~${path.slice(home().length)}` : path);
 
 export default class RepoGit extends View {
+  /** @param {unknown} _props @param {Context} cx */
   init(_props, cx) {
+    /** @type {{tab?: TabId, repo?: string, path?: string}} */
     const p = props() ?? {};
+    /** @type {TabId} */
     this.tab = p.tab === "output" ? "output" : "settings";
     this.repo = p.repo ?? null;
     this.checkout = null; // the checkout's path, once git confirms it
+    /** @type {Scope} */
     this.scope = "all";
     this.entries = null;
+    /** @type {Set<string>} */
     this.globalFile = new Set();
     this.readError = null;
+    /** @type {Partial<Record<Field, string>>} */
     this.status = {}; // field -> "saving" | "saved" | an error
+    /** @type {Promise<void | string | null>} */
     this.saving = Promise.resolve();
+    /** @type {Set<Field>} */
     this.unlocked = new Set(); // inherited fields that Override made editable
     this.log = null;
+    /** @type {string | null | undefined} */
     this.logText = undefined;
     this.onlyHere = Boolean(p.path);
     this.handle = cx.focus_handle();
@@ -69,6 +94,7 @@ export default class RepoGit extends View {
   // The checkout at `folder`, its repo's git common dir and how many checkouts
   // share it. A path from repo-spaces stays as given, since the log names
   // checkouts by it; a terminal's folder becomes the root of its checkout.
+  /** @param {string | null} folder @param {boolean} given */
   async locate(folder, given) {
     if (!folder) return;
     const r = await git(gitArgs("-C", folder, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"));
@@ -96,6 +122,10 @@ export default class RepoGit extends View {
 
   // Writes `choice` for `field` at the shown scope, or removes the field's keys
   // there for null, then reads the values again and tells repo-spaces.
+  /**
+   * @template {Field} F
+   * @param {F} field @param {Choices[F] | null} choice @param {Context} cx
+   */
   apply(field, choice, cx) {
     if (this.status[field] === "saving") return;
     const [scope, checkout] = [this.scope, this.checkout];
@@ -129,6 +159,7 @@ export default class RepoGit extends View {
     });
   }
 
+  /** @param {Context} cx */
   readLog(cx) {
     if (this.readingLog) return;
     this.readingLog = true;
@@ -140,7 +171,7 @@ export default class RepoGit extends View {
         this.logText = text;
         this.log = logEntries(text);
       } catch (e) {
-        this.logError = String(e?.message ?? e);
+        this.logError = errorMessage(e);
         this.log ??= [];
       } finally {
         this.readingLog = false;
@@ -153,6 +184,7 @@ export default class RepoGit extends View {
     closeOverlay(props().overlay);
   }
 
+  /** @param {KeyEvent} e @param {Context} cx */
   onKey(e, cx) {
     if (e.key !== "escape") return;
     this.close();
@@ -160,6 +192,7 @@ export default class RepoGit extends View {
   }
 
   // ←/→ on the tab list. The controls below are outside it and keep their own arrows.
+  /** @param {KeyEvent} e @param {Context} cx */
   onTabKey(e, cx) {
     const tab = tabAfter(this.tab, e.key);
     if (!tab) return;
@@ -167,6 +200,7 @@ export default class RepoGit extends View {
     cx.stop_propagation();
   }
 
+  /** @param {TabId} tab @param {Context} cx */
   showTab(tab, cx) {
     this.tab = tab;
     if (tab === "output") this.readLog(cx);
@@ -175,6 +209,7 @@ export default class RepoGit extends View {
 
   // A Tab takes no keyboard, so the list around it holds the dialog's focus
   // handle: the dialog opens on it, a click returns to it, and Tab reaches it.
+  /** @param {Theme} t */
   tabList(t) {
     const tabs = Tabs.new("rg-tabs").accessibility_label("Git").flex().flex_row().gap(4)
       .children(TABS.map(([tab, label], i) => {
@@ -193,6 +228,11 @@ export default class RepoGit extends View {
   }
 
   // A RadioGroup drawn as one row of segments; `options` are [value, label].
+  /**
+   * @template T
+   * @param {Theme} t @param {string} id @param {string} label
+   * @param {[T, string][]} options @param {T} current @param {(value: T, cx: Context) => void} choose
+   */
   segments(t, id, label, options, current, choose, disabled = false) {
     return RadioGroup.new(id).axis("horizontal").accessibility_label(label)
       .flex().flex_row().flex_none().p(2).gap(2).rounded(8).border_1().border_color(t.border).bg(t.background)
@@ -209,6 +249,7 @@ export default class RepoGit extends View {
       }));
   }
 
+  /** @param {Theme} t @param {string} id @param {string} text @param {string} label @param {(cx: Context) => void} act */
   link(t, id, text, label, act) {
     return Button.new(id).flex_none().px(2).rounded(4).text_size(11.5).text_color(t.accent).cursor_pointer()
       .hover((s) => s.text_color(t.foreground)).focus((s) => s.bg(t.hover))
@@ -216,6 +257,7 @@ export default class RepoGit extends View {
       .child(text);
   }
 
+  /** @param {Theme} t @param {Field} field */
   saveState(t, field) {
     const s = this.status[field];
     const line = h_flex().gap(5).items_center().text_size(11.5).text_color(t.muted);
@@ -226,11 +268,17 @@ export default class RepoGit extends View {
 
   // One setting: its title and save state, its control, where its value comes
   // from, the link that overrides or resets it at this scope, and a failed write.
+  /**
+   * @param {Theme} t @param {Settings} view @param {Field} field @param {string} title
+   * @param {(disabled: boolean) => Element} control
+   */
   field(t, view, field, title, control) {
     const f = view[field];
     const repo = this.scope === "repo";
     const locked = repo && !f.overridden && !this.unlocked.has(field);
+    /** @param {Context} cx */
     const reset = (cx) => this.apply(field, null, cx);
+    /** @type {[string, string, (cx: Context) => void] | null} */
     let link = null;
     if (locked) link = ["Override", `Override the ${NAMES[field]} for ${this.repo}`, (cx) => { this.unlocked.add(field); cx.notify(); }];
     else if (repo && f.overridden) link = ["Use all-repos value", `Use the all-repos ${NAMES[field]} in ${this.repo}`, reset];
@@ -248,12 +296,14 @@ export default class RepoGit extends View {
       .when(Boolean(error), (el) => el.child(div().px(8).text_size(12).text_color(t.blocked).child(`Not saved: ${error}`)));
   }
 
+  /** @param {Theme} t @param {boolean} on @param {boolean} disabled */
   dot(t, on, disabled) {
     const color = disabled ? t.dim : t.accent;
     return div().mt(2).size(14).flex_none().flex().items_center().justify_center().rounded(7).border_1().border_color(on ? color : t.input)
       .when(on, (el) => el.child(div().size(6).rounded(3).bg(color)));
   }
 
+  /** @param {Theme} t @param {Setting} f @param {boolean} disabled */
   strategyControl(t, f, disabled) {
     return v_flex().gap(2)
       .child(RadioGroup.new("rg-strategy").axis("vertical").accessibility_label("Pull strategy").flex().flex_col().gap(2)
@@ -275,6 +325,10 @@ export default class RepoGit extends View {
   }
 
   // A Switch takes no state styles, so the row around it shows the hover.
+  /**
+   * @param {Theme} t @param {"prune" | "autofetch"} field @param {string} label
+   * @param {boolean} on @param {boolean} disabled @param {string | null} [note]
+   */
   switchControl(t, field, label, on, disabled, note = null) {
     const control = Switch.new(`rg-${field}`).checked(on).disabled(disabled).accessibility_label(label)
       .flex().flex_row().gap(10).items_center().px(8).py(4)
@@ -290,25 +344,33 @@ export default class RepoGit extends View {
 
   // The interval, off while auto-fetch is off. A value set by hand that is
   // none of the choices shows below them.
+  /** @param {Theme} t @param {Settings} view @param {boolean} disabled */
   intervalControl(t, view, disabled) {
-    const minutes = view.minutes.value;
+    const minutes = Number(view.minutes.value);
+    /** @type {[number, string][]} */
     const options = INTERVALS.map((n) => [n, `${n} min`]);
     return v_flex().px(8).gap(4)
       .child(h_flex().child(this.segments(t, "rg-minutes", "Fetch every", options, minutes, (n, cx) => this.apply("minutes", n, cx), disabled || !view.autofetch.value)))
       .when(!INTERVALS.includes(minutes), (el) => el.child(div().text_size(12).text_color(t.muted).child(`Every ${minutes} min, set outside this window`)));
   }
 
+  /** @param {Theme} t */
   footer(t) {
     if (this.scope !== "repo") return "Writes to your global Git configuration.";
     const shared = this.checkouts === 1 ? "its only checkout" : `all ${this.checkouts} checkouts`;
     return `Writes to ${tilde(this.commonDir)}/config, shared by ${shared} of ${this.repo}.`;
   }
 
+  /** @param {Theme} t */
   settingsTab(t) {
+    /** @param {string} text */
     const note = (text, color = t.dim) => div().pt(16).text_size(12.5).text_color(color).child(text);
     if (!this.entries) return note(this.readError ? `Couldn't load git config: ${this.readError}` : "Loading git config…", this.readError ? t.blocked : t.dim);
     const view = settings(this.entries, this.scope, this.globalFile);
-    const scopes = [["all", "All repos"], ...(this.checkout ? [["repo", this.repo]] : [])];
+    /** @type {[Scope, string][]} */
+    const scopes = [["all", "All repos"]];
+    if (this.checkout) scopes.push(["repo", this.repo]);
+    /** @param {Scope} scope @param {Context} cx */
     const chooseScope = (scope, cx) => { this.scope = scope; this.unlocked.clear(); cx.notify(); };
     return v_flex().id("rg-settings").flex_1().min_h(0).overflow_y_scrollbar()
       .child(div().pt(12).text_size(12.8).line_height("19px").text_color(t.muted)
@@ -318,16 +380,18 @@ export default class RepoGit extends View {
         .child(this.segments(t, "rg-scope", "Applies to", scopes, this.scope, chooseScope)))
       .when(Boolean(this.readError), (el) => el.child(note(`Couldn't reload git config: ${this.readError}`, t.blocked)))
       .child(this.field(t, view, "strategy", "Pull strategy", (off) => this.strategyControl(t, view.strategy, off)))
-      .child(this.field(t, view, "prune", "Fetch", (off) => this.switchControl(t, "prune", "Remove remote branches deleted upstream", view.prune.value, off)))
-      .child(this.field(t, view, "autofetch", "Auto-fetch", (off) => this.switchControl(t, "autofetch", "Fetch in the background", view.autofetch.value, off,
+      .child(this.field(t, view, "prune", "Fetch", (off) => this.switchControl(t, "prune", "Remove remote branches deleted upstream", view.prune.value === true, off)))
+      .child(this.field(t, view, "autofetch", "Auto-fetch", (off) => this.switchControl(t, "autofetch", "Fetch in the background", view.autofetch.value === true, off,
         "Only while Herdr is visible. Updates counts; never changes files.")))
       .child(this.field(t, view, "minutes", "Fetch every", (off) => this.intervalControl(t, view, off)))
       .child(div().pt(18).text_size(12).text_color(t.dim).child(this.footer(t)));
   }
 
+  /** @param {Theme} t @param {LogEntry} e @param {number} i @param {number} now */
   logEntry(t, e, i, now) {
     const ok = e.code === 0;
     const text = outputMarkdown(e);
+    /** @param {string} s */
     const meta = (s, color = t.dim) => div().flex_none().text_size(11.5).text_color(color).child(s);
     return v_flex().flex_none().gap(4).py(8).border_b(1).border_color(t.border)
       .child(h_flex().gap(8).items_center().text_size(12.5)
@@ -340,10 +404,12 @@ export default class RepoGit extends View {
       .when(Boolean(text), (el) => el.child(div().pl(20).text_size(12).child(TextView.markdown(`rg-out-${e.at}-${i}`, text).selectable(true))));
   }
 
+  /** @param {Theme} t */
   outputTab(t) {
     const here = this.onlyHere && this.checkout ? this.checkout : null;
     const rows = this.log && shownEntries(this.log, here);
     const now = Date.now();
+    /** @param {string} text */
     const line = (text, color = t.dim) => div().py(8).text_size(12.5).text_color(color).child(text);
     let list;
     if (this.logError) list = [line(`Couldn't read ${tilde(logPath(home()))}: ${this.logError}`, t.blocked)];
@@ -356,6 +422,7 @@ export default class RepoGit extends View {
       .accessibility_label(`Open a terminal in ${this.checkout}`)
       .on_click(() => { this.close(); run("space.new", { folder: this.checkout, machine: "" }); })
       .child(icon("terminal").text_color(t.muted)).child("Open a terminal here");
+    /** @param {boolean} only @param {Context} cx */
     const chooseFilter = (only, cx) => { this.onlyHere = only; cx.notify(); };
     return v_flex().flex_1().min_h(0).pt(12).gap(6)
       .when(Boolean(this.checkout), (el) => el.child(h_flex().gap(8).items_center()
@@ -367,7 +434,7 @@ export default class RepoGit extends View {
 
   // The dialog's fixed height holds both tabs, so a switch never resizes it.
   render() {
-    const t = theme();
+    const t = /** @type {Theme} */ (theme());
     const panel = this.tab === "settings" ? this.settingsTab(t) : this.outputTab(t);
     return v_flex().id("repo-git").on_key_down((e, cx) => this.onKey(e, cx))
       .size_full().min_h(0).p(18).bg(t.popover).text_color(t.foreground)

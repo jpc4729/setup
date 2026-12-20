@@ -9,6 +9,9 @@
 // change both.
 import { checking, focused, run } from "herdr";
 
+/** @import { Color, Context, Element, FocusHandle, KeyEvent } from "gpui-kit" */
+/** @typedef {(cx: Context) => void} RowAction */
+
 // A row's focus ring is a 1 px border, clear until the row has the keyboard.
 // Each row takes it off its padding, so its lanes stay where they were.
 export const RING = 1;
@@ -31,23 +34,30 @@ function giveKeyboardBack() {
 
 export class RowFocus {
   // `menuFocus` is the focus handle of the rows' menu, for a list whose rows have one.
+  /** @param {FocusHandle | null} menuFocus */
   constructor(menuFocus = null) {
+    /** @type {Map<string, FocusHandle>} */
     this.handles = new Map(); // each drawn row's id to its focus handle
+    /** @type {Set<string>} */
     this.drawn = new Set(); // the ids of the rows this render drew
+    /** @type {string[]} */
     this.listed = []; // the ids of the rows the last render drew, in list order
     this.keyboard = false; // whether the keyboard moved last, not the pointer: only then a focused row shows its ring
     // Whether a row had the keyboard when this copy last opened an overlay,
     // until the next "focus", key or row press, null after: an open overlay
     // keeps keys and presses from the list, so one that reaches it shows the
     // overlay closed, also when its close sent no "focus".
+    /** @type {boolean | null} */
     this.overlayKeys = null;
     this.menuFocus = menuFocus;
+    /** @type {boolean | null} */
     this.menuKeys = null; // whether a row had the keyboard when the open menu opened, null with none open
     this.making = false;
   }
 
   // The focus handle of the row `id`, or null on the frame that first draws
   // it: cx.focus_handle() throws in render, so sync makes it after.
+  /** @param {string} id */
   handle(id) {
     this.drawn.add(id);
     return this.handles.get(id) ?? null;
@@ -55,6 +65,7 @@ export class RowFocus {
 
   // After a render, outside it: frees the handles of the rows it no longer
   // drew and makes those of the rows it drew without one, then draws again.
+  /** @param {Context} cx */
   sync(cx) {
     const drawn = this.drawn;
     this.drawn = new Set();
@@ -82,6 +93,7 @@ export class RowFocus {
   // The "focus" command: pane navigation (pane.go) gave the list the
   // keyboard, or an overlay over it closed. After an overlay that this copy
   // opened while the keyboard was elsewhere, it stays where that overlay left it.
+  /** @param {string | null} first */
   focusCommand(first) {
     const hadKeys = this.overlayKeys;
     this.overlayKeys = null;
@@ -102,6 +114,7 @@ export class RowFocus {
   // After the menu of the row `id` closed: `refocus` gives the keyboard back,
   // to the row when a row had it as the menu opened, else to the focused
   // pane, as after a click.
+  /** @param {string} id @param {boolean} refocus */
   menuClosed(id, refocus) {
     const hadKeys = this.menuKeys;
     this.menuKeys = null;
@@ -111,6 +124,7 @@ export class RowFocus {
 
   // Pane navigation (pane.go) gave the list the keyboard: the row `first`
   // takes it, else the first row, with its ring.
+  /** @param {string | null} first */
   enter(first) {
     const handle = [first, ...this.listed].map((id) => id != null && this.handles.get(id)).find(Boolean);
     if (!handle) return;
@@ -119,6 +133,7 @@ export class RowFocus {
   }
 
   // A key that moves the keyboard between rows shows the focused row's ring.
+  /** @param {KeyEvent} e @param {Context} cx */
   keyMoved(e, cx) {
     this.overlayKeys = null;
     if (!MOVE_KEYS.has(e.keystroke) || this.keyboard) return;
@@ -127,6 +142,7 @@ export class RowFocus {
   }
 
   // A press of the pointer in the list hides the ring.
+  /** @param {Context} cx */
   pointerUsed(cx) {
     if (!this.keyboard) return;
     this.keyboard = false;
@@ -139,6 +155,7 @@ export class RowFocus {
   // focused pane: typing and ⌘V still reach the terminal, or to the menu that
   // the press opened. A click that shows another pane has moved the keyboard
   // there by then.
+  /** @param {string} id @param {Context} cx */
   pointerPressed(id, cx) {
     this.overlayKeys = null;
     this.pointerUsed(cx);
@@ -156,6 +173,12 @@ export class RowFocus {
   // right-click does, and ← and → run `fold(folded, cx)`, if any, with true
   // and false. A key that reaches the row from inside it, such as from its
   // "…" or its open menu, is theirs.
+  /**
+   * @param {Element} row
+   * @param {string} id
+   * @param {{ activate: RowAction, menu?: RowAction, fold?: (folded: boolean, cx: Context) => void }} actions
+   * @param {Record<string, Color>} t
+   */
   focusable(row, id, { activate, menu = null, fold = null }, t) {
     const handle = this.handle(id);
     return row.when(Boolean(handle), (el) => el.track_focus(handle)).tab_index(0)

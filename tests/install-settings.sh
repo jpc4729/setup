@@ -12,9 +12,13 @@ live="$fixture_home/.codex/config.toml"
 primary="$fixture_home/.codex"
 reserve="$fixture_home/.codex-reserve"
 herdr="$fixture_home/.config/herdr"
+cli="$repo/herdr-app/workbench-cli"
+fixture_cli="$fixture/herdr-app/workbench-cli"
+cache="$fixture_home/cache"
+state="$fixture_home/state"
 log="$tmp/logs/install"
 mkdir -p "$tmp/logs" "$fake_bin" "$fixture_home"
-mkdir -p "$fixture"/{bin,cs-view,claude,codex,grok,src,worktrunk,herdr/plugins/repo-label,herdr-app,skills/{vendored,my-skills}/fixture}
+mkdir -p "$fixture"/{bin,claude,codex,grok,src,worktrunk,herdr/plugins/repo-label,skills/{vendored,my-skills}/fixture} "$fixture_cli"
 cp "$repo/install.sh" "$fixture/"
 cp -R "$repo/skills/my-skills/workbench" "$fixture/skills/my-skills/"
 mkdir -p "$fixture/herdr-app/mods/accounts"
@@ -22,7 +26,7 @@ cp "$repo/herdr-app/mods/accounts/agent-home.sh" "$fixture/herdr-app/mods/accoun
 cp -R "$repo/ghostty" "$fixture/"
 cp -R "$repo/guard" "$fixture/"
 cp "$repo"/bin/{quiet,scratch,agent-stats,codex-reserve,agent-browser} "$fixture/bin/"
-ln -s "$repo"/cs-view/{helpers,assets} "$fixture/cs-view/"
+cp -R "$cli"/{helpers,assets} "$fixture_cli/"
 cp -R "$repo/herdr/agent-detection" "$fixture/herdr/"
 mkdir -p "$fixture/herdr-core/templates"
 printf '%s\n' 'worker template' > "$fixture/herdr-core/templates/claude-worker.md"
@@ -52,7 +56,7 @@ case "$tool:$WRITE_TEST" in
   cargo:build-fail) exit 99 ;;
   cargo:no-renderer | cargo:no-picker)
     mkdir -p target/release
-    if [[ "$WRITE_TEST" == no-picker ]]; then exe=cs-view; else exe=workbench; fi
+    if [[ "$WRITE_TEST" == no-picker ]]; then exe=workbench-render; else exe=workbench; fi
     touch "target/release/$exe"
     chmod +x "target/release/$exe"
     exit 0
@@ -134,6 +138,7 @@ apply() (
   export REAL_PATH="$PATH"
   export CARGO_HOME="${CARGO_HOME:-$HOME/.cargo}" RUSTUP_HOME="${RUSTUP_HOME:-$HOME/.rustup}"
   PATH="$fake_bin:$PATH" HOME="$fixture_home" XDG_CONFIG_HOME="$fixture_home/.config" TMPDIR="$tmp/logs" \
+    XDG_CACHE_HOME="$cache" XDG_STATE_HOME="$state" \
     CARGO_BUILD_TARGET=other WRITE_TEST="$test" LIVE="$live" /bin/bash "$fixture/install.sh" "$@" > "$log" 2>&1
 )
 
@@ -156,41 +161,113 @@ apply build-fail -n || fail 'dry run failed'
 grep -Fq "merge codex/config.toml into $reserve/config.toml" "$log" || fail 'dry run omitted reserve settings'
 grep -Fq "$reserve/hooks.json" "$log" || fail 'dry run omitted reserve links'
 grep -Fq "$installed_bin/workbench" "$log" || fail 'dry run omitted workbench'
-grep -Fq "$installed_bin/cs-view" "$log" || fail 'dry run omitted cs-view'
+grep -Fq "$installed_bin/workbench-render" "$log" || fail 'dry run omitted workbench-render'
+if grep -Fq 'workbench-cli/' "$log"; then fail 'dry run included the CLI source'; fi
 
 mkdir -p "$installed_bin"
 printf '#!/bin/sh\ntouch "%s/cs-was-run"\n' "$fixture_home" > "$installed_bin/cs"
 chmod +x "$installed_bin/cs"
 cp "$installed_bin/cs" "$tmp/logs/custom-cs"
 printf 'saved cs\n' > "$installed_bin/cs.bak"
+printf 'custom renderer\n' > "$installed_bin/cs-view"
 printf 'old picker\n' > "$installed_bin/workbench"
-printf 'old renderer\n' > "$installed_bin/cs-view"
+printf 'old renderer\n' > "$installed_bin/workbench-render"
+mkdir -p "$state/cs" "$cache"/{cs,cs-limits,workbench,workbench-limits}
+printf 'owner/b\nowner/a\n' > "$state/cs/pins"
+touch "$state/cs/pins.lock"
+printf 'old\n' > "$cache/cs/default"
+printf 'new\n' > "$cache/workbench/default"
+touch "$cache/cs/%custom home"
+ln -s "$cache/cs/default" "$cache/cs/linked"
+ln "$cache/cs/default" "$cache/cs/hardlink"
+for file in codex-1.{attempt,account,json} agy-2.{account,json} grok-3.json; do
+  echo "$file" > "$cache/cs-limits/$file"
+done
+mkdir "$cache/cs-limits/grok-3.cleared"
+echo newer > "$cache/workbench-limits/agy-2.json"
+touch -t 202001020304 "$cache/cs/%custom home" "$cache/cs-limits/"*
+legacy_helpers=63e23eb779213542102a5c68ca6f2aeb6491b2f9:cs-view/helpers
+if git -C "$repo" cat-file -e "$legacy_helpers" 2> /dev/null; then
+  git -C "$repo" archive "$legacy_helpers" -- 'cs-*' | tar -xf - -C "$installed_bin"
+fi
+echo edited >> "$installed_bin/cs-agy.py"
+ln -sf "$installed_bin/cs-agy.py" "$installed_bin/cs-discovery.zsh"
+apply build-fail -n || fail 'upgrade dry run failed'
+[[ ! -e "$state/workbench" && ! -e "$cache/cs/.workbench-stamps" && ! -e "$cache/cs-limits/.workbench-limits" ]] ||
+  fail 'upgrade dry run migrated Workbench data'
 for failure in build-fail no-renderer no-picker; do
-  if apply "$failure"; then fail "ignored cs-view failure ($failure)"; fi
-  [[ ! -e "$primary" && ! -e "$fixture_home/.agents" && "$(< "$installed_bin/workbench")" == 'old picker' && "$(< "$installed_bin/cs-view")" == 'old renderer' ]] ||
-    fail "cs-view failure changed the previous installation ($failure)"
+  if apply "$failure"; then fail "ignored Workbench failure ($failure)"; fi
+  [[ ! -e "$primary" && ! -e "$fixture_home/.agents" && ! -e "$state/workbench" &&
+    ! -e "$cache/cs/.workbench-stamps" && ! -e "$cache/cs-limits/.workbench-limits" &&
+    "$(< "$installed_bin/workbench")" == 'old picker' && "$(< "$installed_bin/workbench-render")" == 'old renderer' ]] ||
+    fail "Workbench failure changed the previous installation ($failure)"
   if [[ "$failure" != build-fail ]]; then
     grep -Fq 'missing executable' "$log" || fail "did not check for both executables ($failure)"
-    rm -r "$fixture/cs-view/target"
+    rm -r "$fixture_cli/target"
   fi
 done
-rm "$fixture"/cs-view/{helpers,assets}
-rmdir "$fixture/cs-view"
-ln -s "$repo/cs-view" "$fixture/cs-view"
+rm "$fixture_cli/helpers/workbench-keys.zsh"
+if apply normal; then fail 'accepted a missing Workbench helper'; fi
+grep -Fq 'missing Workbench helper' "$log" && [[ ! -e "$primary" ]] ||
+  fail 'installer changed files before checking the helpers'
+rm -r "$fixture_cli"
+ln -s "$cli" "$fixture_cli"
+
+fresh="$tmp/downloads/fresh"
+mkdir -p "$fresh/.local"
+cp -R "$fixture_home/.local/share" "$fresh/.local/"
+fixture_home="$fresh" state="" cache="" apply normal || fail 'fresh install failed'
+[[ ! -e "$fresh/.local/state/workbench" && ! -e "$fresh/.cache/workbench-limits" &&
+  ! -e "$fresh/.local/bin/workbench.bak" && -x "$fresh/.local/bin/workbench-render" ]] ||
+  fail 'fresh install created migration data or missed the renderer'
+HOME="$fresh" XDG_CACHE_HOME="" XDG_STATE_HOME="" env -u WORKBENCH_HELPERS -u WORKBENCH_CD_FILE \
+  "$fresh/.local/bin/workbench" --list repos || fail 'fresh picker could not use the installed helpers'
+
+mkdir "$tmp/logs/pin-store"
+ln -s "$tmp/logs/pin-store" "$state/workbench"
+if apply normal; then fail 'accepted a linked pin directory'; fi
+[[ "$(< "$installed_bin/workbench")" == 'old picker' && ! -e "$tmp/logs/pin-store/pins" && ! -e "$state/cs/.workbench-pins" ]] ||
+  fail 'lost the previous picker or wrote into a linked pin directory'
+unlink "$state/workbench"
 apply normal || fail 'initial install failed'
 if [[ "$(uname -s)" == Darwin ]]; then
-  cmp "$repo/cs-view/assets/HerdrTools.ttf" "$fixture_home/Library/Fonts/HerdrTools.ttf" || fail 'tool logos were not installed'
+  cmp "$cli/assets/HerdrTools.ttf" "$fixture_home/Library/Fonts/HerdrTools.ttf" || fail 'tool logos were not installed'
 fi
-cmp "$repo/cs-view/target/release/cs-view" "$installed_bin/cs-view" || fail 'release renderer was not installed'
-[[ -x "$installed_bin/cs-view" && "$(< "$installed_bin/cs-view.bak")" == 'old renderer' ]] || fail 'missing executable or backup'
+[[ ! -e "$fixture_home/.config/herdr-app/workbench-cli" && ! -L "$fixture_home/.config/herdr-app/workbench-cli" ]] ||
+  fail 'installer copied the CLI source or build directory'
+cmp "$cli/target/release/workbench-render" "$installed_bin/workbench-render" || fail 'release renderer was not installed'
+[[ -x "$installed_bin/workbench-render" && ! -L "$installed_bin/workbench-render" &&
+  "$(< "$installed_bin/workbench-render.bak")" == 'old renderer' ]] || fail 'missing executable or backup'
 cmp "$repo/herdr/agent-detection/agy.toml" "$herdr/agent-detection/agy.toml" || fail 'agy detection was not installed'
-cmp "$repo/cs-view/target/release/workbench" "$installed_bin/workbench" || fail 'native workbench was not installed'
-[[ -x "$installed_bin/workbench" && "$(< "$installed_bin/workbench.bak")" == 'old picker' ]] || fail 'missing executable or workbench backup'
+cmp "$cli/target/release/workbench" "$installed_bin/workbench" || fail 'native workbench was not installed'
+[[ -x "$installed_bin/workbench" && ! -L "$installed_bin/workbench" &&
+  "$(< "$installed_bin/workbench.bak")" == 'old picker' ]] || fail 'missing executable or workbench backup'
+[[ "$(< "$installed_bin/cs-view")" == 'custom renderer' && "$(tail -1 "$installed_bin/cs-agy.py")" == edited &&
+  -L "$installed_bin/cs-discovery.zsh" ]] || fail 'installer removed a custom file or link'
+for file in cs-codex.py cs-limits.py cs-data.zsh; do
+  [[ ! -e "$installed_bin/$file" ]] || fail "installer kept the retired $file"
+done
+[[ -d "$state/cs/.workbench-pins/complete" && -d "$cache/cs/.workbench-stamps/complete" &&
+  -d "$cache/cs-limits/.workbench-limits/complete" ]] || fail 'Workbench migration did not finish'
+cmp "$state/cs/pins" "$state/workbench/pins" || fail 'lost pin order or original pins'
+[[ ! -e "$state/workbench/pins.lock" && "$(< "$cache/workbench/default")" == new &&
+  ! -L "$cache/workbench/linked" && ! -e "$cache/workbench/linked" && ! -e "$cache/workbench/hardlink" &&
+  "$(< "$cache/workbench-limits/agy-2.json")" == newer && ! -e "$cache/workbench-limits/agy-2.account" &&
+  ! -e "$cache/workbench-limits/grok-3.json" && ! -e "$cache/workbench-limits/grok-3.attempt" ]] ||
+  fail 'migration mixed identities, restored cleared usage, followed a link or overwrote files'
+for file in "$cache/cs/%custom home" "$cache"/cs-limits/codex-1.*; do
+  copy=${file/\/cs/\/workbench}
+  cmp "$file" "$copy" && [[ ! "$file" -ef "$copy" && ! "$file" -ot "$copy" && ! "$file" -nt "$copy" ]] ||
+    fail "invalid migration of $file"
+done
+echo changed > "$state/workbench/pins"
+rm "$cache/workbench/%custom home" "$cache/workbench-limits"/codex-1.*
 skills="$fixture_home/.agents/skills"
 links="$fixture_home/.claude/skills"
 [[ -L "$links/workbench" && "$links/workbench" -ef "$skills/workbench" ]] || fail 'Claude did not receive Workbench'
 diff -r "$repo/skills/my-skills/workbench" "$skills/workbench" || fail 'incorrect Workbench skill'
-for helper in "$repo"/cs-view/helpers/{cs-data.zsh,cs-discovery.zsh,cs-agy.py,cs-codex.py,cs-limits.py} "$repo/bin/codex-reserve"; do
+for helper in "$cli"/helpers/workbench-*.{py,zsh} "$repo/bin/codex-reserve"; do
+  [[ ! -L "$installed_bin/${helper##*/}" ]] || fail "$helper was installed as a link"
   cmp "$helper" "$installed_bin/${helper##*/}" || fail "$helper was not installed"
 done
 [[ "$(state "$live")" == *:600 && ! -e "$live.bak" ]] || fail 'first file was not private or got a backup'
@@ -205,7 +282,7 @@ printf 'late hooks\n' > "$primary/hooks.json"
 [[ "$(< "$reserve/hooks.json")" == 'late hooks' ]] || fail 'late primary hooks did not reach reserve'
 initial="$(state "$live")"
 initial_reserve="$(state "$reserve/config.toml")"
-initial_view="$(state "$installed_bin/cs-view")"
+initial_view="$(state "$installed_bin/workbench-render")"
 initial_picker="$(state "$installed_bin/workbench")"
 work="$fixture_home/.codex-work"
 team="$fixture_home/.claude-team"
@@ -225,7 +302,10 @@ if [[ "$(uname -s)" == Darwin ]]; then
     fail 'Ghostty needs exactly one tool logo mapping and its original settings'
   [[ "$(< "$ghostty.bak")" == 'font-family = Menlo' ]] || fail 'Ghostty backup changed on repeat install'
 fi
-[[ "$(state "$installed_bin/cs-view")" == "$initial_view" && "$(< "$installed_bin/cs-view.bak")" == 'old renderer' ]] ||
+[[ "$(< "$state/workbench/pins")" == changed && "$(< "$state/cs/pins")" == $'owner/b\nowner/a' &&
+  ! -e "$cache/workbench/%custom home" && ! -e "$cache/workbench-limits/codex-1.json" ]] ||
+  fail 'rerun lost pins or restored cleared usage'
+[[ "$(state "$installed_bin/workbench-render")" == "$initial_view" && "$(< "$installed_bin/workbench-render.bak")" == 'old renderer' ]] ||
   fail 'first rerun replaced the renderer or its backup'
 [[ "$(state "$installed_bin/workbench")" == "$initial_picker" && "$(< "$installed_bin/workbench.bak")" == 'old picker' ]] ||
   fail 'first rerun replaced workbench or its backup'
@@ -235,9 +315,11 @@ cmp "$tmp/logs/custom-cs" "$installed_bin/cs" || fail 'installer replaced a cust
 [[ "$(state "$reserve/config.toml")" == "$initial_reserve" && -z "$(find "$reserve" -name '*.bak*')" ]] ||
   fail 'first rerun changed reserve settings or backed up a correct link'
 
-for revision in 5ca347f8d84e48fd1971402b1b201816dd78587a 59c9cf29c83fff3fbc2ead18b91a1f79bc0bb9b0; do
+for revision in 5ca347f8d84e48fd1971402b1b201816dd78587a 59c9cf29c83fff3fbc2ead18b91a1f79bc0bb9b0 63e23eb779213542102a5c68ca6f2aeb6491b2f9; do
   legacy="$revision:skills/my-skills/workbench"
   git -C "$repo" cat-file -e "$legacy" 2> /dev/null || continue
+  rm -r "$skills/workbench"
+  mkdir "$skills/workbench"
   git -C "$repo" archive "$legacy" | tar -xf - -C "$skills/workbench"
   apply normal || fail 'Workbench upgrade failed'
   diff -r "$repo/skills/my-skills/workbench" "$skills/workbench" || fail 'old Workbench launch checks stayed active'
@@ -332,32 +414,51 @@ fi
 # Build from main on every install. A failed render must keep the last good layout.
 layouts="$fixture_home/.config/herdr-app/layouts"
 mkdir -p "$layouts"
-printf '%s\n' '{"terminal_padding": [0, 0], "panes": [{"id": "spaces", "content": {"mod": "sheet-side", "props": {"part": "spaces"}}},
-  {"id": "agents", "content": {"mod": "sheet-side", "props": {"part": "agents"}}}, {"id": "spaces", "content": {"mod": "other"}},
-  {"id": "sidebar", "children": [{"id": "sidebar-footer"}]}, {"id": "term", "terminal_padding": [2, 2]}]}' > "$layouts/main.json"
-apply normal || fail 'install with a Herdr app layout failed'
-jq -e '[.panes[:3][].content] == [{"mod": "repo-spaces"}, {"mod": "repo-agents"}, {"mod": "other"}]
-  and [.panes[3].children[].id] == ["vitals", "sidebar-footer"]
-  and .panes[3].children[0].content.mod == "vitals"
-  and ([.. | objects | .terminal_padding? // empty] | unique) == [[4, 4]]' "$layouts/workbench.json" > /dev/null ||
-  fail 'the workbench layout lacks repo-spaces, repo-agents, vitals or the 4 px padding, or changed another block'
+cat > "$tmp/logs/main.json" << 'JSON'
+{
+  "panels": [
+    {"id":"spaces","terminal_padding":[6,18],"content":{"mod":"sheet-side","props":{"part":"spaces"}}},
+    {"id":"agents","content":{"mod":"sheet-side","props":{"part":"agents"}}},
+    {"id":"spaces","content":{"mod":"other"}},
+    {"id":"sidebar","children":[{"id":"sidebar-footer","content":{"mod":"sheet-side","props":{"part":"foot"}}}]}
+  ],
+  "children": [
+    {"id":"tabs","type":"block","size":{"px":46},"window_drag":true,"content":{"mod":"sheet-tabs"}},
+    {"id":"panel","type":"column","hidden":true,"size":{"px":368},"min":280,"max":900,"children":[
+      {"id":"panel-body","type":"stack","active":"files","children":[
+        {"id":"files","type":"block","content":{"mod":"files","props":{"bare":true}}},
+        {"id":"changes","type":"block","content":{"mod":"changes","props":{"bare":true}}}
+      ]}
+    ]}
+  ]
+}
+JSON
+cp "$tmp/logs/main.json" "$layouts/main.json"
+apply normal || fail "the layout did not render"
+jq -e '
+  [.panels[].content] == [{"mod": "repo-spaces"}, {"mod": "repo-agents"}, {"mod": "other"}, null] and
+  [.panels[3].children[] | [.id, .content.mod]] == [["vitals", "vitals"], ["sidebar-footer", "sheet-side"]] and
+  .terminal_padding == [4, 4] and .panels[0].terminal_padding == [4, 4] and
+  (.children[0] | .id == "workbench-tabs" and .type == "row" and .resizable == false and .size.px == 46 and
+    (.children[0] | .id == "tabs" and .window_drag and .content.mod == "sheet-tabs" and .content.props.workbench and .size.weight == 1) and
+    (.children[1] | .id == "repo-tools" and .window_drag and .content == {"mod":"repo-notes","props":{"part":"tools"}} and .size == {"px":208})) and
+  (.children[1] | .hidden and .size.px == 368 and .min == 280 and .max == 900 and
+    (.children[0] | .active == "files" and
+      [.children[] | [.id, .content.mod, .content.props.bare]] ==
+        [["files","files",true], ["changes","changes",true], ["notes","repo-notes",null]]))
+' "$layouts/workbench.json" > /dev/null ||
+  fail "unexpected Workbench layout: $(< "$layouts/workbench.json")"
 [[ "$(state "$work/config.toml")" == "$named_config" ]] || fail 'repeat install replaced the named config'
 cp "$layouts/workbench.json" "$tmp/logs/workbench.json"
 apply normal || fail 'install with an existing workbench layout failed'
 cmp "$layouts/workbench.json" "$tmp/logs/workbench.json" || fail 'repeat install changed the workbench layout'
-printf '%s\n' '{"id":"spaces","content":{"mod":"sheet-side","props":{"part":"spaces"}}}' > "$layouts/main.json"
-if apply normal; then fail 'accepted a layout without a sidebar footer'; fi
+for change in '.panels[0].content.mod = "spaces"' 'del(.panels[1])' '.panels += [.panels[1]]' '.panels[1].content.mod = "agents"' \
+  'del(.panels[3])' '.children[0].content.mod = "tabs"' '.children += [.children[0]]' \
+  '.children[1].children[0].type = "row"' 'del(.children[1].children[0].children[1])' '.children += [{"id":"notes"}]'; do
+  jq "$change" "$tmp/logs/main.json" > "$layouts/main.json"
+  if apply normal; then fail "the layout rendered after $change"; fi
+done
 cmp "$layouts/workbench.json" "$tmp/logs/workbench.json" || fail 'bad main layout replaced the last good layout'
-footer='{"id":"sidebar","children":[{"id":"sidebar-footer"}]}'
-spaces='{"id":"spaces","content":{"mod":"sheet-side","props":{"part":"spaces"}}}'
-agents='{"id":"agents","content":{"mod":"sheet-side","props":{"part":"agents"}}}'
-printf '{"panels":[%s,%s]}\n' "$spaces" "$footer" > "$layouts/main.json"
-if apply normal; then fail 'accepted a layout without a sheet-side agents block'; fi
-printf '{"panels":[%s,%s,%s,%s]}\n' "$spaces" "$agents" "$agents" "$footer" > "$layouts/main.json"
-if apply normal; then fail 'accepted a layout with two sheet-side agents blocks'; fi
-printf '{"panels":[%s,%s,%s]}\n' "$spaces" '{"id":"agents","content":{"mod":"agents"}}' "$footer" > "$layouts/main.json"
-if apply normal; then fail 'accepted a layout whose agents block is not sheet-side'; fi
-cmp "$layouts/workbench.json" "$tmp/logs/workbench.json" || fail 'a main layout without one sheet-side agents block replaced the last good layout'
 rm "$layouts/main.json"
 rm "$work/config.toml"
 ln "$live" "$work/config.toml"
@@ -662,7 +763,7 @@ cp -R "$repo/skills/my-skills/context-doctor" "$fixture/skills/my-skills/"
 skill="$fixture_home/.agents/skills/context-doctor"
 mkdir -p "$skill/references"
 touch "$skill/references/tool-matrix.md"
-printf '%s\n' 'model = "old"' 'review_model = "old"' 'model_reasoning_effort = "medium"' \
+printf '%s\n' 'model = "old"' 'review_model = "old"' 'model_reasoning_effort = "medium"' 'developer_instructions = "old"' \
   '[agents]' 'default_subagent_model = "old"' 'default_subagent_reasoning_effort = "low"' \
   '[plugins."paper-desktop@paper"]' 'enabled = false' '[projects.personal]' 'trust_level = "trusted"' > "$live"
 printf '%s\n' '[projects.reserve]' 'trust_level = "untrusted"' '[[skills.config]]' 'name = "local"' 'enabled = true' > "$reserve/config.toml"
@@ -677,6 +778,8 @@ yq -p toml -o json '.' "$fixture_home/.grok/config.toml" | jq -e '
   .ui.permission_mode == "always-approve" and .ui.yolo and .permission == {local:true}
 ' > /dev/null || fail 'Grok kept old rules or lost local settings'
 for home in "$primary" "$reserve"; do
+  yq -p toml -o json '.' "$home/config.toml" | jq -e '.developer_instructions | contains("A request to commit and push on main targets main directly.")' > /dev/null ||
+    fail "missing Codex Git instructions in $home"
   yq -p toml -o json -e '.approval_policy == "never" and .sandbox_mode == "danger-full-access"' "$home/config.toml" > /dev/null ||
     fail "expected full access without approvals in $home"
   cmp "$repo/codex/AGENTS.md" "$home/AGENTS.md" || fail "missing Codex instructions in $home"
@@ -684,7 +787,7 @@ done
 yq -p toml -o json '.' "$herdr/config.toml" | jq -e '
   .ui.local and (.ui.tab_bar_right | length == 3 and
     .[0].command == "~/.config/herdr/status.sh" and
-    .[1] == {type:"command",command:"python3 -I ~/.local/bin/cs-limits.py status 2>/dev/null || :",interval_seconds:30,timeout_seconds:2} and
+    .[1] == {type:"command",command:"python3 -I ~/.local/bin/workbench-limits.py status 2>/dev/null || :",interval_seconds:30,timeout_seconds:2} and
     .[2].type == "hostname")
 ' > /dev/null || fail 'Herdr lost local settings or did not install the host and limits commands'
 yq -p toml -o json '.' "$live" | jq -e '

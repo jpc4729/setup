@@ -15,10 +15,13 @@ export const SCRIPT = [
   "/bin/df -k /System/Volumes/Data",
 ].join("; ");
 
+/** @param {string | undefined} s */
 const num = (s) => (/^\d+(\.\d+)?$/.test(s ?? "") ? Number(s) : NaN);
 
 // vm_stat's counts by name ("Pages wired down": 235650) and its page size.
+/** @param {string} text */
 function pages(text) {
+  /** @type {Record<string, number>} */
   const count = {};
   for (const m of text.matchAll(/^"?([^":\n]+)"?:\s+(\d+)\.$/gm)) count[m[1]] = Number(m[2]);
   return { size: num(text.match(/page size of (\d+) bytes/)?.[1]), count };
@@ -29,6 +32,7 @@ function pages(text) {
 // CPU is the sum of the processes' shares over the cores, at most 100. RAM used
 // is what Activity Monitor counts: app memory (anonymous less purgeable), wired
 // and compressed pages.
+/** @param {string} stdout */
 export function parse(stdout) {
   const [sizes, vm, ps, df] = stdout.split(/^--$/m).map((s) => s.trim());
   if (df === undefined) return null;
@@ -53,11 +57,15 @@ export function parse(stdout) {
 // gives it (10^9 bytes).
 const GiB = 2 ** 30;
 const GB = 1e9;
+/** @param {number} bytes */
 const diskGB = (bytes) => (bytes < 10 * GB ? (bytes / GB).toFixed(1) : String(Math.round(bytes / GB)));
+
+/** @typedef {NonNullable<ReturnType<typeof parse>>} Reading */
 
 // The line's three parts: each with its long and short text, its use from 0 to
 // 1 for the rail's bar, and `warn` at high use: CPU or RAM at 90% and up, disk
 // with less than 10% or 20 GB free.
+/** @param {Reading} v */
 export function parts(v) {
   const used = Math.round(v.ram.used / GiB);
   const total = Math.round(v.ram.total / GiB);
@@ -69,9 +77,11 @@ export function parts(v) {
   ];
 }
 
+/** @param {number} x */
 const pct = (x) => `${Math.round(x * 100)}%`;
 
 // The tooltip: the exact numbers, one line each.
+/** @param {Reading} v */
 export const tip = (v) => [
   `CPU ${v.cpu.toFixed(1)}% of ${v.cores} cores`,
   `RAM ${(v.ram.used / GiB).toFixed(2)} of ${(v.ram.total / GiB).toFixed(2)} GB used (${pct(v.ram.used / v.ram.total)}): app, wired and compressed`,
@@ -81,4 +91,5 @@ export const tip = (v) => [
 // The line's form for the sidebar's width in px: the long one in the default
 // 268 px sidebar, the short one below 260 px, and in the rail, which the
 // sidebar becomes below 200 px as repo-spaces' does, three bars.
+/** @param {number} width */
 export const form = (width) => (width < 200 ? "bars" : width < 260 ? "short" : "long");

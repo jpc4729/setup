@@ -3,16 +3,26 @@
 // mod cannot import another mod's code, so rootOf and knownRoot, the space
 // roots in checkoutsOf, the place rule in checkoutOf and withoutPlace are copies
 // from dot_config/herdr-app/mods/repo-spaces/model.js (rootOf, knownRoot,
-// entriesOf, placeOf and sessionLabel there), and ICON, icon, tone and
-// HEADER_RIGHT: keep them in step.
+// entriesOf, placeOf and sessionLabel there). Keep ICON, icon, tone and
+// HEADER_RIGHT in sync with repo-spaces/menus.js.
+
+/** @import { AgentInfo, PaneInfo, SpaceInfo, Status } from "herdr" */
+/** @typedef {Record<string, import("gpui-kit").Color>} Palette */
+/** @typedef {{ key: string, label: string, names: (string | null)[] }} Checkout */
+/** @typedef {Pick<SpaceInfo, "id" | "name"> & Partial<SpaceInfo>} AgentSpace */
+/** @typedef {{ agent: AgentInfo, state: Status | null }} Item */
+/** @typedef {{ id: string, label: string, members: Item[], state?: Status | null }} Group */
 
 // Below this width the sidebar is the rail, as in repo-spaces (RAIL_BELOW) and vitals (form).
 const RAIL_BELOW = 200;
+/** @param {number} width */
 export const railed = (width) => width < RAIL_BELOW;
 
 // The same symbols as the herdr TUI: they differ by shape, not only by color.
 const ICON = { blocked: "×", working: "◐", done: "✓", idle: "○" };
+/** @param {Status | null} s */
 export const icon = (s) => ICON[s] ?? "·";
+/** @param {Palette} t @param {Status | null} s */
 export const tone = (t, s) => t[s] ?? t.unknown;
 
 // The header button centers 26 px from the right edge, on the rows' last column.
@@ -22,6 +32,7 @@ export const HEADER_RIGHT = 13;
 // the space after that terminal's repo or folder, so it is the first folder of
 // `cwd` below `home` with that name (a repo such as atlas/atlas/models keeps its
 // root), else `cwd` itself (null with none).
+/** @param {string | null} cwd @param {string} name @param {string} home */
 function rootOf(cwd, name, home) {
   if (!cwd) return null;
   const parts = cwd.split("/");
@@ -30,6 +41,7 @@ function rootOf(cwd, name, home) {
 }
 
 // Check the nearest ancestor first, without scanning the other spaces' roots.
+/** @param {string} cwd @param {Set<string>} roots */
 function knownRoot(cwd, roots) {
   let dir = cwd;
   while (!roots.has(dir)) {
@@ -41,8 +53,10 @@ function knownRoot(cwd, roots) {
 }
 
 // Each space's first terminal pane, by the order of `ps`.
+/** @param {SpaceInfo[]} sp @param {PaneInfo[]} ps */
 function firstTerminals(sp, ps) {
   const spaceOfTab = new Map(sp.flatMap((s) => (s.tabs ?? []).map((tab) => [tab.id, s.id])));
+  /** @type {Map<string, PaneInfo>} */
   const first = new Map();
   for (const p of ps) {
     const space = spaceOfTab.get(p.tab);
@@ -59,6 +73,12 @@ function firstTerminals(sp, ps) {
 // root: the space's first terminal has `e.root`, a later one takes a known root
 // that holds it, else its own folder. `names` are the branch and folder that a
 // title may end in, as repo-spaces' sessionLabel takes them from the place.
+/**
+ * @param {{ cwd: string | null, branch: string | null, root: string | null }} e
+ * @param {AgentSpace} s
+ * @param {{ src: string, home: string, roots: Set<string> }} context
+ * @returns {Checkout}
+ */
 function checkoutOf(e, s, { src, home, roots }) {
   if (s.machine || !e.cwd) return { key: `id:${s.id}`, label: s.name, names: [e.branch] };
   const parts = e.cwd.startsWith(src) ? e.cwd.slice(src.length).split("/") : [];
@@ -70,19 +90,25 @@ function checkoutOf(e, s, { src, home, roots }) {
 
 // Each agent's checkout ({ key, label, names }, see checkoutOf) by its address.
 // `sp` and `ps` are the app's spaces and panes; `home` has no trailing slash.
+/** @param {AgentInfo[]} list @param {SpaceInfo[]} sp @param {PaneInfo[]} ps @param {string} home */
 export function checkoutsOf(list, sp, ps, home) {
   const src = `${home}/.local/src/`;
   const spaceOf = new Map(sp.map((s) => [s.id, s]));
   const paneOf = new Map(ps.map((p) => [p.pane, p]));
   const first = firstTerminals(sp, ps);
-  const roots = new Set(), rootOfSpace = new Map();
+  /** @type {Set<string>} */
+  const roots = new Set();
+  /** @type {Map<string, string | null>} */
+  const rootOfSpace = new Map();
   for (const s of sp) {
     const root = s.machine || s.named ? null : rootOf(first.get(s.id)?.cwd || s.folder, s.name, home);
     if (root && root !== home) roots.add(root);
     rootOfSpace.set(s.id, root);
   }
+  /** @type {Map<string, Checkout>} */
   const at = new Map();
   for (const agent of list) {
+    /** @type {AgentSpace} */
     const space = spaceOf.get(agent.space) ?? { id: agent.space, name: agent.space_name };
     const pane = paneOf.get(agent.pane) ?? null;
     const e = {
@@ -98,7 +124,9 @@ export function checkoutsOf(list, sp, ps, home) {
 // The Agents section's groups for `items` ({ agent, state }, in list order): one
 // per checkout of `checkouts` (checkoutsOf), merged across spaces, in the order
 // of each one's first agent.
+/** @param {Item[]} items @param {Map<string, Checkout>} checkouts */
 export function checkoutGroups(items, checkouts) {
+  /** @type {Map<string, Group>} */
   const groups = new Map();
   for (const item of items) {
     const at = checkouts.get(item.agent.address);
@@ -112,6 +140,7 @@ export function checkoutGroups(items, checkouts) {
 
 // A title without a final ` | <name>` for the first of `names` (falsy ones
 // skipped) that it ends in; a title that would be empty stays whole.
+/** @param {string} title @param {Checkout["names"]} names */
 export function withoutPlace(title, names) {
   for (const name of names) {
     if (!name) continue;
@@ -122,9 +151,11 @@ export function withoutPlace(title, names) {
 }
 
 const STATE = { blocked: "Needs you", done: "Done", working: "Working", idle: "Idle" };
+/** @param {Status | null} status */
 export const stateWords = (status) => STATE[status] ?? "Idle";
 
 // When an agent entered its state: the app's `since`, else when the list saw it change.
+/** @param {number | null} since @param {number} seen */
 export const enteredAt = (since, seen) => since ?? seen;
 
 // What an agent's row says: `title`, its label without its checkout's branch
@@ -132,6 +163,7 @@ export const enteredAt = (since, seen) => since ?? seen;
 // at its right, null for a row under its checkout's header (`grouped`); `tip`,
 // the full label, checkout and time in its state; and `said`, the screen
 // reader's label, such as "Fix, atlas › main, needs you for 36m, pinned".
+/** @param {{ label: string, programName?: string, status: Status, ageText: string, place: Checkout, grouped: boolean, pinned?: boolean }} row */
 export function rowText({ label, programName, status, ageText, place, grouped, pinned = false }) {
   const short = withoutPlace(label, place.names);
   const title = /^\d+$/.test(short) ? programName || short : short;

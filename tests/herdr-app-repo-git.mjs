@@ -10,7 +10,7 @@ import {
   settings, originLabel, repoLabel, checkoutCount, logEntries, shownEntries, commandLine, duration, ago, outputMarkdown, TABS, tabAfter,
 } from "../herdr-app/mods/repo-git/model.js";
 // The writer of the log and its own copy of repoLabel: one mod cannot import another.
-import { logLine, appendLog, gitArgv, fetchArgs, repoLabel as writerRepoLabel } from "../herdr-app/mods/repo-spaces/model.js";
+import { logLine, appendLog, gitArgv, fetchArgs, repoLabel as writerRepoLabel } from "../herdr-app/mods/repo-spaces/git-state.js";
 
 let cases = 0;
 function test(name, fn) {

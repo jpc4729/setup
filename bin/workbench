@@ -1,6 +1,6 @@
 #!/usr/bin/env zsh
 # Run the release build from a checkout. install.sh installs the Rust binary.
-dir=${0:A:h:h}/cs-view
+dir=${0:A:h:h}/herdr-app/workbench-cli
 exe=$dir/target/release/workbench
 [[ -x $exe ]] || { print -u2 "workbench: build the release as described in README.md"; exit 1; }
-CS_HELPERS=$dir/helpers exec "$exe" "$@"
+WORKBENCH_HELPERS=$dir/helpers exec "$exe" "$@"

@@ -26,6 +26,7 @@ case ${1-} in
 esac
 tool=$1 id=$2 home=${3:-}
 cache=${XDG_CACHE_HOME:-$HOME/.cache}
+limits="$HOME/.local/bin/workbench-limits.py"
 
 # Runs "$@" in the account's home. The default Claude home needs
 # CLAUDE_CONFIG_DIR unset, not set to ~/.claude, as workbench starts it.
@@ -101,7 +102,7 @@ status() {
       return 2
       ;;
     # workbench decides these, so the dialog and the workbench account list agree.
-    agy | grok) python3 -I "$HOME/.local/bin/cs-limits.py" login "$tool" ;;
+    agy | grok) python3 -I "$limits" login "$tool" ;;
     *) return 2 ;;
   esac
 }
@@ -110,10 +111,19 @@ status() {
 # usage cache and keys it to the account, so workbench keeps only the probe stamp.
 clear_cache() {
   if [[ $tool == claude ]]; then
-    rm -f -- "$cache/cs/${id//\//%}"
+    local stamp="${id//\//%}" state="${XDG_STATE_HOME:-$HOME/.local/state}"
+    # The pins profile shares this path with repo pins when the XDG roots coincide.
+    if [[ "$cache/cs/$stamp" -ef "$state/cs/pins" || "$cache/workbench/$stamp" -ef "$state/workbench/pins" ]]; then
+      return 0
+    fi
+    # Invalidate the source first so a concurrent migration can discard its copy.
+    if [[ ! -L "$cache/cs" && ! -d "$cache/cs/.workbench-stamps/complete" ]]; then
+      rm -f -- "$cache/cs/$stamp" || return 1
+    fi
+    [[ ! -L "$cache/workbench" ]] && rm -f -- "$cache/workbench/$stamp"
     return
   fi
-  in_home python3 -I "$HOME/.local/bin/cs-limits.py" clear "$tool"
+  in_home python3 -I "$limits" clear "$tool"
 }
 
 # Prints the name under which the folder of $home holds it when it holds it

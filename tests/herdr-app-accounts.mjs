@@ -437,7 +437,7 @@ async function openDialog(tsv) {
 // The installer copies both scripts together and puts the helpers in ~/.local/bin.
 const repo = fileURLToPath(new URL("..", import.meta.url));
 const wrapper = join(repo, "herdr-app/mods/accounts/login.sh");
-const limits = join(repo, "cs-view/helpers/cs-limits.py");
+const limits = join(repo, "herdr-app/workbench-cli/helpers/workbench-limits.py");
 // A login also records what the home holds then, in FAKE_SEEN.
 const FAKE = `#!/bin/sh
 printf '%s CLAUDE_CONFIG_DIR=%s CODEX_HOME=%s\n' "$(basename "$0") $*" "\${CLAUDE_CONFIG_DIR-unset}" "\${CODEX_HOME-unset}" >> "$FAKE_CALLS"
@@ -469,36 +469,39 @@ esac
 // when there is no home.
 function runWrapper(args, {
   loginExit = 0, loggedIn = 1, stdin = "", status = false, connect = false, reply = null, homes = [], files = [], made = {},
-  cached = null,
+  cached = null, xdg = false,
 } = {}) {
   const root = mkdtempSync(join(tmpdir(), "accounts-login-"));
   const home = join(root, "home"), bin = join(root, "bin"), calls = join(root, "calls"), seen = join(root, "seen");
+  const cache = xdg ? join(root, "custom cache") : join(home, ".cache");
   mkdirSync(join(home, ".local/bin"), { recursive: true });
-  mkdirSync(join(home, ".cache/cs"), { recursive: true });
+  mkdirSync(join(cache, "workbench"), { recursive: true });
   for (const name of homes) mkdirSync(join(home, name), { recursive: true });
   for (const name of files) writeFileSync(join(home, name), "");
   for (const [path, target] of Object.entries(made)) symlinkSync(target.replace("~", home), join(home, path));
   mkdirSync(bin);
-  copyFileSync(limits, join(home, ".local/bin/cs-limits.py"));
+  copyFileSync(limits, join(home, ".local/bin/workbench-limits.py"));
   copyFileSync(join(repo, "bin/codex-reserve"), join(home, ".local/bin/codex-reserve"));
   for (const tool of ["claude", "codex", "agy", "grok", "herdr-app"]) writeFileSync(join(bin, tool), FAKE, { mode: 0o755 });
   writeFileSync(calls, "");
   const env = {
     PATH: `${bin}:${process.env.PATH}`, HOME: home, FAKE_CALLS: calls, FAKE_SEEN: seen, FAKE_LOGIN_EXIT: String(loginExit), FAKE_LOGGED_IN: String(loggedIn),
     CLAUDE_CONFIG_DIR: "/elsewhere",
+    ...(xdg && { XDG_CACHE_HOME: cache }),
     ...(reply && { FAKE_STATUS_OUT: reply.out ?? "", FAKE_STATUS_ERR: reply.err ?? "", FAKE_STATUS_CODE: String(reply.code ?? 0) }),
   };
   const stampOf = (tool, codexHome) => {
     const result = spawnSync("python3", ["-I", "-c",
       "import runpy, sys; print(runpy.run_path(sys.argv[1])['cache_path'](sys.argv[2], sys.argv[3] or None).with_suffix('.attempt'))",
-      join(home, ".local/bin/cs-limits.py"), tool, codexHome ?? ""], { env, encoding: "utf8" });
+      join(home, ".local/bin/workbench-limits.py"), tool, codexHome ?? ""], { env, encoding: "utf8" });
     assert.equal(result.status, 0, result.stderr);
     const stamp = result.stdout.trim();
-    assert.equal(dirname(stamp), join(home, ".cache/cs-limits"));
+    assert.equal(dirname(stamp), join(cache, "workbench-limits"));
     return stamp;
   };
+  const stampName = args[1].replaceAll("/", "%");
   const stamps = {
-    claude: join(home, ".cache/cs", args[1].replaceAll("/", "%")),
+    claude: join(cache, "workbench", stampName),
     other: args[0] === "claude" ? null : stampOf(args[0], args[0] === "codex" ? args[2].replace("~", home) : null),
   };
   for (const stamp of Object.values(stamps)) if (stamp) { mkdirSync(join(stamp, ".."), { recursive: true }); writeFileSync(stamp, "1"); }
@@ -517,6 +520,7 @@ function runWrapper(args, {
     code: r.status, stdout: r.stdout, out: r.stdout + r.stderr,
     calls: readFileSync(calls, "utf8").replaceAll(home, "~").trim().split("\n").filter(Boolean),
     cleared: Object.fromEntries(Object.entries(stamps).map(([k, p]) => [k, p ? !existsSync(p) : null])),
+    oldStamp: existsSync(join(cache, "cs", stampName)),
     seen: existsSync(seen) ? readFileSync(seen, "utf8").split("\n").filter(Boolean).sort() : null,
     links: accountHome && existsSync(accountHome)
       ? Object.fromEntries(readdirSync(accountHome).sort().map((name) => [name, entryOf(join(accountHome, name), home)]))
@@ -544,11 +548,11 @@ test("the wrapper logs the default Claude home in with CLAUDE_CONFIG_DIR unset, 
 });
 
 test("a named Claude home and a Codex home log in with their own home and clear their own stamp", () => {
-  const claude = runWrapper(["claude", "team1", "~/.claude-team1"]);
+  const claude = runWrapper(["claude", "team1", "~/.claude-team1"], { xdg: true });
   assert.equal(claude.code, 0, claude.out);
   assert.equal(claude.calls[0], "claude auth login CLAUDE_CONFIG_DIR=~/.claude-team1 CODEX_HOME=unset");
   assert.equal(claude.cleared.claude, true);
-  const codex = runWrapper(["codex", "codex-reserve", "~/.codex-reserve"]);
+  const codex = runWrapper(["codex", "codex-reserve", "~/.codex-reserve"], { xdg: true });
   assert.equal(codex.code, 0, codex.out);
   assert.deepEqual(codex.calls.slice(0, 2), [
     "codex login CLAUDE_CONFIG_DIR=/elsewhere CODEX_HOME=~/.codex-reserve",
@@ -556,6 +560,27 @@ test("a named Claude home and a Codex home log in with their own home and clear 
   ]);
   assert.match(codex.out, /Connected\./);
   assert.deepEqual(codex.cleared, { claude: false, other: true });
+});
+
+test("a Claude login clears the old stamp only until the installer finishes migrating it", () => {
+  for (const complete of [false, true]) {
+    const r = runWrapper(["claude", "default", "~/.claude"], {
+      homes: [complete ? ".cache/cs/.workbench-stamps/complete" : ".cache/cs"],
+      files: [".cache/cs/default"],
+    });
+    assert.equal(r.code, 0, r.out);
+    assert.equal(r.oldStamp, complete);
+    assert.equal(r.cleared.claude, true);
+  }
+});
+
+test("logging into a profile named pins preserves both pin lists when cache and state share a folder", () => {
+  const r = runWrapper(["claude", "pins", "~/.claude-pins"], {
+    homes: [".cache/cs"], files: [".cache/cs/pins"], made: { ".local/state": "~/.cache" },
+  });
+  assert.equal(r.code, 0, r.out);
+  assert.equal(r.oldStamp, true);
+  assert.equal(r.cleared.claude, false);
 });
 
 test("a confirmed login lets Accounts refresh at once, without a cached sign-out, identity or usage", () => {

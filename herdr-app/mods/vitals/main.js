@@ -10,8 +10,12 @@ import { v_flex, h_flex } from "gpui-base";
 import { exec, layout, theme, window, checking } from "herdr";
 import { SCRIPT, parse, parts, tip, form } from "./model.js";
 
+/** @import { Color, Context } from "gpui-kit" */
+/** @typedef {{id?: string, size?: {px?: number}, children?: LayoutNode[]}} LayoutNode */
+
 const EVERY = 5000;
 
+/** @param {LayoutNode} node @param {string} id @returns {LayoutNode | null} */
 function find(node, id) {
   if (node?.id === id) return node;
   for (const child of node?.children ?? []) {
@@ -21,13 +25,15 @@ function find(node, id) {
   return null;
 }
 
-const sidebarWidth = () => find(layout(), "sidebar")?.size?.px ?? Infinity;
+const sidebarWidth = () => find(/** @type {LayoutNode} */ (layout()), "sidebar")?.size?.px ?? Infinity;
 
 // A part's use as a bar 14 px high, for the rail.
+/** @param {ReturnType<typeof parts>[number]} p @param {Record<string, Color>} t */
 const bar = (p, t) => v_flex().w(4).h(14).flex_none().justify_end().rounded(2).overflow_hidden().bg(t.hover)
   .child(div().w_full().h(Math.max(1, Math.round(14 * Math.min(1, p.use)))).bg(p.warn ? t.blocked : t.dim));
 
 export default class Vitals extends View {
+  /** @param {unknown} _props @param {Context} cx */
   init(_props, cx) {
     this.vitals = null;
     this.error = null;
@@ -38,6 +44,7 @@ export default class Vitals extends View {
   }
 
   // Reads the vitals again, unless a read is still running or the window is hidden.
+  /** @param {Context} cx */
   refresh(cx) {
     if (this.running || window()?.visible === false) return;
     this.running = true;
@@ -48,7 +55,8 @@ export default class Vitals extends View {
         this.error = this.vitals ? null : `The vitals command failed: ${r.code === 0 ? "unexpected output" : r.stderr.trim() || `exit ${r.code}`}`;
       } catch (e) {
         this.vitals = null;
-        this.error = `The vitals command failed: ${e?.message ?? e}`;
+        const message = e && typeof e === "object" && "message" in e ? e.message : null;
+        this.error = `The vitals command failed: ${message ?? e}`;
       } finally {
         this.running = false;
       }
@@ -57,7 +65,7 @@ export default class Vitals extends View {
   }
 
   render() {
-    const t = theme();
+    const t = /** @type {Record<string, Color>} */ (theme());
     const shape = form(sidebarWidth());
     const row = h_flex().id("vitals").size_full().items_center().text_size(11.5).text_color(t.dim)
       .when(shape === "bars", (el) => el.justify_center().gap(3))

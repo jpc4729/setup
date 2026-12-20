@@ -1,0 +1,141 @@
+// The sidebar owns the Git snapshot and runs a confirmed action once.
+// This dialog gets only display data and the command for that review.
+import { View, div, svg } from "gpui-kit";
+import { Button, Input, InputState, Radio, RadioGroup, h_flex, v_flex } from "gpui-base";
+import { checking, closeOverlay, props, run, setShared, theme } from "herdr";
+import { choices, files, review } from "./model.js";
+
+/** @import { Color, Context } from "gpui-kit" */
+/** @import { ReviewProps } from "./model.js" */
+
+export default class RepoFinish extends View {
+  /** @type {ReviewProps} */
+  p;
+
+  /** @param {unknown} _props @param {Context} cx */
+  init(_props, cx) {
+    this.p = { entries: [], files: 0, staged: 0, untracked: 0, ...props() };
+    this.message = InputState.new({ placeholder: "Describe the change" });
+    this.branch = InputState.new({ placeholder: "fix/restore-filters" });
+    for (const input of [this.message, this.branch]) {
+      input.on("change", (_e, cx) => cx.notify());
+      input.on("focus", (_e, cx) => { this.focused = input; cx.notify(); });
+      input.on("blur", (_e, cx) => { this.focused = null; cx.notify(); });
+    }
+    if (checking() || !this.p.command) return;
+    cx.timer.after(Math.max(0, this.p.expires - Date.now()), (cx) => cx.notify());
+    this.message.focus();
+    cx.timer.after(600, () => { if (!this.action && !this.focused) this.message.focus(); });
+  }
+
+  cancel() {
+    this.closed = true;
+    closeOverlay(this.p.overlay);
+  }
+
+  selection() {
+    return review(this.p, this.action, this.message.value(), this.branch.value().trim());
+  }
+
+  confirm() {
+    if (this.closed) return;
+    const { request } = this.selection();
+    if (!request) return;
+    const name = this.p.command.name;
+    this.closed = true;
+    setShared("repo-spaces.finish", { command: name.slice("repo-spaces.".length), ...request });
+    run(name);
+    closeOverlay(this.p.overlay);
+  }
+
+  /** @param {Record<string, Color>} t */
+  options(t) {
+    const items = choices(this.p);
+    return RadioGroup.new("actions").axis("vertical").accessibility_label("What to commit").flex().flex_col().gap(2)
+      .children(items.map(({ id, label, hint, reason }, i) => {
+        const on = id === this.action;
+        const about = reason || hint;
+        return Radio.new(id).checked(on).disabled(Boolean(reason)).set_position(i + 1, items.length)
+          .accessibility_label(`${label}. ${about}`)
+          .flex().flex_row().items_center().gap(10).h(34).px(10).rounded(7)
+          .border_1().border_color(t.popover).focus((s) => s.border_color(t.accent))
+          .when(on, (el) => el.bg(t.selected))
+          .when(!reason, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover)))
+          .on_change((_value, cx) => {
+            if (reason) return;
+            this.action = id;
+            cx.notify();
+          })
+          .child(div().size(14).flex_none().flex().items_center().justify_center().rounded(7)
+            .border_1().border_color(on ? t.accent : t.dim)
+            .when(on, (el) => el.child(div().size(6).rounded(3).bg(t.accent))))
+          .child(div().flex_none().text_color(reason ? t.dim : t.foreground).when(on, (el) => el.font_semibold()).child(label))
+          .child(div().flex_1().min_w(0))
+          .child(div().id(`hint-${id}`).min_w(0).truncate().tooltip(about).text_size(12).text_color(t.muted).child(about));
+      }));
+  }
+
+  /** @param {Record<string, Color>} t */
+  paths(t) {
+    return v_flex().id("paths").flex_1().min_h(0).pt(8).border_t(1).border_color(t.border)
+      .overflow_y_scrollbar().text_size(12)
+      .children(this.p.entries.map(({ path, staged, untracked }, i) => {
+        const name = JSON.stringify(path).slice(1, -1);
+        const status = [staged && "Staged", untracked && "Untracked"].filter(Boolean).join(" · ") || "Unstaged";
+        return h_flex().id(`file-${i}`).h(20).flex_none().items_center().gap(8).pr(10).tooltip(name)
+          .child(div().flex_1().min_w(0).truncate().font_family("monospace")
+            .text_color(this.action === "staged" && !staged ? t.dim : t.foreground).child(name))
+          .child(div().flex_none().text_color(untracked ? t.done : t.muted).child(status));
+      }));
+  }
+
+  /** @param {Record<string, Color>} t @param {string} label @param {InputState} input */
+  field(t, label, input) {
+    return v_flex().gap(6).flex_none()
+      .child(div().text_size(12).font_semibold().child(label))
+      .child(Input.new(input).accessibility_label(label).h(36).px(10).rounded(8).border_1()
+        .border_color(this.focused === input ? t.accent : t.input).bg(t.background).text_size(13).text_color(t.foreground));
+  }
+
+  render() {
+    const t = /** @type {Record<string, Color>} */ (theme());
+    const p = this.p;
+    /** @param {string} id @param {string} label @param {() => void} click */
+    const button = (id, label, click, primary = false, disabled = false) =>
+      Button.new(id).disabled(disabled).accessibility_label(label).h(32).min_w(0).px(14).rounded(7).text_size(12.5)
+        .bg(primary && !disabled ? t.solid : t.raised)
+        .text_color(disabled ? t.dim : primary ? t.solid_foreground : t.foreground)
+        .border_1().border_color(t.popover).focus((s) => s.border_color(t.accent))
+        .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.opacity(0.88)))
+        .on_click(click).child(div().min_w(0).truncate().child(label));
+    const root = v_flex().id("repo-finish").size_full().min_h(0).p(20).gap(14).text_size(13)
+      .bg(t.popover).text_color(t.foreground)
+      .on_key_down((e, cx) => {
+        if (e.key !== "escape") return;
+        this.cancel();
+        cx.stop_propagation();
+      })
+      .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().child("Commit changes"))
+        .child(Button.new("esc").accessibility_label("Close").px(7).rounded(5).border_1().border_color(t.border)
+          .text_size(11).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover)).focus((s) => s.border_color(t.accent))
+          .on_click(() => this.cancel()).child("Esc")));
+    if (!p.command && !checking()) return root.child(div().child("Select a branch in the Workbench layout."));
+    const { label, detail, error, request } = this.selection();
+    return root
+      .child(h_flex().gap(8).items_center()
+        .child(svg("mods/workspace-chrome/git-branch.svg").size(14).flex_none().text_color(t.muted))
+        .child(h_flex().id("checkout").flex_1().min_w(0).gap(8).font_semibold().tooltip(`${p.path}\n${p.branch}`)
+          .child(div().min_w(0).truncate().child(p.path ?? ""))
+          .child(div().flex_none().text_color(t.muted).child("›"))
+          .child(div().min_w(0).truncate().child(p.branch ?? "")))
+        .child(div().text_size(12).child(`${files(p.files)} · ${p.staged} staged · ${p.untracked} untracked`)))
+      .child(this.options(t))
+      .child(this.paths(t))
+      .when(this.action === "pr", (el) => el.child(this.field(t, "New branch", this.branch)))
+      .child(this.field(t, this.action === "pr" ? "Commit message and PR title" : "Commit message", this.message))
+      .child(div().text_size(12).text_color(error ? t.blocked : t.muted).child(error || detail))
+      .child(h_flex().justify_end().gap(8)
+        .child(button("cancel", "Cancel", () => this.cancel()))
+        .child(button("confirm", label, () => this.confirm(), true, !request)));
+  }
+}

@@ -10,22 +10,28 @@ import { v_flex, h_flex } from "gpui-base";
 import { run, props, closeOverlay, theme } from "herdr";
 import { confirmView, primaryColors, confirmKey } from "./model.js";
 
+/** @import { Color, Context } from "gpui-kit" */
+
 export default class RepoConfirm extends View {
+  /** @param {unknown} _props @param {Context} cx */
   init(_props, cx) {
     this.handle = cx.focus_handle();
     this.handle.focus();
   }
 
   yes() {
+    /** @type {{overlay: string, command: {name: string, args?: Record<string, unknown>}}} */
     const p = props();
     closeOverlay(p.overlay);
     run(p.command.name, p.command.args ?? {});
   }
 
+  /** @param {Context} cx */
   render(cx) {
-    const t = theme();
+    const t = /** @type {Record<string, Color>} */ (theme());
     const { title, detail, lines, verb, destructive } = confirmView(props());
     const primary = primaryColors(t, destructive);
+    /** @param {string} id @param {string} label @param {Color} bg @param {Color} fg @param {() => void} onClick */
     const button = (id, label, bg, fg, onClick) =>
       h_flex().id(id).h(32).px(14).items_center().rounded(8).border_1().border_color(id === "no" ? t.input : bg).bg(bg).text_color(fg).cursor_pointer().hover((s) => s.opacity(0.88)).on_click(onClick).child(label);
     return v_flex()

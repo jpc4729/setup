@@ -25,188 +25,95 @@
 // kept per repo in localStorage. A removal that loses work asks first in a
 // second step. The branch list's pinned "Clean up N merged…" and the cleanup
 // step list wt's prune preview, checked unless skipped; Space unchecks, ⌘↵
-// sends one request for the checked ones. The data is in model.js.
+// sends one request for the checked ones. The lists and cursor rules are in model.js.
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle, v_virtual_list, VirtualListScrollHandle, Scrollbar } from "gpui-base";
 import { exec, run, props, closeOverlay, theme, home, knownAgents, checking, notify, setShared, settings } from "herdr";
-import { firstStep, enterAt, checkouts, remoteBranches, localBranches, prunableBranches, upstreams, worktreeFacts, pullRequests, stateHint, sessionsAt, sessionsIn, busyIn, hasActions, lineAt, branchFacts, actionHints, gitLine, sessionsLine, submoduleText, submoduleNames, tildePath, lossOf, lossText, worktreeRequest, pruneCandidates, mergedWithChanges, mergedCount, cleanupRequest, RUN_KEY, listLines, startAt, keyHints, ACTIONS_KEY, profiles, otherClaudeProfiles, claudeHome, repos, withPins, expandHome, choices, branchError, worktreeFolder, newWorktreeArgs, stalePaths, loadingText, failedText } from "./model.js";
+import {
+  firstStep, enterAt, hasActions, targetsBranch, lineAt, listLines, startAt, keyHints, ACTIONS_KEY, RUN_KEY,
+  profiles, otherClaudeProfiles, claudeHome, repos, withPins, expandHome, choices, loadingText, failedText,
+} from "./model.js";
+import { stateHint, actionHints, mergedCount, branchError, worktreeFolder, newWorktreeArgs } from "./branches.js";
+import {
+  sessionsAt, sessionsIn, busyIn, gitLine, sessionsLine, submoduleText, tildePath, lossOf, lossText, worktreeRequest, cleanupRequest,
+} from "./actions.js";
+import {
+  branchesOf, actionFacts, cleanupFacts, primaryCheckout, repoDir, dropStale, openPr,
+  HINT_READS, cachedHints, keepHints, errorMessage, failure, readPrs,
+} from "./git.js";
 
-// Why the command `name` failed with the result `r`: the last line of its
-// stderr, else its exit code.
-const failure = (r, name) => r.stderr.trim().split("\n").pop() || `${name} exited with ${r.code}`;
+/** @import { Color, Context, Element, KeyEvent, MouseButtonEvent, MouseMoveEvent } from "gpui-kit" */
+/** @import { StartProps, KnownAgent, Step, Lists, Row, ListLine, Target, BranchTarget, Repo, Usage, Profile, Profiles } from "./model.js" */
+/** @import { Hints, WorktreeChoice, Subject } from "./branches.js" */
+/** @import { ActionRow, Session, PendingLoss } from "./actions.js" */
+/** @typedef {Record<string, Color>} Theme */
 
 // Use the same installed executable for the lists and the sessions it starts.
 const workbenchPath = () => `${home()}/.local/bin/workbench`;
+/** @param {string} kind @param {string} [cwd] */
 async function workbenchList(kind, cwd) {
   const r = await exec(workbenchPath(), ["--list", kind], { cwd });
   if (r.code !== 0) throw new Error(failure(r, "workbench"));
   return r.stdout;
 }
 
-async function git(path, ...args) {
-  const r = await exec("git", ["-C", path, ...args]);
-  if (r.code !== 0) throw new Error(failure(r, "git"));
-  return r.stdout;
-}
-
-// A ref that is not there gives "", any other failure throws.
-async function commitOf(path, ref) {
-  const r = await exec("git", ["-C", path, "rev-parse", "-q", "--verify", ref]);
-  if (r.code === 1) return "";
-  if (r.code !== 0) throw new Error(failure(r, "git"));
-  return r.stdout.trim();
-}
-
-// Whether `commit` is in any of `refs` in the repo of `path`, as the engine's
-// remote delete checks it.
-async function inAny(path, commit, refs) {
-  for (const ref of refs) if ((await exec("git", ["-C", path, "merge-base", "--is-ancestor", commit, ref])).code === 0) return true;
-  return false;
-}
-
-// Runs git on the repo in the git folder `dir`, as the engine reads submodules.
-const gitIn = (dir, ...args) => exec("git", ["--git-dir", dir, ...args]);
-
-// The submodule repos of the checkout with the git folder `gitDir` that were
-// ever checked out, nested ones too, as { name, dir }: the engine's
-// submoduleRepos, in its order, so that the popup sends the names it reads.
-// `config` are the arguments of git config that read the parent's .gitmodules.
-async function submoduleRepos(gitDir, config, out = [], parent = "") {
-  const keys = await gitIn(gitDir, "config", ...config, "-z", "--get-regexp", "^submodule\\..*\\.path$");
-  if (keys.code !== 0) return out; // no .gitmodules, or no submodule in it
-  for (const name of submoduleNames(keys.stdout)) {
-    const dir = `${gitDir}/modules/${name}`;
-    if ((await gitIn(dir, "rev-parse", "--git-dir")).code !== 0) continue; // never checked out
-    out.push({ name: parent + name, dir });
-    if ((await gitIn(dir, "cat-file", "-e", "HEAD:.gitmodules")).code === 0) await submoduleRepos(dir, ["--blob", "HEAD:.gitmodules"], out, `${parent + name}/`);
-  }
-  return out;
-}
-
-// The submodules of the worktree `path` with commits on no remote, which a
-// remove deletes, as { name, commits }: the engine's unpushedSubmodules.
-async function unpushedSubmodules(path) {
-  const gitDir = (await git(path, "rev-parse", "--absolute-git-dir")).replace(/\n$/, "");
-  const out = [];
-  for (const m of await submoduleRepos(gitDir, ["--file", `${path}/.gitmodules`])) {
-    const r = await gitIn(m.dir, "rev-list", "--count", "--all", "--not", "--remotes");
-    if (r.code !== 0) throw new Error(`couldn't check submodule ${m.name}: ${failure(r, "git")}`);
-    const commits = Number(r.stdout.trim());
-    if (commits) out.push({ name: m.name, commits });
-  }
-  return out;
-}
-
-// Reads together, as the engine reads checkouts: a few hundred at once would
-// run out of the app's open files.
-const GIT_AT_ONCE = 6;
-
-// `read` of each of `items`, GIT_AT_ONCE at a time, in their order.
-async function eachAtOnce(items, read) {
-  const out = new Array(items.length);
-  let next = 0;
-  await Promise.all(Array.from({ length: Math.min(GIT_AT_ONCE, items.length) }, async () => {
-    while (next < items.length) {
-      const i = next++;
-      out[i] = await read(items[i]);
-    }
-  }));
-  return out;
-}
-
-// The repo's default branch as wt names it, the engine's own read, else "".
-async function defaultBranch(primary) {
-  const r = await exec("wt", ["-C", primary, "config", "state", "default-branch", "get"], { cwd: primary, timeout: HINT_TIMEOUT }).catch(() => null);
-  return r?.code === 0 ? r.stdout.trim() : "";
-}
-
-// The local branches whose only worktree is prunable (see prunableBranches),
-// each as { merged }: in the default branch by the ancestry check of the
-// engine's remote delete, as wt gives such a branch no integration.
-async function goneBranches(primary, porcelain) {
-  const names = prunableBranches(porcelain);
-  const gone = new Map();
-  if (!names.length) return gone;
-  const main = await defaultBranch(primary);
-  for (const name of names) gone.set(name, { merged: Boolean(main) && name !== main && await inAny(primary, `refs/heads/${name}`, [`refs/heads/${main}`]) });
-  return gone;
-}
-
-const repoDir = (key, root = home()) => `${root}/.local/src/${key}`;
+/** @param {string} key */
 const repoName = (key) => key.split("/").pop();
+/** @param {...string} parts */
 const crumbs = (...parts) => parts.join(" › ");
 const ROW_HEIGHT = 31;
 const SECTION_HEIGHT = 24;
-const HINT_TIMEOUT = 15000;
 // The width of a branch row's actions lane and the row's padding after it.
 const ACTIONS_LANE = 20;
 const ROW_PAD = 8;
 // Window px of an event position or bounds in the px a script writes, as
 // sizes and scroll offsets are.
+/** @param {number} px */
 const scriptPx = (px) => px / (Number(settings().zoom) || 1);
-// for-each-ref's columns for upstreams, then the commit, as branchFacts reads them.
-const BRANCH_REF_FORMAT = "--format=%(refname)%09%(symref)%09%(upstream)%09%(upstream:track)%09%(objectname)";
-
-// The state hints of the branch list, read in the repo's primary clone. A
-// missing, signed-out or failing tool gives null: no hints and no message.
-// Never pass wt --full: the user's config would start a Claude call per branch.
-const HINT_READS = {
-  wt: (primary) => quietly(exec("wt", ["-C", primary, "list", "--format=json", "--branches"], { timeout: HINT_TIMEOUT }), worktreeFacts),
-  prs: (primary) => quietly(exec("gh", ["pr", "list", "--state", "all", "--json", "number,state,headRefName,headRefOid,isDraft,url", "--limit", "200"],
-    { cwd: primary, timeout: HINT_TIMEOUT }), pullRequests),
-};
-
-async function quietly(pending, parse) {
-  try {
-    const r = await pending;
-    return r.code === 0 ? parse(r.stdout) : null;
-  } catch { return null; }
-}
-
-// The last hints of `source` read for the repo `key`, as a Map, else null.
-const hintsKey = (source, key) => `hints.${source}.${key}`;
-function cachedHints(source, key) {
-  try {
-    const kept = localStorage.getItem(hintsKey(source, key));
-    return kept ? new Map(JSON.parse(kept)) : null;
-  } catch { return null; }
-}
-
-function keepHints(source, key, facts) {
-  if (facts) localStorage.setItem(hintsKey(source, key), JSON.stringify([...facts]));
-  else localStorage.removeItem(hintsKey(source, key));
-}
+/** @param {string} path */
 const iconAt = (path) => svg(path).size(14).flex_none();
+/** @param {string} name */
 const icon = (name) => iconAt(`mods/workspace-chrome/${name}.svg`);
 
 // The tool's logo, as repo-spaces draws it: a one-color glyph or a picture.
+/** @param {KnownAgent} agent @param {Theme} t */
 function logo(agent, t) {
   if (!agent?.icon) return div().w(14).flex_none();
   return agent.tint ? svg(agent.icon).size(14).flex_none().text_color(t.muted) : image(agent.icon).w(14).h(14).flex_none();
 }
 
 // A usage column: the percent, in the blocked color from 90%.
+/** @param {number} n @param {Theme} t */
 const usage = (n, t) => div().w(44).flex_none().text_right().text_size(11.5)
   .text_color(n == null ? t.dim : n >= 90 ? t.blocked : t.muted).child(n == null ? "-" : `${n}%`);
+/** @param {string} s @param {Theme} t */
 const resets = (s, t) => div().w(52).flex_none().text_right().text_size(11.5).text_color(t.dim).child(s ?? "-");
+/** @param {string} text @param {Theme} t */
 const hint = (text, t) => div().flex_none().text_size(11).text_color(t.dim).child(text);
+/** @param {number} n */
 const percent = (n) => (n == null ? "unknown" : `${n}%`);
+/** @param {Color} color */
 const dot = (color) => div().size(6).flex_none().rounded(3).bg(color);
 // A line of the facts above the actions and cleanup rows, which the cursor skips.
+/** @param {string} text @param {Color} color */
 const fact = (text, color) => div().h(22).flex_none().truncate().text_size(11.5).text_color(color).child(text);
 // The facts line of `step` while its read is not in: why it `failed`, else a spinner.
+/** @param {keyof Lists} step @param {string} failed @param {Theme} t */
 const unreadFact = (step, failed, t) => (failed ? fact(failedText(step, failed), t.blocked)
   : h_flex().h(22).gap(6).items_center().text_size(11.5).text_color(t.dim).child(icon("spinner").spin(900)).child(loadingText(step)));
 // A cleanup row's box, with the check while `checked`.
+/** @param {boolean} checked @param {Theme} t */
 const checkBox = (checked, t) => h_flex().size(14).flex_none().items_center().justify_center().rounded(3).border_1()
   .border_color(checked ? t.accent : t.muted)
   .when(checked, (el) => el.bg(t.accent).child(svg("mods/workspace-chrome/check.svg").size(10).text_color(t.background)));
 const CLEANUP_DETAIL = "Removes each worktree and deletes its merged branch. Worktrunk checks each one again before it runs. Branches merged less than 1 day ago wait.";
+/** @param {string} id @param {string} name @param {Theme} t */
 const sectionHeader = (id, name, t) => div().id(id).h(SECTION_HEIGHT).flex_none().pt(6).px(8)
   .text_size(11).font_medium().text_color(t.dim).child(name);
 
 // A row's identity in a list, by its kind.
+/** @param {Row} r */
 function rowKey(r) {
   if (r.checkout) return `w:${r.checkout.path}`;
   if (r.branch) return `b:${r.branch.branch}`;
@@ -216,15 +123,19 @@ function rowKey(r) {
   return r.act ? `x:${r.act}:${r.deleteBranch ?? ""}` : `a:${r.action}`;
 }
 
+/** @type {Partial<Record<ActionRow["act"], string>>} */
 const ACT_ICONS = { pr: "git-compare", "create-pr": "git-compare", back: "chevron-left" };
 
 export default class RepoStart extends View {
+  /** @param {unknown} _props @param {Context} cx */
   init(_props, cx) {
+    /** @type {StartProps} */
     const p = props() ?? {};
     this.open = p.open ?? [];
     this.sessions = p.sessions ?? [];
     this.busy = p.busy ?? [];
     this.engine = p.engine ?? null;
+    /** @type {Step} */
     this.step = firstStep(p);
     // A repo outside ~/.local/src has no owner/repo: its primary's path keys
     // its hints and names it.
@@ -232,25 +143,37 @@ export default class RepoStart extends View {
     this.repo = key ? { key, path: p.path } : null;
     // What the actions step acts on, { path, branch }, and the loss step's
     // choice, { row, loss, text }.
+    /** @type {Subject} */
     this.subject = this.step === "actions" ? { path: p.worktree ?? null, branch: p.branch ?? null } : null;
+    /** @type {PendingLoss | null} */
     this.pendingLoss = null;
+    /** @type {Set<string>} */
     this.unchecked = new Set(); // the branches the cleanup step leaves alone
     this.actionMessage = null;
     this.acted = false; // whether the popup started a space or sent a request, which it does once
+    /** @type {number | null} */
     this.hovered = null; // the branch row under the pointer, for its "…"
     this.laneHit = false; // the last press in the branch list was on a row's "…"
     // Use one snapshot for the first paint and Enter. Never replace a list
     // after the user has started choosing a profile.
     const initial = this.step === "profiles" && p.profileTsv ? profiles(p.profileTsv) : null;
+    /** @type {number} */
     this.at = initial?.picked ?? 0;
     this.moved = false; // the arrows moved the cursor since the step or filter changed
+    /** @type {{step: Step, at: number, repoKey?: string}[]} */
     this.trail = []; // steps and cursor positions for Esc
+    /** @type {Lists} */
     this.lists = { repos: null, checkouts: null, profiles: initial, continue: null, actions: null, cleanup: null };
+    /** @type {Partial<Record<keyof Lists, string>>} */
     this.failures = {};
+    /** @type {Hints & {key: string}} */
     this.hints = { key: null };
+    /** @type {Set<string>} */
     this.pendingPins = new Set();
     this.loads = 0;
+    /** @type {KnownAgent[]} */
     this.agents = p.agents ?? [];
+    /** @type {Target} */
     this.target = p.folder ? { folder: p.folder, label: p.label, sessions: sessionsAt(this.sessions, p.folder) } : null;
     this.session = p.session ?? null;
     this.filters = {
@@ -297,18 +220,19 @@ export default class RepoStart extends View {
 
   // Loads what the first step lists, from the popup's props `p`; the
   // profiles step only without `initial`, the profiles that the props gave.
+  /** @param {StartProps} p @param {Profiles} initial @param {Context} cx */
   loadStep(p, initial, cx) {
     if (this.step === "repos") this.load("repos", () => workbenchList("repos").then(repos), cx);
     if (this.step === "checkouts") {
-      this.load("checkouts", () => this.branchesOf(this.repo), cx);
+      this.load("checkouts", () => branchesOf(this.repo, this.open), cx);
       this.readHints(this.repo, cx);
     }
     if (this.step === "actions") {
-      this.load("actions", () => this.actionFacts(this.subject), cx);
+      this.load("actions", () => actionFacts(this.repo.path, this.subject), cx);
       this.readHints(this.repo, cx);
     }
     if (this.step === "cleanup") {
-      this.load("cleanup", () => this.cleanupFacts(), cx);
+      this.load("cleanup", () => cleanupFacts(this.repo.path), cx);
       this.readHints(this.repo, cx);
     }
     if (this.step === "profiles" && !initial) this.load("profiles", () => this.profilesOf(p.folder), cx);
@@ -318,93 +242,42 @@ export default class RepoStart extends View {
   }
 
   get filterInput() {
-    return this.filters[this.step];
+    return this.step === "repos" || this.step === "checkouts" ? this.filters[this.step] : null;
   }
 
   get query() {
     return this.filterInput?.value() ?? "";
   }
 
-  checkoutsOf(path) {
-    return git(path, "worktree", "list", "--porcelain").then((out) => checkouts(out, this.open));
-  }
-
-  async branchesOf({ key, path }) {
-    const [porcelain, refs, names, ignoreCase] = await Promise.allSettled([
-      git(path, "worktree", "list", "--porcelain"),
-      git(path, "for-each-ref", "--format=%(refname)%09%(symref)%09%(upstream)%09%(upstream:track)", "refs/heads", "refs/remotes", "refs/tags"),
-      git(path, "remote"),
-      git(path, "config", "--bool", "--default", "false", "--get", "core.ignorecase"),
-    ]);
-    if (porcelain.status === "rejected") throw porcelain.reason;
-    const local = checkouts(porcelain.value, this.open);
-    const failed = [refs, names, ignoreCase].find((r) => r.status === "rejected");
-    if (failed) return { local, branches: [], remote: [], upstreams: null, warning: String(failed.reason?.message ?? failed.reason) };
-    const folders = repoDir(key);
-    const caseless = ignoreCase.value.trim() === "true";
-    const gone = await goneBranches(local.find((c) => c.primary)?.path ?? path, porcelain.value);
-    return {
-      local,
-      branches: localBranches(local, refs.value, folders, caseless).map((b) => (gone.has(b.branch) ? { ...b, gone: gone.get(b.branch) } : b)),
-      remote: remoteBranches(local, refs.value, names.value, folders, caseless),
-      upstreams: upstreams(refs.value, names.value),
-    };
-  }
-
   // Shows the repo's last hints at once, then reads them again. Enter never
   // waits for them, and each source shows when it is read.
+  /** @param {Pick<Repo, "key" | "path">} repo @param {Context} cx */
   readHints(repo, cx) {
     const key = repo.key;
-    this.hints = { key, wt: cachedHints("wt", key), prs: cachedHints("prs", key), done: new Set() };
+    this.hints = { key, ...cachedHints(key), done: new Set() };
     if (checking()) return;
-    const primary = this.primary().catch(() => repo.path);
-    for (const [source, read] of Object.entries(HINT_READS)) {
+    const primary = primaryCheckout(this.repo.path, this.lists.checkouts?.local).catch(() => repo.path);
+    /** @template {keyof typeof HINT_READS} K @param {K} source */
+    const refresh = (source) => {
       cx.spawn(async (cx) => {
-        const facts = await read(await primary);
+        const facts = await HINT_READS[source](await primary);
         keepHints(source, key, facts);
         if (this.hints.key !== key) return;
-        this.hints[source] = facts;
+        /** @type {Pick<Hints, "wt" | "prs">} */
+        const maps = this.hints;
+        maps[source] = facts;
         this.hints.done.add(source);
         this.refreshRows();
         cx.notify();
       });
-    }
+    };
+    refresh("wt");
+    if (this.step !== "actions") refresh("prs");
   }
 
+  /** @param {string} folder */
   profilesOf(folder) {
     return workbenchList("profiles", folder).then(profiles);
-  }
-
-  // What the actions step shows and the engine checks again, from git's
-  // fresh reads: the worktree at `path` and its branch, else the local
-  // `branch`, as actionRows takes `facts`. `status` is plain git status
-  // --porcelain, as the engine reads it.
-  async actionFacts({ path, branch }) {
-    const porcelain = await git(this.repo.path, "worktree", "list", "--porcelain");
-    const listed = checkouts(porcelain, this.open);
-    const primary = listed.find((c) => c.primary)?.path ?? this.repo.path;
-    const at = path ? listed.find((c) => c.path === path) : null;
-    if (path && !at) throw new Error("it is not a worktree of this repo");
-    const name = at ? at.branch : branch;
-    const base = { primary, path: path ?? null, branch: name, isPrimary: Boolean(at?.primary), detached: !name };
-    if (!name) return base;
-    const [refs, names, status, main, submodules, gone] = await Promise.all([
-      git(primary, "for-each-ref", BRANCH_REF_FORMAT, `refs/heads/${name}`),
-      git(primary, "remote"),
-      path ? git(path, "status", "--porcelain") : null,
-      defaultBranch(primary),
-      path ? unpushedSubmodules(path) : [],
-      path ? null : goneBranches(primary, porcelain).then((all) => all.get(name) ?? null),
-    ]);
-    const ref = branchFacts(refs, names, name);
-    if (!ref) throw new Error(`${name} is not a local branch`);
-    const remote = ref.upstream?.remote;
-    const [notInMain, remoteHead] = await Promise.all([
-      main ? git(primary, "rev-list", "--count", `refs/heads/${main}..refs/heads/${name}`).then(Number, () => null) : null,
-      remote ? commitOf(primary, `refs/remotes/${remote}/${name}`) : "",
-    ]);
-    const remoteInMain = Boolean(remoteHead && main) && await inAny(primary, remoteHead, [`refs/remotes/${remote}/${main}`, `refs/heads/${main}`]);
-    return { ...base, head: ref.head, status, main, notInMain, upstream: ref.upstream, remoteHead, remoteInMain, submodules, gone };
   }
 
   // The input of actionRows for the actions step, as the reads are now.
@@ -416,32 +289,8 @@ export default class RepoStart extends View {
       subject: this.subject, facts, failed: this.failures.actions,
       sessions: path ? sessionsIn(this.sessions, path) : [],
       busy: path ? busyIn(this.busy, path) : [],
-      ...actionHints(this.hints, branch, facts?.gone),
+      ...actionHints(this.hints, branch, facts?.gone, facts),
     };
-  }
-
-  // What the cleanup step shows and the engine checks again: wt's prune
-  // preview in the primary clone, each branch with its commit and, in a
-  // worktree, plain git status --porcelain and the submodules with commits on
-  // no remote, as the engine reads them; the
-  // default branch; and the merged worktrees with changes that prune leaves
-  // out, from wt list.
-  async cleanupFacts() {
-    const listed = await this.checkoutsOf(this.repo.path);
-    const primary = listed.find((c) => c.primary)?.path ?? this.repo.path;
-    const [pruned, wt, main] = await Promise.all([
-      exec("wt", ["-C", primary, "step", "prune", "--dry-run", "--format", "json"], { cwd: primary, timeout: HINT_TIMEOUT }),
-      HINT_READS.wt(primary),
-      defaultBranch(primary),
-    ]);
-    if (pruned.code !== 0) throw new Error(failure(pruned, "wt"));
-    const candidates = await eachAtOnce(pruneCandidates(pruned.stdout), async (c) => ({
-      ...c,
-      head: await commitOf(primary, `refs/heads/${c.branch}`),
-      status: c.path ? await git(c.path, "status", "--porcelain") : null,
-      submodules: c.path ? await unpushedSubmodules(c.path) : [],
-    }));
-    return { primary, main, candidates, changed: mergedWithChanges(listed, wt, candidates) };
   }
 
   // The input of cleanupRows for the cleanup step, as the reads are now.
@@ -465,18 +314,12 @@ export default class RepoStart extends View {
     this.at = this.moved ? Math.max(0, this.rows.findIndex((r) => rowKey(r) === key)) : startAt(this.rows);
   }
 
-  // The repo's primary clone, where wt makes worktrees: the first checkout git
-  // lists, else (a bare repo) the checkout the popup came with.
-  async primary() {
-    const list = this.lists.checkouts?.local ?? await this.checkoutsOf(this.repo.path);
-    return list.find((c) => c.primary)?.path ?? this.repo.path;
-  }
-
   // The submitted value can be newer than the last change event.
   syncFilter() {
     if (this.query === this.rowsQuery) return;
     this.checkingFolder = null;
     this.folderError = null;
+    /** @type {string | null} */
     this.shown = null;
     this.hovered = null;
     this.moved = false;
@@ -484,17 +327,26 @@ export default class RepoStart extends View {
     this.at = startAt(this.rows);
   }
 
+  /** @param {string} [repoKey] */
   updateChoices(repoKey) {
     this.rowsQuery = this.query;
-    const list = this.step === "actions" ? this.actionInput() : this.step === "cleanup" ? this.cleanupInput()
-      : this.step === "loss" ? this.pendingLoss.text : this.lists[this.step];
-    const merged = this.step === "checkouts" ? mergedCount(this.lists.checkouts, this.hints.wt) : 0;
-    this.rows = choices(this.step, list, this.rowsQuery, this.target, merged);
+    const { step, lists, rowsQuery, target } = this;
+    /** @type {Row[]} */
+    let rows;
+    if (step === "repos") rows = choices(step, lists.repos, rowsQuery);
+    else if (step === "checkouts") rows = choices(step, lists.checkouts, rowsQuery, target, mergedCount(lists.checkouts, this.hints.wt));
+    else if (step === "actions") rows = choices(step, this.actionInput());
+    else if (step === "cleanup") rows = choices(step, this.cleanupInput());
+    else if (step === "loss") rows = choices(step, this.pendingLoss.text);
+    else if (step === "branch") rows = choices(step);
+    else rows = choices(step, lists[step], rowsQuery, target);
+    this.rows = rows;
     if (repoKey) this.at = Math.max(0, this.rows.findIndex((r) => r.repo?.key === repoKey));
   }
 
   // A typed folder can reach profiles before discovery finishes. Keep the
   // repo result for Esc without changing the current step or its cursor.
+  /** @template {keyof Lists} K @param {K} step @param {() => Promise<Lists[K]>} fetch @param {Context} cx */
   load(step, fetch, cx) {
     const id = ++this.loads;
     this.lists[step] = null;
@@ -502,20 +354,27 @@ export default class RepoStart extends View {
     this.updateChoices();
     cx.spawn(async (cx) => {
       let list = null, failed = null;
-      try { list = await fetch(); } catch (e) { failed = String(e?.message ?? e); }
-      if (step === "repos") this.repoOrder = list;
-      else if (id !== this.loads) return;
+      try { list = await fetch(); } catch (e) { failed = errorMessage(e); }
+      if (step !== "repos" && id !== this.loads) return;
       this.lists[step] = list;
+      if (step === "repos") this.repoOrder = this.lists.repos;
       this.failures[step] = failed;
       if (step !== this.step || this.rows[0]?.folder) return;
       if (step === "actions") {
+        this.refreshActions();
+        cx.notify();
+        // A branch may track a fork. Never reuse a list read for another repository.
+        const facts = this.lists.actions;
+        if (!facts?.branch) return;
+        facts.prs = await readPrs(facts.primary, facts.repo, facts.branch);
+        if (facts !== this.lists.actions || this.step !== "actions") return;
         this.refreshActions();
         cx.notify();
         return;
       }
       this.updateChoices();
       // A profile list starts the cursor on workbench's preselected row.
-      if ((step === "profiles" || step === "continue") && list) this.at = list.picked;
+      if (list && "picked" in list) this.at = list.picked;
       else if ((step === "checkouts" || step === "cleanup") && !this.moved) this.at = startAt(this.rows);
       cx.notify();
     });
@@ -546,6 +405,7 @@ export default class RepoStart extends View {
 
   // Opens a new space on this computer, where the lists come from, in `folder`
   // running `argv`, else a shell, and closes the popup.
+  /** @param {string} folder @param {string[]} [argv] */
   start(folder, argv = null) {
     if (!this.firstAct()) return;
     this.close();
@@ -554,6 +414,7 @@ export default class RepoStart extends View {
 
   // The tool's entry among the agents the app knows: claude and codex by key,
   // agy by the command that starts it.
+  /** @param {string} tool */
   agent(tool) {
     return this.agents.find((a) => a.key === tool || a.run?.[0] === tool);
   }
@@ -566,8 +427,8 @@ export default class RepoStart extends View {
     if (this.step === "actions") return crumbs(repoName(this.repo.key), this.subjectLabel());
     if (this.step === "cleanup") return crumbs(repoName(this.repo.key), "Clean up merged");
     if (this.step === "loss") return crumbs(repoName(this.repo.key), this.subjectLabel(), this.lists.actions.path ? "Remove" : "Delete");
-    const { base, branch, existing, label } = this.target;
-    const shown = base ?? (branch ? (existing ? branch : `new ${branch}`) : label);
+    const target = this.target;
+    const shown = targetsBranch(target) ? target.base ?? (target.existing ? target.branch : `new ${target.branch}`) : target.label;
     return this.repo ? crumbs(repoName(this.repo.key), shown) : shown;
   }
 
@@ -578,6 +439,7 @@ export default class RepoStart extends View {
   }
 
   // An optional first line above the rows the cursor can pick.
+  /** @param {Theme} t */
   note(t) {
     if (this.step === "branch") return this.branchField(t);
     if (this.step === "actions") return this.actionsNote(t);
@@ -586,7 +448,7 @@ export default class RepoStart extends View {
     const list = this.lists[this.step];
     const line = h_flex().h(ROW_HEIGHT).px(8).gap(9).items_center();
     if (this.rows[0]?.folder) return this.folderError ? line.text_color(t.blocked).child(this.folderError) : null;
-    if (list?.warning) {
+    if (list && "warning" in list && list.warning) {
       return line.id("rs-warning").text_color(t.blocked).tooltip(list.warning)
         .child(div().flex_1().min_w(0).truncate().child(`Couldn't read remote branches: ${list.warning}`));
     }
@@ -594,7 +456,7 @@ export default class RepoStart extends View {
     if (this.step === "profiles" && list && !this.rows.length) {
       return line.text_color(t.dim).child(icon("x")).child("No profiles available. Press Esc to go back.");
     }
-    if (list) return this.step === "continue" && !list.rows.length ? line.text_color(t.dim).child(icon("x")).child("No other Claude profile") : null;
+    if (list) return this.step === "continue" && !this.lists.continue.rows.length ? line.text_color(t.dim).child(icon("x")).child("No other Claude profile") : null;
     const failed = this.failures[this.step];
     if (failed) return line.text_color(t.blocked).child(icon("x")).child(div().flex_1().min_w(0).child(failedText(this.step, failed)));
     return line.text_color(t.dim).child(icon("spinner").spin(900)).child(loadingText(this.step));
@@ -603,6 +465,7 @@ export default class RepoStart extends View {
   // The facts above the actions, which the cursor skips: the folder, one git
   // line, submodule commits on no remote, the sessions there, why nothing
   // remote shows, and a run's message.
+  /** @param {Theme} t */
   actionsNote(t) {
     const facts = this.lists.actions;
     const input = this.actionInput();
@@ -613,12 +476,13 @@ export default class RepoStart extends View {
       .child(git)
       .when(Boolean(facts?.submodules?.length), (el) => el.child(fact(submoduleText(facts.submodules), t.muted)))
       .when(input.sessions.length > 0, (el) => el.child(fact(sessionsLine(input.sessions), t.dim)))
-      .when(input.gh === "missing", (el) => el.child(fact("gh is missing or signed out: no PR or remote actions", t.dim)))
+      .when(input.gh === "missing", (el) => el.child(fact("Could not verify GitHub for this branch. PR and remote actions are unavailable.", t.dim)))
       .when(Boolean(this.actionMessage), (el) => el.child(fact(this.actionMessage, t.blocked)));
   }
 
   // The words above the cleanup's rows, which the cursor skips: what it does,
   // then a loading, failure or empty line, and a run's message.
+  /** @param {Theme} t */
   cleanupNote(t) {
     const status = this.lists.cleanup ? (this.rows.length ? null : fact("No merged worktrees or branches", t.dim))
       : unreadFact("cleanup", this.failures.cleanup, t);
@@ -630,6 +494,7 @@ export default class RepoStart extends View {
 
   // The question of the loss step: what is lost, what is saved and where,
   // and the changed files.
+  /** @param {Theme} t */
   lossNote(t) {
     const { title, detail, files } = this.pendingLoss.text;
     return v_flex().flex_none().px(8).pb(6).gap(4)
@@ -641,24 +506,30 @@ export default class RepoStart extends View {
 
   // The actions of the branch list's row `i`: a linked worktree's, or a
   // local branch's with no worktree.
+  /** @param {number} i @param {Context} cx */
   openActions(i, cx) {
     const r = this.rows[i];
     if (!hasActions(r)) return;
     this.at = i;
     this.subject = r.checkout ? { path: r.checkout.path, branch: r.checkout.branch } : { path: null, branch: r.branch.branch };
     this.actionMessage = null;
-    this.go("actions", () => this.actionFacts(this.subject), cx);
+    this.go("actions", () => actionFacts(this.repo.path, this.subject), cx);
     cx.notify();
   }
 
   // Runs the actions row `row`: a PR in the browser, else a removal, which
   // first asks in the loss step when it would lose work. Each needs git's
   // read, as its row's `off` says.
+  /** @param {ActionRow} row @param {Context} cx */
   runAction(row, cx) {
     const facts = this.lists.actions;
     if (!facts) return;
-    if (row.act === "pr") return this.browsePr(["pr", "view", String(row.pr.number), "--web"], `open PR #${row.pr.number}`, facts.primary, cx);
-    if (row.act === "create-pr") return this.browsePr(["pr", "create", "--web", "--head", facts.branch], "create a PR", facts.primary, cx);
+    if (row.act === "pr" || row.act === "create-pr") {
+      if (!facts.repo) return;
+      const repo = `github.com/${facts.repo}`;
+      if (row.act === "pr") return this.browsePr(["pr", "view", String(row.pr.number), "--web", "--repo", repo], `open PR #${row.pr.number}`, facts.primary, cx);
+      return this.browsePr(["pr", "create", "--web", "--head", facts.branch, "--repo", repo], "create a PR", facts.primary, cx);
+    }
     const loss = lossOf(row, facts);
     if (!loss) return this.send(worktreeRequest(row, facts, null, Date.now()));
     this.pendingLoss = { row, loss, text: lossText(row, loss, facts) };
@@ -666,13 +537,15 @@ export default class RepoStart extends View {
   }
 
   // The cleanup step of the repo, from the branch list's pinned row.
+  /** @param {Context} cx */
   openCleanup(cx) {
     this.unchecked = new Set();
     this.actionMessage = null;
-    this.go("cleanup", () => this.cleanupFacts(), cx);
+    this.go("cleanup", () => cleanupFacts(this.repo.path), cx);
   }
 
   // Checks or unchecks the cleanup's row `row`; the cursor stays on it.
+  /** @param {ActionRow} row */
   toggle(row) {
     const { branch } = row.prune;
     if (this.unchecked.has(branch)) this.unchecked.delete(branch);
@@ -688,15 +561,15 @@ export default class RepoStart extends View {
 
   // Runs gh with `args` in `cwd`, closes the popup, and says when gh
   // couldn't `what`. The run outlives the popup, as a pin's write does.
+  /** @param {string[]} args @param {string} what @param {string} cwd @param {Context} cx */
   browsePr(args, what, cwd, cx) {
     if (!this.firstAct()) return;
-    const opening = exec("gh", args, { cwd, timeout: HINT_TIMEOUT });
+    const opening = openPr(args, cwd);
     cx.spawn(async () => {
       try {
-        const r = await opening;
-        if (r.code !== 0) throw new Error(failure(r, "gh"));
+        await opening;
       } catch (e) {
-        notify({ title: `Couldn't ${what}`, body: String(e?.message ?? e), level: "error" });
+        notify({ title: `Couldn't ${what}`, body: errorMessage(e), level: "error" });
       }
     }, { owner: null });
     this.close();
@@ -704,25 +577,28 @@ export default class RepoStart extends View {
 
   // Hands `request` to the engine of the sidebar copy that opened the popup
   // and closes it; the engine's toast reports.
+  /** @param {ReturnType<typeof worktreeRequest> | ReturnType<typeof cleanupRequest>} request */
   send(request) {
     if (!this.engine) {
       this.actionMessage = "Show the Spaces sidebar: it runs removals. Nothing was sent.";
       return;
     }
     if (!this.firstAct()) return;
-    setShared("repo-spaces.worktree", request);
-    run(`repo-spaces.worktree-${this.engine}`);
+    const command = `repo-spaces.worktree-${this.engine}`;
+    setShared(command, request);
+    run(command);
     this.close();
   }
 
   // Start every write before the popup can close. workbench serializes them on disk.
+  /** @param {Repo} repo @param {Context} cx */
   togglePin({ key, pinned }, cx) {
     if (this.pendingPins.has(key)) return;
     const action = pinned ? "unpin" : "pin";
     this.pendingPins.add(key);
     this.focus();
     cx.notify();
-    const write = exec("zsh", ["-f", `${home()}/.local/bin/cs-data.zsh`, action, key]);
+    const write = exec("zsh", ["-f", `${home()}/.local/bin/workbench-data.zsh`, action, key]);
     // The write can finish after Esc. Only the list update belongs to this popup.
     cx.spawn(async () => {
       try {
@@ -730,11 +606,11 @@ export default class RepoStart extends View {
         if (r.code !== 0) throw new Error(r.stderr.trim() || `workbench exited with ${r.code}`);
         setShared("repo-start.pinsChanged", Date.now());
       } catch (e) {
-        notify({ title: `Couldn't ${action} ${key}`, body: String(e?.message ?? e), level: "error" });
+        notify({ title: `Couldn't ${action} ${key}`, body: errorMessage(e), level: "error" });
       }
     }, { owner: null });
     cx.spawn(async (cx) => {
-      const r = await write.catch(() => null);
+      const r = await write.catch(/** @returns {null} */ () => null);
       // A later snapshot may already include this change.
       if (r?.code === 0 && this.lists.repos.find((repo) => repo.key === key)?.pinned === pinned) {
         this.lists.repos = withPins(this.repoOrder, r.stdout);
@@ -745,6 +621,7 @@ export default class RepoStart extends View {
     });
   }
 
+  /** @param {Row} row @param {Context} cx */
   pickFolder(row, cx) {
     if (this.checkingFolder) return;
     const path = expandHome(row.folder, home());
@@ -756,7 +633,7 @@ export default class RepoStart extends View {
       try {
         const r = await exec("/bin/test", ["-d", path, "-a", "-r", path, "-a", "-x", path]);
         if (r.code === 0) failed = null;
-      } catch (e) { failed = e?.message || failed; }
+      } catch (e) { failed = errorMessage(e, failed) || failed; }
       if (this.checkingFolder !== target) return;
       this.checkingFolder = null;
       if (this.query !== row.folder) this.syncFilter();
@@ -769,13 +646,15 @@ export default class RepoStart extends View {
     });
   }
 
+  /** @param {Repo} r @param {Context} cx */
   pickRepo(r, cx) {
     this.repo = { key: r.key, path: expandHome(r.path, home()) };
     this.filters.checkouts.set_value("");
-    this.go("checkouts", () => this.branchesOf(this.repo), cx);
+    this.go("checkouts", () => branchesOf(this.repo, this.open), cx);
     this.readHints(this.repo, cx);
   }
 
+  /** @param {{path: string, branch?: string, folder: string}} c @param {Context} cx */
   pickCheckout(c, cx) {
     this.target = { folder: c.path, label: c.branch ?? c.folder, sessions: sessionsAt(this.sessions, c.path) };
     this.go("profiles", () => this.profilesOf(c.path), cx);
@@ -783,6 +662,7 @@ export default class RepoStart extends View {
 
   // The new worktree's branch: by the rule, it goes to the profiles, which workbench
   // lists from the primary clone, where wt makes the worktree.
+  /** @param {Context} cx */
   submitBranch(cx) {
     const branch = this.branchInput.value().trim();
     this.checkBranch(branch);
@@ -792,12 +672,14 @@ export default class RepoStart extends View {
   }
 
   // The rule's message for `name`, kept until the field changes from it.
+  /** @param {string} name */
   checkBranch(name) {
     this.branchMessage = branchError(name);
     this.branchChecked = this.branchInput.value();
   }
 
   // The branch step with the filter's text filled in and checked.
+  /** @param {string} name */
   createWorktree(name) {
     this.go("branch");
     this.branchInput.set_value(name);
@@ -805,45 +687,40 @@ export default class RepoStart extends View {
   }
 
   // Shows a live session: its pane, else its space.
+  /** @param {Session} session */
   goToSession({ pane, space }) {
     this.close();
     if (pane) run("pane.focus", { pane });
     else run("space.select", { id: space });
   }
 
+  /** @param {WorktreeChoice} choice @param {Context} cx */
   newWorktree(choice, cx) {
+    /** @type {BranchTarget} */
     const target = { ...choice, primary: null };
     this.target = target;
     this.go("profiles", async () => {
-      target.primary = await this.primary();
+      target.primary = await primaryCheckout(this.repo.path, this.lists.checkouts?.local);
       return this.profilesOf(target.primary);
     }, cx);
   }
 
+  /** @param {Profile} r @param {Context} cx */
   pickProfile(r, cx) {
     const target = this.target;
-    if (!target.branch) return this.start(target.folder, [workbenchPath(), "--here", "--start", r.id]);
+    if (!targetsBranch(target)) return this.start(target.folder, [workbenchPath(), "--here", "--start", r.id]);
     const argv = newWorktreeArgs(target, r.id);
     if (!target.gone) return this.start(target.primary, argv);
     if (!this.firstAct()) return;
-    // wt switch calls a branch whose worktree folder is gone stale, so its
-    // record goes first, and only its own (see stalePaths). The run outlives
-    // the popup, as a pin's write does.
-    const dropping = (async () => {
-      const list = await exec("git", ["-C", target.primary, "worktree", "list", "--porcelain"]);
-      if (list.code !== 0) throw new Error(failure(list, "git"));
-      for (const path of stalePaths(list.stdout, target.branch)) {
-        const r = await exec("git", ["-C", target.primary, "worktree", "remove", "--", path]);
-        if (r.code !== 0) throw new Error(failure(r, "git"));
-      }
-    })();
+    // The stale record must be gone before wt switch runs, even if the popup closes.
+    const dropping = dropStale(target.primary, target.branch);
     dropping.catch(() => {});
     cx.spawn(async () => {
       try {
         await dropping;
         run("space.new", { folder: target.primary, machine: "", argv });
       } catch (e) {
-        notify({ title: `Couldn't open ${target.branch}`, body: String(e?.message ?? e), level: "error" });
+        notify({ title: `Couldn't open ${target.branch}`, body: errorMessage(e), level: "error" });
       }
     }, { owner: null });
     this.close();
@@ -851,6 +728,7 @@ export default class RepoStart extends View {
 
   // Continues the saved session in the profile `r`, which workbench copies it into.
   // --config, since a profile named like one of workbench's flags has no --<name>.
+  /** @param {Profile} r */
   continueIn(r) {
     const argv = [workbenchPath(), "--here", "--session", this.session.target, "--config", claudeHome(r.id, home())];
     this.start(this.target.folder, argv);
@@ -858,6 +736,7 @@ export default class RepoStart extends View {
 
   // Moves to `step` and loads its list with `fetch`, if it has one; Esc comes
   // back to this step's row.
+  /** @template {keyof Lists} K @param {K | "branch" | "loss"} step @param {() => Promise<Lists[K]>} [fetch] @param {Context} [cx] */
   go(step, fetch = null, cx = null) {
     this.trail.push({ step: this.step, at: this.at, repoKey: this.rows[this.at]?.repo?.key });
     this.step = step;
@@ -865,11 +744,12 @@ export default class RepoStart extends View {
     this.moved = false;
     this.branchMessage = null;
     this.focus();
-    if (fetch) this.load(step, fetch, cx);
-    else this.updateChoices();
+    if (step === "branch" || step === "loss") this.updateChoices();
+    else this.load(step, fetch, cx);
   }
 
   // A click on the row `i` the cursor can pick.
+  /** @param {number} i @param {Context} cx */
   choose(i, cx) {
     const row = this.rows[i];
     if (!row) return;
@@ -899,15 +779,16 @@ export default class RepoStart extends View {
 
   // Enter: the cursor's row, as enterAt allows it. The actions step's rows
   // say themselves when they wait for a read.
+  /** @param {Context} cx @param {boolean} [held] */
   enter(cx, held = false) {
     this.syncFilter();
     const count = this.rows.length;
-    const list = this.lists[this.step];
-    const waits = this.step !== "actions" && this.step !== "loss";
+    const { step } = this;
+    const waits = step !== "actions" && step !== "loss" && step !== "branch";
     const at = enterAt({
       at: this.at,
       count,
-      loading: waits && list === null && !this.failures[this.step] && !this.rows[0]?.folder,
+      loading: waits && this.lists[step] === null && !this.failures[step] && !this.rows[0]?.folder,
       unmatched: this.step === "repos" && this.query.trim() !== "" && this.rows[0]?.action === "empty",
       moved: this.moved,
       held,
@@ -917,6 +798,7 @@ export default class RepoStart extends View {
   }
 
   // Esc: back to the step before, with its list and row, else closes.
+  /** @param {Context} cx */
   escape(cx) {
     if (this.checkingFolder) { this.checkingFolder = null; return; }
     const back = this.trail.pop();
@@ -932,6 +814,7 @@ export default class RepoStart extends View {
     cx.notify();
   }
 
+  /** @param {KeyEvent} e @param {Context} cx */
   onKey(e, cx) {
     this.syncFilter();
     const count = this.rows.length;
@@ -961,6 +844,7 @@ export default class RepoStart extends View {
   // A row's icon, label (dim for a branch with no checkout or an action that
   // is off), the label's `tone`, the cells after the label, its dim hint, and
   // the words a screen reader says for those cells.
+  /** @param {Row} row @param {Theme} t */
   draw({ repo, folder, checkout, branch, remote, session, profile, action, name, count, act, label, meta, off, prune, checked }, t) {
     if (act) {
       const tone = act === "loss" ? t.blocked : null;
@@ -991,6 +875,7 @@ export default class RepoStart extends View {
 
   // The lanes after a branch row's label: the sessions there, one state hint,
   // and room for the row's actions, with the words a screen reader says.
+  /** @param {number} i @param {Row} r @param {Theme} t */
   lanes(i, r, t) {
     const c = r.checkout;
     const count = c ? sessionsAt(this.sessions, c.path).length : 0;
@@ -1011,6 +896,7 @@ export default class RepoStart extends View {
   // The "…" of a branch row's actions lane, as pinButton is drawn. A row of
   // the virtual list can't take its own click: the list's press and click
   // handlers open the actions (see branchList).
+  /** @param {Row} r @param {Theme} t */
   actionsButton(r, t) {
     const tip = `Worktree actions (${ACTIONS_KEY.label})`;
     return div().id(`actions-${rowKey(r)}`).size(ACTIONS_LANE).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
@@ -1019,6 +905,7 @@ export default class RepoStart extends View {
       .child(iconAt("mods/repo-spaces/ellipsis.svg"));
   }
 
+  /** @param {number} i @param {Row} row @param {Theme} t */
   pinButton(i, row, t) {
     const { key, pinned } = row.repo;
     const tip = pinned ? "Unpin from the picker and Spaces (Ctrl-S)" : "Pin to the top and keep in Spaces (Ctrl-S)";
@@ -1037,6 +924,7 @@ export default class RepoStart extends View {
 
   // An option of the list, as Accounts draws its rows: the cursor's row is
   // the selected and active one.
+  /** @param {string} id @param {number} i @param {Row} r @param {Theme} t */
   row(id, i, r, t) {
     const { lead, label, dim = false, tone = null, rest = [], hint: note, said = [] } = this.draw(r, t);
     const c = r.checkout;
@@ -1060,6 +948,7 @@ export default class RepoStart extends View {
   }
 
   // A second pool of the profile above, as agy has: a line the cursor skips.
+  /** @param {Usage} p @param {Theme} t */
   pool(p, t) {
     return h_flex().h(22).flex_none().pl(31).pr(8).gap(9).items_center().text_color(t.dim)
       .child(div().flex_1().min_w(0).truncate().text_size(11.5).child(p.label))
@@ -1068,6 +957,7 @@ export default class RepoStart extends View {
 
   // The branch name of a new worktree, with the rule's message, else where
   // the worktree goes.
+  /** @param {Theme} t */
   branchField(t) {
     const branch = this.branchInput.value().trim();
     const help = this.branchMessage
@@ -1082,12 +972,15 @@ export default class RepoStart extends View {
 
   // Repos can have thousands of remote branches. Only build the visible
   // lines of the list. Its actions stay pinned below it.
+  /** @param {Theme} t @param {Element} note @param {ListLine[]} lines */
   branchList(t, note, lines) {
     const rows = this.rows;
     const sizes = lines.map((l) => (l.header ? SECTION_HEIGHT : ROW_HEIGHT));
     // A popup sizes to its content. The virtual list needs a definite height.
     const height = Math.min(11 * ROW_HEIGHT, sizes.reduce((sum, size) => sum + size, 0)) + (note ? ROW_HEIGHT : 0);
+    /** @param {ListLine} l */
     const key = (l) => (l.header ? `h:${l.header}` : rowKey(rows[l.at]));
+    /** @param {string} id */
     const at = (id) => (this.rows === rows ? rows.findIndex((r) => rowKey(r) === id) : -1);
     const list = v_virtual_list("rs-branches", lines.length, sizes, (i) => key(lines[i]),
       ({ start, end }) => lines.slice(start, end).map((l) => (l.header ? sectionHeader(key(l), l.header, t) : this.row(key(l), l.at, rows[l.at], t))))
@@ -1117,12 +1010,14 @@ export default class RepoStart extends View {
   }
 
   // Whether the press `e` in the branch list is on a row's actions lane.
+  /** @param {MouseButtonEvent} e */
   onActionsLane(e) {
     return e.local_position != null && e.bounds != null && scriptPx(e.local_position.x) >= scriptPx(e.bounds.width) - ROW_PAD - ACTIONS_LANE;
   }
 
   // Keeps the branch row under the pointer `e` (null when it left the list),
   // whose "…" shows, from the list's `lines` of `sizes` and its scroll.
+  /** @param {MouseMoveEvent | null} e @param {number[]} sizes @param {ListLine[]} lines @param {Context} cx */
   trackHover(e, sizes, lines, cx) {
     const line = e?.local_position ? lines[lineAt(sizes, scriptPx(e.local_position.y) + this.branchScroll.offset().y)] : null;
     const row = line?.at ?? null;
@@ -1131,6 +1026,7 @@ export default class RepoStart extends View {
     cx.notify();
   }
 
+  /** @param {Theme} t */
   list(t) {
     const note = this.note(t);
     const count = this.rows.length;
@@ -1161,7 +1057,7 @@ export default class RepoStart extends View {
   }
 
   render() {
-    const t = theme();
+    const t = /** @type {Theme} */ (theme());
     return v_flex().id("repo-start").track_focus(this.handle).size_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
       .on_key_down((e, cx) => this.onKey(e, cx))
       .child(h_flex().h(26).flex_none().px(8).gap(9).items_center().text_size(11.5).text_color(t.dim)
@@ -1176,6 +1072,7 @@ export default class RepoStart extends View {
   }
 
   // The keys of this step, right-aligned below the list.
+  /** @param {Theme} t */
   footer(t) {
     return h_flex().h(SECTION_HEIGHT).flex_none().mt(4).px(6).gap(14).items_center().justify_end()
       .border_t_1().border_color(t.border).text_size(11).text_color(t.dim)

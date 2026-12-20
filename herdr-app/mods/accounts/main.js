@@ -29,7 +29,18 @@ import {
   connecting, newAccount, nameError, listedRow, existsNote,
 } from "./model.js";
 
+/** @import { Color, Context, KeyEvent } from "gpui-kit" */
+/** @import { Account, CursorRow, KnownAgent, LoginStatus, LoginTarget, Section, Usage } from "./model.js" */
+/** @typedef {Record<string, Color>} Theme */
+/** @typedef {{tried: number | null, status: LoginStatus}} LoginCheck */
+
 const CONNECTING = "accounts.connecting";
+
+/** @param {unknown} error */
+function errorMessage(error) {
+  const message = error && typeof error === "object" && "message" in error ? error.message : null;
+  return String(message ?? error);
+}
 
 // The script that logs an account in, or asks its tool whether it is logged in.
 const loginScript = () => `${appHome()}/mods/accounts/login.sh`;
@@ -51,27 +62,39 @@ const FIVE_HOUR = 52;
 const WEEK = 64;
 const UPDATED = 44;
 
+/** @param {string} name */
 const icon = (name) => svg(`mods/workspace-chrome/${name}.svg`).flex_none();
+/** @param {string} path */
 const tilde = (path) => (path.startsWith(`${home()}/`) ? `~${path.slice(home().length)}` : path);
 // A second line that is empty keeps its height, so both lines of every cell stay in line.
+/** @param {string} text */
 const line2 = (text) => text || "\u00a0";
 
 // The tool's logo, as repo-start draws it: a one-color glyph or a picture.
+/** @param {KnownAgent | undefined} agent @param {Theme} t */
 function logo(agent, t) {
   if (!agent?.icon) return div().w(14).flex_none();
   return agent.tint ? svg(agent.icon).size(14).flex_none().text_color(t.muted) : image(agent.icon).w(14).h(14).flex_none();
 }
 
 export default class Accounts extends View {
+  /** @type {number | null} */
+  shown;
+
+  /** @param {unknown} _props @param {Context} cx */
   init(_props, cx) {
     this.list = null; // the accounts, once workbench gives them
     this.failed = null;
     this.installed = null; // the tools knownAgents reports installed, once it answers
+    /** @type {KnownAgent[]} */
     this.agents = [];
+    /** @type {number} */
     this.at = 0;
     this.refreshing = null; // the keys of the accounts that a refresh probes
+    /** @type {Set<string>} */
     this.refreshed = new Set(); // the keys of the accounts that an ended refresh probed
     this.refreshError = null; // { keys, reason } of a refresh that workbench failed
+    /** @type {Map<string, LoginCheck>} */
     this.logins = new Map(); // key -> { tried, status } for the last probe
     this.connectingKey = null; // the account of a login started from the dialog
     this.connected = null; // its key, once its tool says it is logged in
@@ -81,6 +104,7 @@ export default class Accounts extends View {
     this.existing = null; // the account whose row the typed name has
     this.nameFocused = true;
     // One input per tool, each with its own placeholder.
+    /** @type {Record<string, InputState>} */
     this.names = {};
     for (const { tool, connect } of TOOLS.filter((t) => t.connect)) {
       const input = InputState.new({ placeholder: connect.placeholder });
@@ -119,7 +143,7 @@ export default class Accounts extends View {
         this.findConnecting();
         this.placeCursor();
       } catch (e) {
-        this.failed = String(e?.message ?? e);
+        this.failed = errorMessage(e);
       }
       cx.notify();
       this.checkLogins(cx);
@@ -135,6 +159,7 @@ export default class Accounts extends View {
     if (entry && !a) localStorage.removeItem(CONNECTING);
   }
 
+  /** @param {CursorRow} a */
   loginOf(a) {
     const check = this.logins.get(keyOf(a));
     return check && check.tried === a.tried ? check.status : null;
@@ -153,6 +178,7 @@ export default class Accounts extends View {
 
   // Asks the tool of each account whose last try failed, and of the account of
   // a login started here, whether it is logged in, once each.
+  /** @param {Context} cx */
   checkLogins(cx) {
     if (!this.list) return;
     const now = Date.now() / 1000;
@@ -162,10 +188,12 @@ export default class Accounts extends View {
       const previous = this.logins.get(key);
       if (previous && (key === this.connectingKey || previous.tried === a.tried)) continue;
       if (key !== this.connectingKey && this.refreshState(a, now) !== "failed") continue;
+      /** @type {LoginCheck} */
       const check = { tried: a.tried, status: null };
       this.logins.set(key, check);
       cx.spawn(async (cx) => {
         const [command, ...args] = statusArgv(a, loginScript());
+        /** @type {LoginStatus} */
         let login = null;
         try {
           login = loginStatus((await exec(command, args)).code);
@@ -188,6 +216,7 @@ export default class Accounts extends View {
   }
 
   // Opens a space that logs `a` in with login.sh, and closes the dialog.
+  /** @param {LoginTarget} a */
   logIn(a) {
     localStorage.setItem(CONNECTING, JSON.stringify({ tool: a.tool, id: a.id, at: Date.now() / 1000 }));
     this.close();
@@ -211,6 +240,7 @@ export default class Accounts extends View {
   }
 
   // The name step of a new home of `tool`, from its connect row.
+  /** @param {string} tool */
   openConnect(tool) {
     this.connectTool = tool;
     this.moved = true;
@@ -230,6 +260,7 @@ export default class Accounts extends View {
   }
 
   // An edit clears the message.
+  /** @param {Context} [cx] */
   nameChanged(cx = null) {
     this.nameMessage = null;
     this.existing = null;
@@ -238,6 +269,7 @@ export default class Accounts extends View {
 
   // Enter in the name step: a valid name that has no row logs in, and login.sh
   // makes its home first, or sets up an empty one.
+  /** @param {Context} cx */
   submitName(cx) {
     const tool = this.connectTool;
     const name = this.names[tool]?.value().trim() ?? "";
@@ -257,6 +289,7 @@ export default class Accounts extends View {
 
   // Probes the due accounts, if any and no refresh runs, and keeps the cursor
   // on its account.
+  /** @param {Context} cx */
   refresh(cx) {
     if (!this.list || this.refreshing) return;
     const now = Date.now() / 1000;
@@ -269,7 +302,7 @@ export default class Accounts extends View {
       try {
         this.list = await listAccounts(true);
       } catch (e) {
-        this.refreshError = { keys, reason: String(e?.message ?? e) };
+        this.refreshError = { keys, reason: errorMessage(e) };
       }
       this.refreshing = null;
       this.refreshed = keys;
@@ -285,10 +318,12 @@ export default class Accounts extends View {
 
   // The tool's entry among the agents the app knows, as in repo-start: claude
   // and codex by key, agy by the command that starts it.
+  /** @param {string} tool */
   agent(tool) {
     return this.agents.find((a) => a.key === tool || a.run?.[0] === tool);
   }
 
+  /** @param {KeyEvent} e @param {Context} cx */
   onKey(e, cx) {
     const count = this.rows?.length ?? 0;
     if (e.key === "escape") {
@@ -304,7 +339,7 @@ export default class Accounts extends View {
     else if (e.key === "up" && count) [this.at, this.moved] = [(this.at + count - 1) % count, true];
     else if (e.key === "enter" && count) {
       const a = this.rows[this.at];
-      if (a.connect) this.openConnect(a.tool);
+      if (a.connect === true) this.openConnect(a.tool);
       else if (actionOf(a, this.loginOf(a))) this.logIn(a);
     }
     else return;
@@ -314,6 +349,10 @@ export default class Accounts extends View {
 
   // A usage cell: the percent used, in the blocked color from 90%, over when
   // the window resets, with `tip` on a pointer.
+  /**
+   * @param {string} id @param {Usage} w @param {number} width
+   * @param {Theme} t @param {number} now @param {string | null} [tip]
+   */
   usageCell(id, w, width, t, now, tip = null) {
     return v_flex().id(id).w(width).flex_none().items_end().gap(2)
       .when(Boolean(tip), (el) => el.tooltip(tip))
@@ -322,10 +361,12 @@ export default class Accounts extends View {
   }
 
   // A cell with nothing in it, as the usage of agy's account, whose pools have it.
+  /** @param {number} width */
   blank(width) {
     return div().w(width).flex_none();
   }
 
+  /** @param {Account} a @param {number} i @param {string} name @param {Theme} t @param {number} now */
   row(a, i, name, t, now) {
     const key = keyOf(a);
     const pooled = a.pools.length > 0;
@@ -354,6 +395,7 @@ export default class Accounts extends View {
 
   // How old the usage is: a spinner while a refresh probes it, an x when the
   // last try saved nothing, a clock past 15 minutes.
+  /** @param {Account} a @param {number} now */
   refreshState(a, now) {
     const key = keyOf(a);
     if (this.refreshing?.has(key)) return "refreshing";
@@ -361,6 +403,7 @@ export default class Accounts extends View {
     return ageState(a, now, this.refreshed.has(key));
   }
 
+  /** @param {Account} a @param {string} key @param {Theme} t @param {number} now */
   ageCell(a, key, t, now) {
     const state = this.refreshState(a, now);
     const cell = h_flex().id(`acc-age-${key}`).gap(3).items_center().text_size(11).text_color(t.dim);
@@ -373,16 +416,19 @@ export default class Accounts extends View {
     return cell.when(state === "stale", (el) => el.child(icon("clock").size(11))).child(age);
   }
 
+  /** @param {Account} a */
   loginResult(a) {
     return keyOf(a) === this.connected ? "connected" : this.loginOf(a);
   }
 
+  /** @param {Account} a @param {string} name @param {number} now */
   label(a, name, now) {
     return rowLabel(a, name, now, home(), { refresh: this.refreshState(a, now), login: this.loginResult(a) });
   }
 
   // The line under a row with its action, Log in or Log in again, or the
   // account that a login here has just connected.
+  /** @param {Account} a @param {string} name @param {Theme} t */
   actionLine(a, name, t) {
     const line = h_flex().flex_none().px(34).pb(6).gap(10).items_center().text_size(12);
     if (keyOf(a) === this.connected) {
@@ -401,6 +447,7 @@ export default class Accounts extends View {
   }
 
   // One of agy's pools: a line under its account that the cursor skips.
+  /** @param {Account["pools"][number]} p @param {string} key @param {Theme} t @param {number} now */
   pool(p, key, t, now) {
     return h_flex().h(36).flex_none().pl(34).pr(10).gap(10).items_center()
       .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(p.label))
@@ -409,6 +456,7 @@ export default class Accounts extends View {
       .child(this.blank(UPDATED));
   }
 
+  /** @param {Section} s @param {Theme} t */
   heading(s, t) {
     return h_flex().flex_none().pt(16).pb(6).px(10).gap(10).items_center().text_size(11.5).font_medium().text_color(t.dim)
       .child(div().flex_1().min_w(0).truncate().child(s.name))
@@ -420,8 +468,11 @@ export default class Accounts extends View {
   // The list's children: each section's heading, its accounts with their
   // pools and notes, or what it waits for. Gives the child that the cursor's
   // row is, to scroll to.
+  /** @param {Section[]} shown @param {Theme} t @param {number} now */
   body(shown, t, now) {
+    /** @param {string} text */
     const note = (text, color = t.dim) => div().flex_none().px(10).py(8).text_size(12.5).text_color(color).child(text);
+    /** @param {string} text */
     const message = (text) => div().flex_none().px(34).pb(6).text_size(12).text_color(t.blocked).child(text);
     if (this.failed) return { children: [note(`Couldn't load accounts: ${this.failed}`, t.blocked)], cursorAt: -1 };
     if (!shown.length) return { children: [note(this.list ? "No Claude Code, Codex, Antigravity or Grok is installed." : "Loading accounts…")], cursorAt: -1 };
@@ -457,6 +508,7 @@ export default class Accounts extends View {
 
   // The last row of a section that can connect a new home: Enter or a click
   // opens its name step.
+  /** @param {Section} s @param {number} i @param {Theme} t */
   connectRow(s, i, t) {
     const text = `Connect a ${s.name} account…`;
     return h_flex().id(`acc-connect-${s.tool}`).h(31).flex_none().px(10).gap(10).rounded(8).items_center().cursor_pointer()
@@ -474,6 +526,7 @@ export default class Accounts extends View {
 
   // The name step: the new home's name, where it goes or why it cannot, and
   // Log in.
+  /** @param {Theme} t */
   nameStep(t) {
     const tool = TOOLS.find((s) => s.tool === this.connectTool);
     const input = this.names[tool.tool];
@@ -509,6 +562,7 @@ export default class Accounts extends View {
 
   // A small button of the header, as the shipped dialogs' Esc. A disabled one
   // keeps its dim label on hover.
+  /** @param {string} id @param {string} text @param {string} label @param {(cx: Context) => void} onClick @param {Theme} t */
   pill(id, text, label, onClick, t, disabled = false) {
     return Button.new(id).px(6).py(2).rounded(5).text_size(11).text_color(t.dim)
       .when(!disabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground)))
@@ -518,6 +572,7 @@ export default class Accounts extends View {
   }
 
   // The list of accounts with its header.
+  /** @param {Theme} t */
   accountList(t) {
     const now = Date.now() / 1000;
     const shown = sections(this.list, this.installed);
@@ -545,7 +600,7 @@ export default class Accounts extends View {
   }
 
   render() {
-    const t = theme();
+    const t = /** @type {Theme} */ (theme());
     // The list comes back scrolled to the cursor after the name step.
     if (this.connectTool) this.shown = null;
     return v_flex().id("accounts").track_focus(this.handle).on_key_down((e, cx) => this.onKey(e, cx))

@@ -20,7 +20,11 @@ import { AgentList, groupedByCheckout } from "./agents.js";
 import { railed, HEADER_RIGHT } from "./model.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, findNode, toggleSidebar } from "./sidebar.js";
 
+/** @import { Context, Element } from "gpui-kit" */
+/** @import { Palette } from "./model.js" */
+
 // From mods/sheet-side/menus.js.
+/** @param {string} name @param {number} size */
 const icon = (name, size) => svg(`mods/workspace-chrome/${name}.svg`).size(size).flex_none();
 
 // From mods/agents/main.js.
@@ -31,6 +35,7 @@ const SORTS = [
 const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ?? SORTS[0];
 
 export default class RepoAgents extends View {
+  /** @param {unknown} _props @param {Context} cx */
   init(_props, cx) {
     if (props()?.sortMenu) return;
     this.agents = new AgentList(cx, !checking());
@@ -46,6 +51,7 @@ export default class RepoAgents extends View {
     });
   }
 
+  /** @param {Palette} t @param {string} id @param {string} glyph @param {string} label @param {() => void} action */
   button(t, id, glyph, label, action) {
     return h_flex().id(id).size(26).flex_none().items_center().justify_center().rounded(7)
       .text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().tooltip(label)
@@ -55,6 +61,7 @@ export default class RepoAgents extends View {
 
   // "Agents 12": the window has no status row to count them. Grouped by checkout, no
   // "Needs you" group says how many need you, so the heading does.
+  /** @param {Palette} t */
   agentsTitle(t) {
     const list = agents();
     const needs = groupedByCheckout() ? list.filter(a => a.status === "blocked").length : 0;
@@ -63,11 +70,13 @@ export default class RepoAgents extends View {
       .when(needs > 0, el => el.child(div().text_color(t.blocked).child(`${needs} ${needs === 1 ? "needs" : "need"} you`)));
   }
 
+  /** @param {Palette} t @param {Element} title */
   heading(t, title) {
     return h_flex().h(30).flex_none().px(8).items_center().justify_between()
       .text_size(11.5).font_medium().text_color(t.dim).child(title);
   }
 
+  /** @param {Palette} t @param {boolean} narrow */
   agentList(t, narrow) {
     const grouped = groupedByCheckout();
     const sort = this.button(t, "sheet-agent-sort", grouped ? "layers" : "clock",
@@ -90,6 +99,7 @@ export default class RepoAgents extends View {
   }
 
   // From mods/agents/main.js.
+  /** @param {Palette} t */
   sortMenu(t) {
     const on = sortOf().id;
     return v_flex()
@@ -116,8 +126,9 @@ export default class RepoAgents extends View {
         .when(s.id === on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(14).flex_none().text_color(t.foreground)))));
   }
 
+  /** @param {Context} cx */
   render(cx) {
-    const t = theme();
+    const t = /** @type {Palette} */ (theme());
     if (props()?.sortMenu) return this.sortMenu(t);
     const node = findNode(layout(), SIDEBAR.id);
     const width = node?.size?.px ?? DEFAULT_SIDEBAR_WIDTH;

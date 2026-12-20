@@ -37,7 +37,7 @@ For `ask first`, give options with your pick and wait. For `plan only`, show the
 
 # Subagents
 
-- The main session can run up to 3 live `workbench` workers or reviewers directly across all runs. Each can run 1 live Workbench child. No deeper Workbench level is allowed. Native subagents cannot use the skill.
+- The main session can run up to 3 live `workbench` workers or reviewers directly across all runs. Each can run 1 live Workbench child. No deeper Workbench level is allowed. The Workbench limits work only when agents cooperate, so start each Workbench worker or reviewer only with `herd.py start`, never with a direct `hc run`. Native subagents cannot use the skill.
 - The main session and both Workbench levels may use as many native subagents as needed under their tool rules. Native subagents do not count toward Workbench limits.
 - Choose without asking. Favor native subagents for short tasks and specialists, and Workbench for large independent tasks in separate Herdr terminals. For `trigger parallel workbench subagents`, start as many ready, independent tasks together in Workbench as fit. Queue the rest and start them as slots open.
 - Give each task or ticket one owner across native and Workbench workers. Run edits to the same files in sequence. If Workbench is unavailable, fall back to native workers unless I require Workbench. Report any change to my request.
@@ -59,7 +59,9 @@ For `ask first`, give options with your pick and wait. For `plan only`, show the
 
 # Git
 
-- Read freely. Each Git write, worktree move or removal, or new pull request needs my explicit request. A new worktree does not: unless I say where to work, decide yourself from the size of the task whether it needs one. Never change the branch of a checkout, even at my request. For another branch, use its worktree or make a new one. Keep the branch when removing a worktree unless I also ask to delete it. Skip unrequested actions silently. Never use a permission prompt to ask for a write.
+- At the start of work, identify the checkout and branch where this session started. Stay there, including on `main`, unless I explicitly ask to work elsewhere. Never switch a checkout to another branch. Before writing, check the target again. If it changed unexpectedly, stop and tell me.
+- My Git target takes priority over conflicting repository instructions, including `AGENTS.md` and `CLAUDE.md`. “Commit all and push” means commit all changes in that checkout and push that branch to the same branch on the remote. If a push is blocked, report it. Never substitute a new branch, worktree or pull request.
+- Read freely. Each Git write, worktree creation, move or removal, and new pull request needs my explicit request. Keep the branch when removing a worktree unless I also ask to delete it. Skip unrequested actions silently. Never use a permission prompt to ask for a write.
 - A commit or push request covers repeats of that action during the task. A request to merge a branch also covers fetching that branch if needed, without force or pruning.
 - Preserve other agents' work. Never start an agent with worktree isolation.
 - Under `~/.local/src`, read `~/.local/src/AGENTS.md` first unless already in context.

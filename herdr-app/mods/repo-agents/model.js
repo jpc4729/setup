@@ -3,6 +3,7 @@
 import { emptySummary, liveTree, stateDetail, stateWords, tally, topStatus } from "./live.js";
 import { addSpaceRoot, folderLabel, placeOf, withoutPlace } from "./place.js";
 export { stateWords, withoutPlace };
+export { railed } from "./layout.js";
 
 /** @import { AgentInfo, PaneInfo, SpaceInfo, Status } from "herdr" */
 /** @import { Helper, Terminal } from "./live.js" */
@@ -11,11 +12,6 @@ export { stateWords, withoutPlace };
 /** @typedef {import("./place.js").Space} AgentSpace */
 /** @typedef {{ agent: AgentInfo, state: Status | null, kids: Helper[] }} Item */
 /** @typedef {{ id: string, label: string, members: Item[], state?: Status | null, isCheckout?: boolean }} Group */
-
-// Below this width the sidebar is the rail, as in repo-spaces (RAIL_BELOW) and vitals (form).
-const RAIL_BELOW = 200;
-/** @param {number} width */
-export const railed = (width) => width < RAIL_BELOW;
 
 // Keep the header button aligned with HEADER_RIGHT in repo-spaces/menus.js.
 export const HEADER_RIGHT = 13;

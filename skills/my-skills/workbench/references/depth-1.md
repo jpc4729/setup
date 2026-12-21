@@ -8,6 +8,7 @@ Use this file only when you are a depth 1 Workbench worker or reviewer, and you 
 - You may run 1 live Workbench child across all your runs. Idle and blocked children count until they finish or you stop them.
 - Delegate only within your brief. Keep reviews read-only.
 - Use a separate run folder for your child, also for a review. You may write its brief and ledger there. Manage only your child.
+- If your task line has an `Owns:` part and your child edits files, start the child with `--owns` and only paths inside your own. `herd.py start` refuses other paths with the code `owns_outside_parent`. See `references/start-options.md`.
 - Only the main session manages the plan and arranges the final review.
 
 ## Wait for your child

@@ -10,12 +10,15 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popup, ScrollHandle } from "gpui-base";
 import {
   spaces, machines, panes, run, exec, openOverlay, theme, layout, home, checking, nextCommand, keys, window, shared,
-  setShared, knownAgents, notify, agents,
+  setShared, knownAgents, notify, agents, settings,
 } from "herdr";
 import {
   build, reorder, moves, nextWaiting, freshProfiles, pinnedRepos, sessionLabel, ownerHint, revealTarget, hasKid,
-  herdOpen, toggleHerds, keepShutAfter, startContext, sessionId, placeName, waitingIn, waitingJump,
+  toggleHerds, keepShutAfter, startContext, sessionId, placeName, waitingIn, waitingJump,
 } from "./model.js";
+import { ROW_HEIGHT, SidebarWidth } from "./layout.js";
+import { orderedRows, railRows } from "./outline.js";
+import { RowViewport } from "./viewport.js";
 import {
   capital, errorText, paletteHint, countParts, placeLabel, menuHeader, sidebarLayout, rowLanes, placeKind, factsPath,
   repoMenu, remoteMenu, sessionMenu, kidMenu, savedMenu, checkoutItems, withActions, menuRows, checkoutParts,
@@ -30,13 +33,14 @@ import { popupSize, START_SIZE } from "./popup.js";
 import { readyRows, stateDetail } from "./live.js";
 import { machineRows, symbol, dot, logo, number, stateIcon, total } from "./status.js";
 import {
-  search, ROW_HEIGHT, pad, rowButton, foldButton, pencil, countChip, alertButton, menuLine, menuList,
-  savedNote, summary, summaryDetail, unreported, herdLabel, treeLines, waitingList, waitingLine, compact,
+  search, pad, rowButton, foldButton, pencil, countChip, alertButton, menuLine, menuList,
+  savedNote, summary, summaryDetail, unreported, herdLabel, treeLines, waitingList, waitingLine, compact, offscreen,
 } from "./rows.js";
 
 /** @import { ClickEvent, Context, Element, MouseMoveEvent, MouseButtonEvent, Point, Task } from "gpui-kit" */
 /** @import { OverlaySpec, SpaceInfo } from "herdr" */
-/** @import { Entry, Group, Item, Jump, Kid, Pin, Place, Row, Saved, SavedState } from "./model.js" */
+/** @import { Entry, Group, Jump, Kid, Pin, Place, Row, Saved, SavedState } from "./model.js" */
+/** @import { Line, Rail } from "./outline.js" */
 /** @import { Actions, MenuLine, Palette, RowKind } from "./menus.js" */
 /** @import { Facts, Git } from "./git-state.js" */
 /** @import { HistoryScope } from "./sessions.js" */
@@ -50,21 +54,6 @@ import {
 /** @typedef {Record<string, Element | Element[]>} Parts */
 /** @typedef {{kind: RowKind, tip: string, depth: number, inline: boolean, label?: string, pr?: Pr, status?: Parts, actions?: Buttons, menu?: Menu, start?: RowAction, hold?: RowAction, a11y?: string}} FoldOptions */
 /** @typedef {{kind: RowKind, left: number, lines?: string[], onClick: (e: ClickEvent, cx: Context) => void, menu: Menu, status?: Parts, label?: string}} LeafOptions */
-
-/** @param {unknown} node @param {string} id @returns {{id: unknown, size?: {px?: number}}} */
-function find(node, id) {
-  if (!node || typeof node !== "object") return null;
-  if ("id" in node && node.id === id) return node;
-  if (!("children" in node) || !Array.isArray(node.children)) return null;
-  for (const child of node.children) {
-    const found = find(child, id);
-    if (found) return found;
-  }
-  return null;
-}
-
-// The sidebar's rail goes by its width, as in the shipped mods.
-const sidebarWidth = () => find(layout(), "sidebar")?.size?.px ?? Infinity;
 
 // A press held this long without moving HOLD_SLOP px is a hold, not a click
 // (see holdable): macOS's long-press delay.
@@ -133,11 +122,16 @@ function sidebar(sp, pins) {
     const visible = view.order.values();
     view.order = sp.map((s) => view.byId.has(s.id) ? visible.next().value : s.id);
   }
-  return { ...view, offline: ready.offline };
+  return { ...view, offline: ready.offline, terminals: ready.terminals };
 }
 
 export default class RepoSpaces extends View {
+  sidebar = new SidebarWidth(layout, settings);
   menuScroll = ScrollHandle.new();
+  scroll = ScrollHandle.new();
+  viewport = new RowViewport();
+  /** @type {string} */
+  focusedRow = null;
 
   /** @param {unknown} _props @param {Context} cx */
   init(_props, cx) {
@@ -172,7 +166,6 @@ export default class RepoSpaces extends View {
     this.focus = new RowFocus(cx.focus_handle()); // the rows' keyboard focus, with their menu's
     /** @type {KnownAgents} */
     this.agents = [];
-    this.scroll = ScrollHandle.new();
     /** @type {{key: string, at: number, tries: number}} */
     this.asked = null; // the last batch of moves: { key, at, tries }
     /** @type {Jump} */
@@ -185,7 +178,10 @@ export default class RepoSpaces extends View {
     cx.timer.every(SETTLE, (cx) => { if (this.asked && this.asked.tries < TRIES && Date.now() - this.asked.at >= SETTLE) cx.notify(); });
     // A render loads the shown lists of saved sessions and the git reads that are due.
     cx.timer.every(SETTLE, (cx) => { if (Date.now() >= Math.min(this.sessions.staleAt, this.engine.staleAt)) cx.notify(); });
-    cx.timer.every(AUTOFETCH_TICK, (cx) => this.engine.autoFetch(cx));
+    cx.timer.every(AUTOFETCH_TICK, (cx) => {
+      this.engine.expireCommands();
+      this.engine.autoFetch(cx);
+    });
     cx.timer.every(30000, (cx) => { if (window()?.visible && (this.hovered || this.focus.hasKeyboard())) cx.notify(); });
     cx.spawn(async (cx) => {
       try { this.agents = await knownAgents(); } catch { this.agents = []; }
@@ -212,6 +208,8 @@ export default class RepoSpaces extends View {
   }
 
   close() {
+    this.viewport.pending?.cancel();
+    this.scroll.release();
     this.menuScroll.release();
     this.engine.close();
   }
@@ -476,7 +474,7 @@ export default class RepoSpaces extends View {
   // the first row (see focusCommand in focus.js).
   focusCommand() {
     const { shown } = sidebar(spaces(), this.pins);
-    if (sidebarLayout(sidebarWidth()).rail) return this.focus.focusCommand(shown?.space && `space-${shown.space}`);
+    if (sidebarLayout(this.sidebar.read()).rail) return this.focus.focusCommand(shown?.space && `space-${shown.space}`);
     this.focus.focusCommand(shown && (shown.kids ? shown.id : `sub-${shown.terminal}`));
   }
 
@@ -628,23 +626,11 @@ export default class RepoSpaces extends View {
     return [...buttons, ...(badge ? [badge] : []), more];
   }
 
-  // The saved sessions of the place `x` with Saved sessions on, after its live ones at
-  // their `depth`, else a line that says they load, failed or are none.
-  /** @param {Place} x @param {number} depth @param {Context} cx @param {Palette} t */
-  savedRows(x, depth, cx, t) {
-    const state = this.sessions.loadSaved(x, cx);
-    const id = `saved-${x.key}`;
-    if (state?.error) return [savedNote(id, state.error, depth, t)];
-    if (!state?.list) return [savedNote(id, "Loading saved sessions…", depth, t)];
-    if (!state.list.length) return [savedNote(id, "No saved sessions", depth, t)];
-    return state.list.map((s) => this.savedRow(`${id}-${s.profile}-${s.target}`, s, x, depth, t, state));
-  }
-
   // A saved session: an empty state cell, its tool's logo, its title and its
   // owner and age, all dim. A click resumes it; its menu also continues a
   // Claude one in another Claude profile and copies its ID.
   /** @param {string} id @param {Saved} s @param {Place} place @param {number} depth @param {Palette} t @param {SavedState} state */
-  savedRow(id, s, place, depth, t, state) {
+  savedRow(id, s, place, depth, t, state, visible = true) {
     const { path } = place;
     const owner = ownerHint(s.profile, s.tool);
     const tip = `Resume “${s.title}”${owner ? ` in ${owner}` : ""}`;
@@ -655,6 +641,9 @@ export default class RepoSpaces extends View {
       if (state.list) state.list = state.list.filter((row) => row !== s);
       cx.notify();
     };
+    /** @type {import("./focus.js").RowKeys} */
+    const keys = { activate: resume, menu: (cx) => this.openMenu(id, cx) };
+    if (!visible) return offscreen(this.focus, id, tip, keys);
     /** @type {Menu} */
     const menu = {
       tip: `Actions for ${s.title}`, label: s.title,
@@ -677,7 +666,7 @@ export default class RepoSpaces extends View {
       .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(sessionLabel(s.title, place)))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(owner ? `${owner} · ${s.age}` : s.age))
       .children(this.trailing(id, lanes, {}, menu, t));
-    return this.focus.focusable(row, id, { activate: resume, menu: (cx) => this.openMenu(id, cx) }, t);
+    return this.focus.focusable(row, id, keys, t);
   }
 
   // A repo, pinned repo, checkout, folder or remote row of `kind` at `depth`
@@ -689,22 +678,31 @@ export default class RepoSpaces extends View {
   // "…" and a right-click open (see rowMenu). `inline` says whether a hover
   // shows the inline actions. `a11y` is a place's screen reader label.
   /** @param {Group | Place} row @param {FoldOptions} options @param {Palette} t */
-  foldRow(row, { kind, tip, depth, inline, label = row.label, pr = null, status = {}, actions = {}, menu = null, start = null, hold = null, a11y = null }, t) {
+  foldRow(row, { kind, tip, depth, inline, label = row.label, pr = null, status = {}, actions = {}, menu = null, start = null, hold = null, a11y = null }, t, visible = true) {
     const id = row.id;
     const folded = !start && this.folded.has(row.key);
     const selected = row.selected;
     const branch = "branch" in row ? row.branch : null;
     const badge = folded && row.count ? summaryDetail(row) : null;
     const detail = badge ? `${badge}\n${tip}` : tip;
-    const lanes = rowLanes(kind, { inline, hovered: this.hovered === id, menuOpen: this.menu?.id === id, parts: Object.keys(status) });
+    const description = [a11y, detail].filter(Boolean).join("\n");
     /** @param {Context} cx */
     const fold = (cx) => this.fold(row.key, cx);
     const activate = start ?? fold;
     /** @type {RowAction} */
     const openMenu = menu && ((cx) => this.openMenu(id, cx, menu.facts ?? null, menu.history));
+    /** @type {(folded: boolean, cx: Context) => void} */
+    const setFolded = start ? null : (folded, cx) => this.setFolded(row.key, folded, cx);
+    const keys = { activate, menu: openMenu, fold: setFolded };
+    const count = () => badge && summary(row, badge, (cx) => this.openWaiting(row, cx), this.focus, t, visible);
+    if (!visible) {
+      const parent = offscreen(this.focus, id, description, keys);
+      return badge ? parent.child(count()) : parent;
+    }
+    const lanes = rowLanes(kind, { inline, hovered: this.hovered === id, menuOpen: this.menu?.id === id, parts: Object.keys(status) });
     const element = h_flex().id(id).h(ROW_HEIGHT).flex_none().pl((this.tight ? 4 + 12 * depth : pad(depth)) - RING).pr(2 - RING)
       .gap(this.tight ? 3 : 5).items_center().rounded(7).cursor_pointer().text_size(12)
-      .tooltip(detail).role("button").accessibility_label([a11y, detail].filter(Boolean).join("\n"))
+      .tooltip(detail).role("button").accessibility_label(description)
       .when(Boolean(menu), (el) => el.on_mouse_down("right", (_e, cx) => openMenu(cx)))
       .when(folded && selected, (el) => el.bg(t.selected))
       .when(!(folded && selected), (el) => el.hover((s) => s.bg(t.hover)))
@@ -716,11 +714,8 @@ export default class RepoSpaces extends View {
         .when(Boolean(pr), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(`#${pr.number}`)))
         .when(Boolean(branch && branch !== label), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(branch))))
       .children(lanes.status.flatMap((part) => status[part]));
-    /** @type {(folded: boolean, cx: Context) => void} */
-    const setFolded = start ? null : (folded, cx) => this.setFolded(row.key, folded, cx);
-    const parent = this.focus.focusable(this.holdable(element, id, hold), id, { activate, menu: openMenu, fold: setFolded }, t, detail);
-    const count = badge && summary(row, badge, (cx) => this.openWaiting(row, cx), this.focus, t);
-    return parent.children(this.trailing(id, lanes, actions, menu, t, count))
+    const parent = this.focus.focusable(this.holdable(element, id, hold), id, keys, t, detail);
+    return parent.children(this.trailing(id, lanes, actions, menu, t, count()))
       .when(Boolean(badge && this.menu?.scope === row.key), (el) => el.relative().child(this.waitingMenu(row)));
   }
 
@@ -728,14 +723,14 @@ export default class RepoSpaces extends View {
   // the popup at a new worktree's branch name and at the repo's checkouts,
   // which an idle pin's click opens too; repo groups are local only.
   /** @param {Group} g @param {boolean} inline @param {Palette} t */
-  repoRow(g, inline, t) {
+  repoRow(g, inline, t, visible = true) {
     const newSession = () => this.openStart({ repo: g.key, path: g.path });
     /** @type {Buttons} */
     const actions = {
       worktree: { icon: spacesIcon("git-branch-plus"), tip: "New worktree…", start: () => this.openStart({ repo: g.key, path: g.path, step: "branch" }) },
       new: { icon: chromeIcon("plus"), tip: "New session in a checkout…", start: newSession },
     };
-    const pinned = Boolean(this.pins?.some((p) => p.key === g.key));
+    const pinned = visible && Boolean(this.pins?.some((p) => p.key === g.key));
     const closed = this.sessions.history?.records ?? [];
     /** @type {Menu} */
     const menu = {
@@ -748,7 +743,7 @@ export default class RepoSpaces extends View {
     return this.foldRow(g, {
       kind: idle ? "pinned" : "repo", tip: idle ? `Choose a checkout of ${g.key}` : g.key, depth: 0, inline, actions, menu,
       start: idle ? newSession : null,
-    }, t);
+    }, t, visible);
   }
 
   // Runs the item `id` of the menu of the repo group `g`, whose inline
@@ -787,14 +782,14 @@ export default class RepoSpaces extends View {
   // a git action runs there, and its menu's caption names its branch. A
   // steady press on a local one copies its path.
   /** @param {Place} x @param {number} depth @param {string} repo @param {boolean} inline @param {Palette} t */
-  placeRow(x, depth, repo, inline, t) {
+  placeRow(x, depth, repo, inline, t, visible = true) {
     const local = Boolean(x.path && !x.machine);
     const git = local ? this.engine.git.get(x.path) : null;
     const pr = git && (!x.branch || git.branch === x.branch) ? this.engine.prOf(x.path) : null;
     const kind = placeKind(x, git);
     const label = placeName(x);
-    const actions = this.placeActions(x, repo);
-    const acts = git ? this.engine.actionsOf(x.path, git, null) : null;
+    const actions = visible ? this.placeActions(x, repo) : {};
+    const acts = visible && git ? this.engine.actionsOf(x.path, git, null) : null;
     /** @type {Menu} */
     let menu = null;
     if (kind === "remote") {
@@ -818,9 +813,9 @@ export default class RepoSpaces extends View {
     return this.foldRow(x, {
       kind, tip: placeTip(x, local, pr), depth, inline, label, pr, actions, menu,
       hold: local ? (cx) => this.copyPath(x, cx) : null,
-      status: git ? this.gitStatus(x, git, acts, t) : {},
+      status: acts ? this.gitStatus(x, git, acts, t) : {},
       a11y: local ? placeLabel(x.label, x.branch, git ?? null, pr) : null,
-    }, t);
+    }, t, visible);
   }
 
   // The status parts of the local checkout `row` with `git` and `acts`, its
@@ -856,11 +851,14 @@ export default class RepoSpaces extends View {
   // `title` and `selected`. A sub-agent row has smaller text and `lines`, its
   // tree lines, before its state.
   /** @param {string} id @param {Row} x @param {LeafOptions} options @param {Palette} t */
-  leafRow(id, x, { kind, left, lines = null, onClick, menu, status = {}, label = x.title }, t) {
-    const small = Boolean(lines);
-    const lanes = rowLanes(kind, { hovered: this.hovered === id, focused: this.isFocused(id), menuOpen: this.menu?.id === id, parts: Object.keys(status) });
+  leafRow(id, x, { kind, left, lines = null, onClick, menu, status = {}, label = x.title }, t, visible = true) {
     const children = "kidStatus" in x && x.kids.length ? `${total(x.kids.length, "sub-agent")} · ${stateDetail(x.kidStatus)}` : null;
     const tip = [x.detail ?? x.title, children].filter(Boolean).join("\n");
+    /** @type {import("./focus.js").RowKeys} */
+    const keys = { activate: (cx) => onClick(null, cx), menu: (cx) => this.openMenu(id, cx) };
+    if (!visible) return offscreen(this.focus, id, tip, keys);
+    const small = Boolean(lines);
+    const lanes = rowLanes(kind, { hovered: this.hovered === id, focused: this.isFocused(id), menuOpen: this.menu?.id === id, parts: Object.keys(status) });
     const row = h_flex().id(id).h(ROW_HEIGHT).flex_none().pl((this.tight ? Math.min(left, 28) : left) - RING).pr(2 - RING).gap(this.tight ? 3 : 5).items_center().rounded(7)
       .text_size(small ? 11.5 : 12)
       .role("button").tooltip(tip).accessibility_label(tip)
@@ -874,16 +872,16 @@ export default class RepoSpaces extends View {
       .child(div().flex_1().min_w(0).truncate().text_color(x.selected ? t.foreground : t.muted).child(label))
       .children(lanes.status.flatMap((part) => status[part]))
       .children(this.trailing(id, lanes, {}, menu, t, dot(x.status)));
-    return this.focus.focusable(row, id, { activate: (cx) => onClick(null, cx), menu: (cx) => this.openMenu(id, cx) }, t, tip);
+    return this.focus.focusable(row, id, keys, t, tip);
   }
 
   // A session row. Its menu shows it, renames or closes its space, and hides
   // or shows its sub-agents. With sub-agents, its chip shows their counts and
   // hides or shows them.
   /** @param {Entry} e @param {Place} place @param {number} depth @param {boolean} open @param {string} target @param {Palette} t */
-  sessionRow(e, place, depth, open, target, t) {
+  sessionRow(e, place, depth, open, target, t, visible = true) {
     /** @type {Menu} */
-    const menu = {
+    const menu = visible ? {
       tip: `Actions for ${e.title}`, label: e.title,
       items: () => withActions(sessionMenu({ kids: e.kids.length, herdOpen: open })),
       choose: (id, cx) => {
@@ -892,9 +890,9 @@ export default class RepoSpaces extends View {
         if (id === "herd") return this.toggleHerd(e, open, target, cx);
         if (id === "close") return this.spacePrompt("space.close", e.space);
       },
-    };
-    const status = e.kids.length ? { herd: this.herdChip(e, open, target, t) } : {};
-    return this.leafRow(e.id, e, { kind: "session", left: pad(depth), onClick: () => show(e), menu, status, label: sessionLabel(e.title, place) }, t);
+    } : null;
+    const status = visible && e.kids.length ? { herd: this.herdChip(e, open, target, t) } : {};
+    return this.leafRow(e.id, e, { kind: "session", left: pad(depth), onClick: () => show(e), menu, status, label: visible ? sessionLabel(e.title, place) : e.title }, t, visible);
   }
 
   // A session's sub-agent chip; a press on it neither shows the session nor starts a drag.
@@ -915,10 +913,10 @@ export default class RepoSpaces extends View {
   // target that a waiting jump only peeked at has a light mark. Its menu
   // shows it, peeks at it, and sends a kept one back to its parent.
   /** @param {Kid} k @param {number} depth @param {boolean} peeked @param {Palette} t */
-  kidRow(k, depth, peeked, t) {
+  kidRow(k, depth, peeked, t, visible = true) {
     const id = `sub-${k.terminal}`;
     /** @type {Menu} */
-    const menu = {
+    const menu = visible ? {
       tip: `Actions for ${k.title}`, label: k.title,
       items: () => withActions(kidMenu({ kept: Boolean(k.pane) })),
       choose: (key) => {
@@ -926,8 +924,10 @@ export default class RepoSpaces extends View {
         if (key === "peek") return run("terminal.peek", { terminal: k.terminal });
         if (key === "park") return run("terminal.park", { terminal: k.terminal });
       },
-    };
-    return this.leafRow(id, k, { kind: "kid", left: pad(depth) + 3, lines: k.lines, onClick: () => show(k), menu }, t)
+    } : null;
+    const row = this.leafRow(id, k, { kind: "kid", left: pad(depth) + 3, lines: k.lines, onClick: () => show(k), menu }, t, visible);
+    if (!visible) return row;
+    return row
       .on_hover((on, cx) => this.hover(id, on, cx))
       .when(peeked && !k.selected, (el) => el.bg(t.hover));
   }
@@ -1032,63 +1032,50 @@ export default class RepoSpaces extends View {
       });
   }
 
-  // The rows, and where the shown session's row, or the folded row over it, is
-  // among them (the list scrolls by its children). `target` is the sub-agent
-  // that a collapsed session reveals. With `inline`, a hovered row shows its inline actions.
-  /** @param {Item[]} items @param {Map<string, string[]>} siblings @param {string} target @param {boolean} inline @param {Context} cx @param {Palette} t */
-  rows(items, siblings, target, inline, cx, t) {
-    /** @type {Element[]} */
-    const out = [];
-    let activeAt = -1;
-    let peekAt = -1;
-    /** @param {{id: string, selected: boolean}} item @param {Element} row @param {() => void} children */
-    const add = ({ id, selected }, row, children) => {
-      const start = out.length;
-      if (selected) activeAt = start;
-      const peers = siblings.get(id);
-      out.push(this.draggable(row, id, peers));
-      children();
-      // A downward drop lands below the whole subtree, even when expanded.
-      if (this.over !== id || !peers.includes(this.pressed)) return;
-      const after = peers.indexOf(this.pressed) < peers.indexOf(id);
-      const at = after ? out.length - 1 : start;
-      const line = div().absolute().left(0).right(0).h(2).bg(t.accent);
-      out[at] = out[at].relative().child(after ? line.bottom(0) : line.top(0));
-    };
-    /** @param {Place} x @param {number} depth @param {string} repo */
-    const addPlace = (x, depth, repo = null) => {
-      add(x, this.placeRow(x, depth, repo, inline, t), () => {
-        if (this.folded.has(x.key)) return;
-        for (const e of x.entries) {
-          const shows = herdOpen(e, this.herds, target, this.keepShut);
-          // A collapsed session is marked when it hides the shown sub-agent.
-          const row = shows ? e : { ...e, selected: e.selected || e.kids.some((k) => k.selected) };
-          add(row, this.sessionRow(row, x, depth + 1, shows, target, t), () => {
-            if (!shows) return;
-            for (const k of e.kids) {
-              if (k.selected) activeAt = out.length;
-              if (k.terminal === target) peekAt = out.length;
-              out.push(this.kidRow(k, depth + 1, k.terminal === target, t));
-            }
-          });
-        }
-        if (x.path && !x.machine && this.eyes.has(x.key)) out.push(...this.savedRows(x, depth + 1, cx, t));
-      });
-    };
-    for (const item of items) {
-      if (!item.group) { addPlace(item.place, 0); continue; }
-      const g = item.group;
-      add(g, this.repoRow(g, inline, t), () => {
-        if (!this.folded.has(g.key)) for (const x of g.places) addPlace(x, 1, g.key);
-      });
+  /** @param {Line | Rail} row @param {boolean} visible @param {string} target @param {boolean} inline @param {Palette} t */
+  drawRow(row, visible, target, inline, t) {
+    switch (row.kind) {
+      case "rail": return compact(row, this.focus, t, visible);
+      case "repo": return this.repoRow(row.group, inline, t, visible);
+      case "place": return this.placeRow(row.place, row.depth, row.repo, inline, t, visible);
+      case "session": return this.sessionRow(row.entry, row.place, row.depth, row.open, target, t, visible);
+      case "kid": return this.kidRow(row.kid, row.depth, row.kid.terminal === target, t, visible);
+      case "saved": return this.savedRow(row.id, row.saved, row.place, row.depth, t, row.state, visible);
+      case "note": return visible ? savedNote(row.id, row.text, row.depth, t)
+        : div().id(row.id).h(ROW_HEIGHT).flex_none().accessibility_label(row.text);
     }
-    return { out, activeAt: peekAt < 0 ? activeAt : peekAt };
+  }
+
+  // The count has its own Tab stop but scrolls with its parent. Keep menu
+  // anchors and a drag's endpoints mounted until the interaction finishes.
+  /** @param {(Line | Rail)[]} lines @param {Map<string, string[]>} siblings @param {string} target @param {boolean} inline @param {number} reveal @param {Palette} t */
+  rows(lines, siblings, target, inline, reveal, t) {
+    const out = lines.map((line, index) => {
+      const id = line.id;
+      const visible = this.viewport.includes(index) || index === reveal || id === this.focusedRow ||
+        id === this.menu?.id || this.menu?.id === `summary-${id}` || this.pressed === id || this.over === id;
+      const row = this.drawRow(line, visible, target, inline, t);
+      return visible && siblings.has(id) ? this.draggable(row, id, siblings.get(id)) : row;
+    });
+    // A downward drop lands below the whole subtree, even if it ends offscreen.
+    const peers = siblings.get(this.over);
+    if (peers?.includes(this.pressed)) {
+      const start = lines.findIndex((line) => line.id === this.over);
+      const row = lines[start];
+      if (row && row.kind !== "rail") {
+        const after = peers.indexOf(this.pressed) < peers.indexOf(this.over);
+        const at = after ? row.last ?? start : start;
+        const line = div().absolute().left(0).right(0).h(2).bg(t.accent);
+        out[at] = out[at].relative().child(after ? line.bottom(0) : line.top(0));
+      }
+    }
+    return out;
   }
 
   /** @param {Context} cx */
   render(cx) {
     const t = /** @type {Palette} */ (theme());
-    const width = sidebarWidth();
+    const width = this.sidebar.read();
     // sidebarLayout says from which width a hovered row has room for its
     // inline actions beside its label. The rail has no git.
     const { rail: collapsed, inline } = sidebarLayout(width);
@@ -1097,16 +1084,33 @@ export default class RepoSpaces extends View {
     const hint = paletteHint(window(), width, key?.keys);
     const sp = spaces();
     this.refreshPins(cx);
-    const { items, siblings, order, open, active, shown, waiting, byId, rows, offline } = sidebar(sp, this.pins);
+    const { items, siblings, order, open, active, shown, waiting, byId, rows, offline, terminals } = sidebar(sp, this.pins);
     this.follow(sp.map((s) => s.id), order);
-    this.sessions.refresh(items, cx);
+    this.sessions.refresh(items, cx, terminals);
     this.engine.refreshDue(collapsed ? [] : open, cx);
     this.engine.followConfigChange(cx);
     if (collapsed) this.closeMenu(null, false);
     const target = revealTarget(shown, this.jump, rows);
     this.keepShut = keepShutAfter(this.keepShut, target);
-    const { out, activeAt } = collapsed ? { out: compact(order, byId, rows, this.focus, t), activeAt: -1 } : this.rows(items, siblings, target, inline, cx, t);
+    const { out: lines, activeAt } = collapsed ? railRows(order, byId, rows, target)
+      : orderedRows(items, this, target, (x) => this.sessions.loadSaved(x, cx));
     // Loading saved rows above the active pane must not steal the user's scroll.
+    const selected = activeAt < 0 ? null : target ?? shown?.terminal ?? active;
+    let reveal = selected != null && (selected !== this.revealed || collapsed !== this.rail) ? activeAt : -1;
+    this.revealed = selected;
+    this.rail = collapsed;
+    const focused = this.focus.keyboard && this.focus.listed.find((id) => this.isFocused(id));
+    const id = focused ? focused.replace(/^summary-/, "") : null;
+    if (id && id !== this.focusedRow) {
+      const at = lines.findIndex((line) => line.id === id);
+      if (at >= 0) reveal = at;
+    }
+    this.focusedRow = id;
+    if (reveal >= 0) this.scroll.scroll_to_item(reveal);
+    const count = lines.length + offline.length;
+    if (reveal >= 0 || count !== this.viewport.count) this.viewport.watch(this.scroll, cx);
+    this.viewport.count = count;
+    const out = this.rows(lines, siblings, target, inline, reveal, t);
     this.focus.sync(cx);
     const menu = this.menu;
     if (menu?.scope && !this.focus.listed.includes(menu.id)) {
@@ -1117,18 +1121,26 @@ export default class RepoSpaces extends View {
         this.closeMenu(cx);
       });
     }
-    const selected = activeAt < 0 ? null : target ?? shown?.terminal ?? active;
-    if (selected != null && selected !== this.revealed) this.scroll.scroll_to_item(activeAt);
-    this.revealed = selected;
     return v_flex().id("repo-spaces").size_full().min_h(0).bg(t.chrome).text_size(13)
+      .on_size_change(this.sidebar.measure)
       .on_hover((over, cx) => {
         if (!over || collapsed) return;
         this.preloadProfiles(cx);
         this.refreshPins(cx, true);
       })
-      .on_window_mouse_move((e, cx) => this.windowMouseMove(e, cx))
-      .on_window_mouse_up("left", (e, cx) => this.windowMouseUp(e, cx))
+      .on_window_mouse_move((e, cx) => {
+        this.windowMouseMove(e, cx);
+        if (e.pressed_button === "left") this.viewport.watch(this.scroll, cx);
+      })
+      .on_window_mouse_up("left", (e, cx) => {
+        this.windowMouseUp(e, cx);
+        this.viewport.watch(this.scroll, cx);
+      })
       .on_key_down((e, cx) => this.focus.keyMoved(e, cx))
+      .on_key_up((e, cx) => {
+        // The key down for Tab into this sidebar went to the previous view.
+        if (e.keystroke === "tab" || e.keystroke === "shift-tab") this.focus.keyMoved(e, cx);
+      })
       .on_mouse_up("left", (_e, cx) => this.cancelDrag(cx))
       .when(hint !== null, (el) => el.child(search(t, hint)))
       .child(h_flex().h(26).pl(14).pr(HEADER_RIGHT).items_center().justify_between().text_size(11).text_color(t.muted)
@@ -1142,7 +1154,13 @@ export default class RepoSpaces extends View {
             .role("button").accessibility_label("Start a session in a repo, or an empty space").tooltip("Start a session in a repo, or an empty space")
             .on_click(() => this.openStart({})).child(svg(chromeIcon("plus")).size(14)))))
       .children(waitingLine(waiting, collapsed, t, () => this.showNextWaiting()))
-      .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
-        .children(out).children(machineRows(offline, collapsed, t)));
+      .child(v_flex().id("spaces-list").flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
+        .on_size_change((_size, cx) => this.viewport.watch(this.scroll, cx))
+        .on_scroll_wheel((_e, cx) => this.viewport.watch(this.scroll, cx))
+        .on_hover((over, cx) => {
+          this.viewport.hovered = over;
+          if (over) this.viewport.watch(this.scroll, cx);
+        })
+        .children(out).children(machineRows(offline, collapsed, t, (i) => this.viewport.includes(out.length + i))));
   }
 }

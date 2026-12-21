@@ -1,5 +1,6 @@
 // The data of the vitals sidebar line, with no UI and no herdr import, so that
 // node can test it.
+import { railed } from "./layout.js";
 
 // One cheap command for all three: the cores and RAM size, the page counts,
 // each process's recent CPU share, and the Data volume's space, in sections
@@ -92,4 +93,4 @@ export const tip = (v) => [
 // 268 px sidebar, the short one below 260 px, and in the rail, which the
 // sidebar becomes below 200 px as repo-spaces' does, three bars.
 /** @param {number} width */
-export const form = (width) => (width < 200 ? "bars" : width < 260 ? "short" : "long");
+export const form = (width) => (railed(width) ? "bars" : width < 260 ? "short" : "long");

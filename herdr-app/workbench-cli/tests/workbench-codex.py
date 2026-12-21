@@ -15,6 +15,11 @@ SCRIPT = Path(__file__).resolve().parent.parent / "helpers/workbench-codex.py"
 FIRST = 50
 WRITER = 53
 UNTITLED = 39
+# The ends of the first message that herd.py gives a worker and a handoff worker.
+WORKER_TASK = "Brief: /tmp/b.md. Report: /tmp/r.md. Coordinator: t7t. Mode: quiet. Workbench depth: 1."
+# A user's own first message can quote a part of a worker's task line.
+QUOTED_PART = "Why does the row show Coordinator: t5. Mode: quiet. here?"
+HANDOFF_TASK = "Brief: /tmp/b.md. Workbench depth: 1. Model: default. Effort: default."
 
 
 def thread_id(number):
@@ -96,6 +101,49 @@ def fake_server():
         page(
             listing,
             [thread(UNTITLED, name="Duplicate"), thread(51, cwd=repo, name="Repo root")],
+        )
+        return
+
+    if mode == "workers":
+        rollouts = {
+            name: str(Path.home() / f"{name}.jsonl")
+            for name in ("worker", "old", "handoff", "quoted", "asked")
+        }
+        page(
+            listing,
+            [
+                thread(
+                    60,
+                    name="In the preview",
+                    preview=f"Read the brief.\n\n{WORKER_TASK}",
+                ),
+                thread(
+                    59,
+                    name="In the rollout",
+                    preview="Read the brief.",
+                    path=rollouts["worker"],
+                ),
+                thread(
+                    58, name="x" * 100, preview="Read the brief.", path=rollouts["old"]
+                ),
+                thread(
+                    57, name="Handoff", preview=HANDOFF_TASK, path=rollouts["handoff"]
+                ),
+                thread(
+                    56,
+                    name="Coordinator",
+                    preview="Split this work",
+                    path=rollouts["quoted"],
+                ),
+                thread(
+                    55, name="No rollout", preview="Coordinator: nobody. Mode: none"
+                ),
+                thread(
+                    54, name="Quoted part", preview="Explain", path=rollouts["asked"]
+                ),
+                thread(53, name="Quoted part in the preview", preview=QUOTED_PART),
+                thread(52, name="Oversized", path=str(Path.home() / "oversized.jsonl")),
+            ],
         )
         return
 
@@ -236,6 +284,62 @@ def main():
         assert run("pages", dirs=[]) == ""
         for mode in ("missing", "error"):
             assert run(mode) == "", mode
+
+        def rollout(name, *events):
+            lines = [
+                {
+                    "type": "session_meta",
+                    "payload": {"source": "cli", "note": WORKER_TASK},
+                },
+                *events,
+            ]
+            (home / f"{name}.jsonl").write_text(
+                "".join(json.dumps(line) + "\n" for line in lines)
+            )
+
+        def message(text):
+            item = {
+                "type": "UserMessage",
+                "content": [{"type": "input_text", "text": text}],
+            }
+            return {
+                "type": "event_msg",
+                "payload": {"type": "item_completed", "item": item},
+            }
+
+        def old_message(text):
+            return {
+                "type": "event_msg",
+                "payload": {"type": "user_message", "message": text},
+            }
+
+        rollout(
+            "worker", message(f"Read the brief.\n\n{WORKER_TASK}"), message("Go on")
+        )
+        rollout("old", old_message(WORKER_TASK))
+        rollout("handoff", message(HANDOFF_TASK))
+        # A coordinator can quote a task line after its first message.
+        rollout("quoted", message("Split this work"), message(WORKER_TASK))
+        rollout("asked", message(QUOTED_PART))
+        # A single large event must not extend the rollout scan past its first MiB.
+        rollout("oversized", message("a" * (1 << 20) + WORKER_TASK))
+        found = run("workers", dirs=["--exact", str(checkout)])
+        titles = [
+            "worker: In the preview",
+            "worker: In the rollout",
+            "worker: " + "x" * 100,
+            "Handoff",
+            "Coordinator",
+            "No rollout",
+            "Quoted part",
+            "Quoted part in the preview",
+            "Oversized",
+        ]
+        expected = "".join(
+            f"{thread_id(60 - n)}\t{checkout}\t{60 - n}\t{title}\n"
+            for n, title in enumerate(titles)
+        )
+        assert found == expected, (found, expected)
     print("workbench Codex thread reader: all checks passed")
 
 

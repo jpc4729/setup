@@ -20,7 +20,8 @@ import { actionRows, cleanupRows } from "./actions.js";
 /** @typedef {Usage & {id: string, pools: Usage[]}} Profile */
 /** @typedef {ReturnType<typeof profiles>} Profiles */
 /** @typedef {ReturnType<typeof repos>[number]} Repo */
-/** @typedef {{repos: Repo[], checkouts: Branches, profiles: Profiles, continue: Profiles, actions: ActionFacts, cleanup: CleanupFacts}} Lists */
+/** @typedef {Omit<CleanupFacts, "changed"> & {local: Branches["local"]}} CleanupPreview */
+/** @typedef {{repos: Repo[], checkouts: Branches, profiles: Profiles, continue: Profiles, actions: ActionFacts, cleanup: CleanupPreview}} Lists */
 /** @typedef {keyof Lists | "branch" | "loss"} Step */
 /** @typedef {WorktreeChoice & {primary: string, folder?: never}} BranchTarget */
 /** @typedef {{folder: string, label: string, sessions: Session[]} | BranchTarget} Target */

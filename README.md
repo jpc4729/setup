@@ -76,9 +76,9 @@ cd setup
 - If your `~/.zshrc` aliases `rm`, `cp` or `mv` to `-i`, set those aliases only in a terminal, such as inside `if [[ -t 0 && -z ${CLAUDECODE-}${AI_AGENT-} ]]; then ... fi`. Agents load your aliases, and an agent's `rm <file>` then waits at `remove <file>?` until it times out.
 - Export `CONTEXT7_API_KEY`. All managed Codex accounts read it from the environment. A nonblank value takes precedence over an existing local header.
 - Install the Codex CLI with `brew install --cask codex` and sign in with `codex login`. For desktop, install [ChatGPT for macOS](https://chatgpt.com/download/) and select Codex.
-- For a second CLI account, run `codex-reserve login` once after installation. Use `codex-reserve` to set `CODEX_HOME` to `~/.codex-reserve` for one command. Each account keeps its own login, sessions, plugins, hook approvals and local settings. Local `codex-reserve resume` and `codex-reserve fork` use `--yolo` unless you choose a profile or set permissions.
+- For a second CLI account, run `codex-reserve login` once after installation. Use `codex-reserve` to set `CODEX_HOME` to `~/.codex-reserve` for one command. Each account keeps its own login, sessions, plugin data, hook approvals and private settings. Set project trust and tool access in the primary account. Run `./install.sh` after changes, then open a new [reserve session](#codex-reserve). Local `codex-reserve resume` and `codex-reserve fork` use `--yolo` unless you choose a profile or set permissions.
 - Sign in with `codex mcp login sentry` and `codex mcp login tradingview`. With direct macOS Keychain storage, all homes share these [MCP sign-ins](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/rmcp-client/src/oauth.rs#L1160-L1187) and coordinate token refreshes. Signing out of a shared server affects all homes. [File storage](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/config/src/types.rs#L153-L170) needs a separate sign-in per home. Compare `codex mcp list` and `codex-reserve mcp list`.
-- For Paper Desktop, run `codex plugin marketplace add paper-design/agent-plugins`, then `codex plugin add paper-desktop@paper`. Repeat with `codex-reserve` if you use Paper there. The Codex settings preapprove all tools in this plugin, including deletion. Open a file in Paper Desktop and start a new Codex session. [Paper plugin marketplace](https://github.com/paper-design/agent-plugins/blob/main/.agents/plugins/marketplace.json)
+- For Paper Desktop, run `codex plugin marketplace add paper-design/agent-plugins`, then `codex plugin add paper-desktop@paper`. Run `./install.sh` to update reserve. The Codex settings preapprove all tools in this plugin, including deletion. Open a file in Paper Desktop and start a new Codex session. [Paper plugin marketplace](https://github.com/paper-design/agent-plugins/blob/main/.agents/plugins/marketplace.json)
 - For [Herdr session restore](https://herdr.dev/tui/docs/integrations/), run `herdr integration install antigravity-cli` for agy and `herdr integration install codex` for Codex. Check `herdr integration status`.
 - In each Codex account, review the Herdr `SessionStart` hook with `/hooks` after installation or an update. Trust it only if you recognize it. A policy that permits only managed hooks blocks this user hook even after you trust it.
 - Run `./install.sh` again after you pull.
@@ -89,7 +89,7 @@ cd setup
 - Follows the `settings.json` link to identify named Claude homes that share the primary settings. It restores their links to `CLAUDE.md`, `skills` and `agents`. It skips linked home directories and homes with private settings.
 - Merges `codex/config.toml` separately into `~/.codex`, `~/.codex-reserve` and each `~/.codex-<name>` whose `AGENTS.md` links to the primary file. The installer backs up conflicting paths as `<name>.bak-<UTC time>` before linking `AGENTS.md`, `agents`, `rules`, `requirements.toml`, `hooks.json` and `mcp-oauth-locks` to their counterparts in `~/.codex`. Herdr can install the primary hook file later.
 - Requires a separate directory for each named Codex account. Each `auth.json` and `config.toml` must be a regular file with no other links. If a link prevents installation, inspect it before moving it to a backup. Keep the original shared files in `~/.codex`. Do not copy `auth.json` between accounts.
-- Merges settings for Claude Code, Codex and Grok. Repo values win for managed keys. Claude Code retains local permission hooks. The installer adds its [unattended removal check](claude/README.md#settings) only when the optional guard is off. Codex retains personal skill rules in order and puts managed rules last. Machine-specific values such as Codex's `notify` command stay in the live file. The installer removes retired keys such as `personality` and the name-keyed `apps.figma` and `apps.google_drive` in Codex. It clears permission lists in Claude and Grok, and prints a notice when the merge drops Claude rules. It does not count guard rules while the guard is on or being removed. With the [optional guard](#safety) on, it then adds the guard lists to the Claude settings. It removes the old Claude command and review hooks from settings. It keeps unrelated hook commands.
+- Merges settings for Claude Code, Codex and Grok. Repo values win for managed keys. Claude Code retains local permission hooks. The installer adds its [unattended removal check](claude/README.md#settings) only when the optional guard is off. Codex retains personal skill rules in order and puts managed rules last. Only [reserve](#codex-reserve) also gets settings from the primary Codex account. The installer removes retired keys such as `personality` and the name-keyed `apps.figma` and `apps.google_drive` in Codex. It clears permission lists in Claude and Grok, and prints a notice when the merge drops Claude rules. It does not count guard rules while the guard is on or being removed. With the [optional guard](#safety) on, it then adds the guard lists to the Claude settings. It removes the old Claude command and review hooks from settings. It keeps unrelated hook commands.
 - Keeps Codex's context small: the bundled system skills are off, and each ChatGPT app connector is off except GitHub, Search Service, Hotline and the desktop app's Automations.
 - Copies the skills into `~/.agents/skills`, and links them into `~/.claude/skills`.
 - Updates an unchanged Workbench skill from a known release. It preserves local edits, extra files and custom links. After installing Workbench or finding a matching copy and link, the installer moves the unchanged `herd` skill to `~/.agents/herd.bak` and removes its Claude link only when both match this setup and the backup path is free. It leaves custom Herd copies and links in place.
@@ -99,11 +99,30 @@ cd setup
 - Merges `herdr/config.toml` into `~/.config/herdr/config.toml`, and copies `herdr/status.sh` beside it. Run `herdr server reload-config` to load it in a running herdr. Copies the `repo-label` plugin into `~/.config/herdr/plugins` and links it: each workspace in `~/.local/src/<owner>/<repo>/<folder>` gets the label `<repo>`, not herdr's `main` or branch folder. When the workspace leaves `~/.local/src`, it gets herdr's label for its folder again. A name you give a workspace stays. The plugin also lists the agent sessions of each workspace under its branch in the spaces list, one row each with its state symbol and the title that the agent sets, such as the Claude Code session title, and up to 4 rows, the last `+N more`. It puts each title in the top border of its pane, and the config frames a lone pane too so that it has one; a name you give a pane with `herdr pane rename` stays. It keeps the workspaces of one repo together in the list, and one you drag out of its block goes back. A title changes when its session changes state, such as at the end of a turn, because herdr runs no plugin hook when only a title changes. herdr groups only the workspaces that `herdr worktree` opens, so the plugin does this in place of collapsible groups. `herdr plugin disable local.repo-label` turns it off.
 - Installs [agy detection rules](herdr/agent-detection/agy.toml) for compact approval prompts. The local manifest replaces the upstream one. After an update, run `herdr server reload-agent-manifests`. See [Herdr issue 6141](https://github.com/herdrdev/herdr/issues/6141).
 - Copies the [Herdr desktop mods](herdr-app/mods/) and `AGENTS.local.md`. Each mod gets local copies of its shared modules. The installer builds the [`workbench` layout](#herdr-desktop-app) from Herdr’s `main` layout. The guides stay in the setup checkout.
+- On macOS, installs [the Herdr login item](herdr-app/workbench-cli/com.jpc4729.herdr-login.plist) in `~/Library/LaunchAgents`. The installer leaves an existing file or link in place.
 - Copies [Workbench templates](herdr-core/templates/) into `~/.config/herdr-core/templates` or the corresponding folder under `XDG_CONFIG_HOME`.
 - On macOS, writes the managed-hooks-only policy from `codex/requirements.toml` as an ordinary preference. [Codex requires a forced preference](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/config/src/loader/macos.rs#L161-L187) to enforce it.
 - Fetches Emil Kowalski's skills into `~/.local/share/emil-kowalski-ui-skills` and the UI UX Pro Max skill into `~/.local/share/ui-ux-pro-max`, each pinned to one commit: the copies that the `ui-refs` skill reads. It fetches a copy again only when its pin in `install.sh` changes.
 
 For merged settings, a changed file gets a private `.bak` containing its previous contents. A repeat install with the same settings leaves both files in place. On macOS, the installer refuses a replacement that would discard an access-control list or change the live file's owner or group. If an app changes the settings during the merge, close the app and rerun `./install.sh`. If an interruption or a backup conflict prevents restoration, the previous backup remains in `.setup-settings.*/previous/` beside the settings file. Run `bash tests/install-settings.sh` to check the installer in a temporary home.
+
+### Codex reserve
+
+`./install.sh` copies project trust, plugin and app access, marketplaces and tool approvals from the updated primary settings to `~/.codex-reserve/config.toml`. It removes revoked approvals and disables plugins removed from the primary settings. An explicit plugin disable in reserve stays until primary enables that plugin. Running `codex-reserve` alone leaves these settings unchanged.
+
+For MCP servers in both accounts, the installer compares the URL, command, arguments and working directory. If they differ, it disables the reserve entry and keeps its connection settings. Other servers stay with their account. For the desktop tools, the installer also copies the browser settings and Computer Use notifications. The Node server uses the reserve home and browser cache. Computer Use runs from the primary home. If a desktop command changes or disappears, the installer keeps an entry with private settings disabled and removes its approvals.
+
+The installer copies missing plugin versions before it publishes the settings. It saves conflicting versions under `~/.codex-reserve/plugins/cache.bak/<market>/<plugin>`. If the same version has different MCP servers or commands in the two accounts, the installer stops before it changes the reserve settings. Check both packages before you retry. Local headers and credentials stay with their account. Reserve reads Git marketplaces from the primary checkout. It uses its own bundled catalog if present and otherwise links to the primary catalog.
+
+Remote plugins can differ by account. Compare the enabled versions after a change. Replace `openai-curated-remote` with `openai-bundled` or `paper` to check those marketplaces.
+
+```sh
+for account in codex codex-reserve; do
+  echo "$account"
+  "$account" --no-daemon plugin list --marketplace openai-curated-remote --json |
+    jq -r '.installed | sort_by(.pluginId)[] | select(.enabled) | [.pluginId, .version] | @tsv'
+done
+```
 
 ## Layout
 
@@ -181,7 +200,7 @@ The Spaces tree groups sessions by repo and checkout. A closed folder shows how 
 - On a repo or checkout, Tab and Shift-Tab cycle through Claude profiles, Codex accounts and agy when there are at least two choices. Choose directly with `workbench --work` for `~/.claude-work`, `workbench --config <existing folder>`, `workbench --codex`, `workbench --codex-<name>` or `workbench --agy`. A Claude profile with the same name takes precedence, but `here`, `config`, `list`, `session` and `start` are reserved. Use `workbench --config <path>` for a profile with one of those names. An unavailable `--codex-<name>` stops the picker. Other arguments go to Claude.
 - For a new session, `workbench` suggests the Claude profile with the lowest peak usage across the five-hour and weekly windows. `default` means `~/.claude`. Tab or a flag fixes the choice.
 - On a saved Claude session, the prompt shows the original profile unless you choose another Claude profile with a flag, Tab or Shift-Tab. Starting from the profile shown, these keys cycle through Claude profiles only. They update the prompt and keep the session and search text in place. If you choose a different home, `workbench` copies the transcript, subagents and tool results there. The original stays. A newer copy stays in place and a conflicting copy stops the resume.
-- Search by tool or account name, such as `codex-reserve`, to find its sessions. The `Acct` column shows the name of each extra Codex account, such as `reserve`.
+- Search by tool or account name, such as `codex-reserve`, to find its sessions. The `Acct` column shows the name of each extra Codex account, such as `reserve`. Saved Claude Code and Codex worker sessions have titles that start with `worker:`. Handoff sessions keep their titles.
 - `workbench --here` works in any folder. It lists the profiles and tools with their usage, with the cursor on the profile that `workbench` would preselect or that a flag selects. The Sessions section lists saved sessions in that folder, newest first, up to 30 each for Claude, each Codex home and agy. Usage refreshes while it is open, and the cursor follows the new preselection until you move it. On a profile row, Tab and Shift-Tab move the cursor to the next or previous matching profile. Enter starts that profile here, even if you press it right after Tab. Only Claude gets extra arguments. Saved sessions use the same controls as in `workbench`. Esc, or nothing to pick, starts nothing. Use `workbench --here --start <id>` to launch a listed profile directly. An unknown ID starts nothing.
 - `workbench --list sessions` prints the saved sessions in this folder, newest first. The tab-separated fields are kind, target, tool, owner, age, folder and title. `workbench --here --session <target>` resumes a listed session. Use only one of `--list`, `--start` and `--session` per command. Use `--config <home>` to continue a Claude session under another profile, or `--codex` or `--codex-<name>` to select the owner of a shared Codex thread. For a Claude home outside `~/.claude` and `~/.claude-*`, pass the same `--config <home>` to the list and resume commands so both check that home for saved and running sessions.
 - `workbench --list accounts` prints each account with its login state, cached usage and last refresh times. Add `--refresh` after `accounts` to check accounts due for an update. `workbench --list profiles` prints tab-separated profile IDs, labels, tools, cached usage, reset times and the preselection flag. `workbench --list repos` prints the owner and repository, name, checkout path and pin flag. It includes `~/.dotfiles` when it has an origin.
@@ -207,6 +226,7 @@ To test the checkout, run these commands from the repo root. The checkout wrappe
 (cd herdr-app/workbench-cli && env -u CARGO_BUILD_TARGET cargo build --locked --release --target-dir target)
 python3 -I herdr-app/workbench-cli/tests/workbench.py
 python3 -I herdr-app/workbench-cli/tests/workbench-codex.py
+python3 -I herdr-app/workbench-cli/tests/workbench-recovery.py
 python3 -I herdr-app/workbench-cli/tests/workbench-agy.py
 python3 -I herdr-app/workbench-cli/tests/workbench-limits.py
 ```
@@ -215,11 +235,15 @@ To record the demo after the build, run `vhs herdr-app/workbench-cli/demo.tape` 
 
 ### Herdr startup
 
-To open `workbench` automatically in a new, focused Herdr TUI pane, add this optional line to `~/.zshrc` after you put `~/.local/bin` on your PATH. Open a new shell to load it.
+At the next macOS login, the login item opens `/Applications/Herdr.app` in the background if it is installed. You can quit the app and leave it closed.
+
+To recover local desktop sessions and open `workbench` in new, focused Herdr TUI panes, add this optional line to `~/.zshrc` after you put `~/.local/bin` on your PATH. Open a new shell to load it.
 
 ```zsh
 source ~/.local/bin/workbench-shell.zsh
 ```
+
+After a restart, Herdr’s own resume command takes priority. Otherwise, the hook tries once at the first idle prompt to [resume the saved session](herdr-app/docs/sessions.md#recover-after-a-restart) in its original folder and account. It sends no prompt. If the resume fails, correct the error and run `workbench-recover` in that terminal.
 
 Esc returns to the prompt. The hook skips panes with a queued restore command and panes opened with `--no-focus`. It sets `WORKBENCH_AUTO_PANE` so a later shell in the same pane, including one opened with Ctrl-T, skips the picker.
 
@@ -286,7 +310,18 @@ The main session can run up to 3 live Workbench workers or reviewers directly ac
 
 The skill needs Python 3, a live Herdr desktop terminal, `hc` and the [worker and reviewer templates](herdr-core/templates/). Name a tool for each task or use the coordinator's tool. Claude Code and Codex workers use the default accounts even if the coordinator uses another profile. Start the Herdr core without `CLAUDE_CONFIG_DIR` or `CODEX_HOME`. Each variable blocks workers for its tool. Grok starts with `--trust`. Codex workers use `gpt-6.3-astra`, `--no-daemon` and `--yolo`.
 
-Each worker writes a report. Claude Code and Grok coordinators wait in the background. A Codex coordinator receives the first word of the report and its path. If delivery fails, type `check worker reports` in the coordinator. Each coordinator checks its workers' reports and follows up. The main session reviews the whole change. Cleanup requires the original `scratch herd-<slug>` folder, its `logs/run.md` ledger and a confirmed finish for all its workers. Run `python3 -I tests/herd.py` to test the skill with a fake `hc`.
+For each file or folder a worker will edit, the coordinator adds `--owns <path>` to `herd.py start`. The command rejects overlaps with paths that other live workers registered. Workers without `--owns` have no such check. After the coordinator acknowledges a report, `herd.py status` can show `work_changed: true` for a worker ready to stop. This check uses file metadata. Review the diff and check the work again before you acknowledge it again.
+
+Each worker writes a report. Claude Code and Grok coordinators wait in the background. A Codex coordinator receives the first word of the report and its path. If delivery fails, type `check worker reports` in the coordinator. After an interrupted send, check `herd.py status` for `unconfirmed_message`. Check the worker’s screen before you [resend a missing message](skills/my-skills/workbench/references/recovery.md).
+
+The main session reviews the whole change. Cleanup requires the original `scratch herd-<slug>` folder, its `logs/run.md` ledger and a confirmed finish for all its workers. `herd.py runs` lists folders that no live worker uses under `idle_folders`. Check each entry’s `next` step before cleanup.
+
+To test the skill and its cleanup checks without starting Herdr Core, run these commands.
+
+```sh
+python3 -I tests/herd.py
+python3 -I tests/herd-hc.py --self-test
+```
 
 Use [Context Doctor](skills/my-skills/context-doctor/SKILL.md) to review project `AGENTS.md` files. Its default `checkup` is read-only. Use `treat` to trim existing instructions or `scaffold` to add missing guidance. Run `bash tests/context-doctor.sh` to test the skill.
 

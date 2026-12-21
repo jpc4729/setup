@@ -1,13 +1,16 @@
 // The sidebar owns the Git snapshot and runs a confirmed action once.
 // This dialog gets only display data and the command for that review.
 import { View, div, svg } from "gpui-kit";
-import { Button, Input, InputState, Radio, RadioGroup, ScrollHandle, h_flex, v_flex } from "gpui-base";
+import { Button, Input, InputState, Radio, RadioGroup, Scrollbar, ScrollHandle, h_flex, v_flex, v_virtual_list } from "gpui-base";
 import { checking, closeOverlay, props, run, setShared, theme } from "herdr";
 import { choices, files, review } from "./model.js";
 import { overlaySize } from "./popup.js";
 
 /** @import { Color, Context } from "gpui-kit" */
 /** @import { ReviewProps } from "./model.js" */
+
+const FILE_HEIGHT = 20;
+const MIN_PATHS_HEIGHT = 2 * FILE_HEIGHT + 8 + 1; // Two rows, top padding and border.
 
 export default class RepoFinish extends View {
   /** @type {ReturnType<typeof overlaySize> | undefined} */
@@ -87,17 +90,21 @@ export default class RepoFinish extends View {
 
   /** @param {Record<string, Color>} t */
   paths(t) {
-    // Keep two files visible before the whole form starts scrolling.
-    return v_flex().id("paths").flex_1().min_h(49).pt(8).border_t(1).border_color(t.border)
-      .overflow_y_scrollbar().text_size(12)
-      .children(this.p.entries.map(({ path, staged, untracked }, i) => {
+    const { entries } = this.p;
+    const list = v_virtual_list("finish-files", entries.length, FILE_HEIGHT, (i) => entries[i].path,
+      ({ start, end }) => entries.slice(start, end).map(({ path, staged, untracked }, i) => {
         const name = JSON.stringify(path).slice(1, -1);
         const status = [staged && "Staged", untracked && "Untracked"].filter(Boolean).join(" · ") || "Unstaged";
-        return h_flex().id(`file-${i}`).h(20).flex_none().items_center().gap(8).pr(10).tooltip(name)
+        return h_flex().id(`file-${start + i}`).h(FILE_HEIGHT).flex_none().items_center().gap(8).pr(10).tooltip(name)
           .child(div().flex_1().min_w(0).truncate().font_family("monospace")
             .text_color(this.action === "staged" && !staged ? t.dim : t.foreground).child(name))
           .child(div().flex_none().text_color(untracked ? t.done : t.muted).child(status));
       }));
+    // Give the virtual list a definite height even when the outer form scrolls.
+    return v_flex().id("paths").relative().flex_auto().h(MIN_PATHS_HEIGHT).min_h(MIN_PATHS_HEIGHT)
+      .pt(8).border_t(1).border_color(t.border).text_size(12)
+      .child(list.size_full())
+      .child(Scrollbar.vertical("finish-files").absolute().inset_0());
   }
 
   /** @param {Record<string, Color>} t @param {string} label @param {InputState} input */

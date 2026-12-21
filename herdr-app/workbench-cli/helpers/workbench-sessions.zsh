@@ -18,6 +18,9 @@
 # profiles names it, age, folder and title.
 # Transcripts are an internal format: read only the folder, entrypoint, titles
 # and prompts, so a format change hides a row or a title but breaks no resume.
+# The title of a session that a Workbench coordinator started starts with
+# "worker: ": its first message has the task line that names the coordinator,
+# which the task line of a handoff does not.
 _workbench_rows() {
   emulate -L zsh
   # Control characters in a path could split a snapshot field or an open row ID.
@@ -102,7 +105,7 @@ _workbench_snapshot() {
   # itself, which can be anywhere, and no live pane: it runs without herdr.
   local within=${(b)src}/'*'
   [[ $layout == here ]] && within=${(b)src}
-  local -A folder entry custom ai asked checkouts used rank heads notes dot brand
+  local -A folder entry custom ai asked worker checkouts used rank heads notes dot brand
   local -a sessions files picked recent running records bodies kids f g mtime parts order
   [[ $layout == repos ]] || _workbench_dots
   if [[ $layout != here ]] && (( ${+commands[jq]} )); then
@@ -214,10 +217,20 @@ _workbench_snapshot() {
           lastPrompt) asked[$t]=$title ;;
         esac
       done
+    # -m1 stops at the first user message, so a task line that a later message
+    # quotes marks no coordinator and no transcript is read past its start.
+    # The pattern is the start of the task line that herd.py's task_line gives
+    # a worker, so a message that quotes a part of that line marks nothing.
+    # Older lines end at the mode. A handoff line has no report or coordinator.
+    for t in ${(f)"$(rg -m1 $matches '"type":"user"|Brief: .+?\. Report: .+?\. Coordinator: t[a-z0-9]+\. Mode: (quiet|send)\.' $batch |
+      awk -F '\t' '$2 ~ /^"/ { user[$1] } $2 ~ /^B/ { task[$1] } END { for (t in task) if (t in user) print t }')"}; do
+      worker[$t]=1
+    done
     for t in $batch; do
       (( $#recent < session_limit )) || break
       title=${custom[$t]:-${ai[$t]:-$asked[$t]}}
       [[ -n $title ]] || continue
+      [[ -n $worker[$t] ]] && title="worker: $title"
       _workbench_acct ${t%/projects/*}
       acct=$REPLY
       zstat -A mtime +mtime -- $t 2>/dev/null || continue

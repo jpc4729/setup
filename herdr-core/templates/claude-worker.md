@@ -8,6 +8,7 @@ The task at the end of this message gives your brief file, your report file, the
 
 - Read the brief first, then do its task as your role says. If your context was compacted, read the brief again. Run local commands without asking. The user permits isolated local headless browsers and traces for this task. Never use a personal browser profile. Keep all work within the brief and the user's limits.
 - Other workers edit other files in this folder at the same time. Leave each change that you did not make.
+- If the task has an `Owns:` part, change only the files in those paths. If the work needs another file, do not change it: name it in your report.
 - When you stage or commit, give each path that you own by name. Never use `git add -A`, `git add .`, `git commit -a` or `git stash`, and never restore a path that you do not own.
 - Run formatters and fixers only on the files that you own. Change a lockfile or a generated file only when the brief names it.
 - At either depth you may use native subagents as needed with the tools available in your session. Native subagents do not count toward Workbench limits. Keep all delegated work within your brief, with one owner per task. Reviews stay read-only.

@@ -22,6 +22,15 @@
 /** @param {string} homeDir */
 export const logPath = (homeDir) => `${homeDir}/.local/state/herdr-app/repo-git.log`;
 
+// A sidebar can miss a render between writes. Link stamps so it can detect
+// the gap even when two dialogs save in the same millisecond.
+/** @param {Scope} scope @param {string} commonDir @param {unknown} last @param {number} now */
+export function configChange(scope, commonDir, last, now) {
+  const value = last && typeof last === "object" && "at" in last ? last.at : last;
+  const previous = typeof value === "number" && Number.isSafeInteger(value) ? value : null;
+  return { scope, commonDir: scope === "repo" ? commonDir : null, previous, at: Math.max(now, previous + 1) };
+}
+
 // The values each pull strategy writes, both keys at the same scope.
 export const STRATEGIES = {
   merge: { "pull.rebase": "false", "pull.ff": "true" },

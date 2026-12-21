@@ -11,16 +11,17 @@
 // mod is "focusable" (focus.js); the sort button
 // has a 14 px icon, the button role and its mode in its label, and sits where
 // repo-spaces' header button does (HEADER_RIGHT); the section turns into the
-// rail below 200 px, as Spaces and Vitals do (railed in model.js). Keep the rest
+// rail below 200 px, as Spaces and Vitals do (railed in layout.js). Keep the rest
 // as shipped so Herdr updates port by diff.
 import { View, div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { agents, checking, closeOverlay, layout, nextCommand, openOverlay, props, setShared, shared, theme } from "herdr";
+import { agents, checking, closeOverlay, layout, nextCommand, openOverlay, props, setShared, settings, shared, theme } from "herdr";
 import { AgentList, groupedByCheckout } from "./agents.js";
 import { railed, HEADER_RIGHT } from "./model.js";
 import { number, total } from "./status.js";
 import { popupSize } from "./popup.js";
-import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, findNode, toggleSidebar } from "./sidebar.js";
+import { toggleSidebar } from "./sidebar.js";
+import { SidebarWidth } from "./layout.js";
 
 /** @import { Context, Element } from "gpui-kit" */
 /** @import { Palette } from "./model.js" */
@@ -37,6 +38,8 @@ const SORTS = [
 const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ?? SORTS[0];
 
 export default class RepoAgents extends View {
+  sidebar = new SidebarWidth(layout, settings);
+
   /** @param {unknown} _props @param {Context} cx */
   init(_props, cx) {
     if (props()?.sortMenu) return;
@@ -98,7 +101,7 @@ export default class RepoAgents extends View {
         .overflow_y_scrollbar().mode("hover").children(rows))
       .when(narrow, el => el.child(h_flex().h(28).flex_none().items_center().justify_center()
         .child(div().id("sheet-agents-expand").text_color(t.dim).hover(s => s.text_color(t.foreground)).tooltip("Expand sidebar")
-          .on_click(toggleSidebar).child("»"))));
+          .on_click(() => toggleSidebar({ expandOnly: true })).child("»"))));
   }
 
   // From mods/agents/main.js.
@@ -133,9 +136,7 @@ export default class RepoAgents extends View {
   render(cx) {
     const t = /** @type {Palette} */ (theme());
     if (props()?.sortMenu) return this.sortMenu(t);
-    const node = findNode(layout(), SIDEBAR.id);
-    const width = node?.size?.px ?? DEFAULT_SIDEBAR_WIDTH;
-    const list = this.agentList(t, railed(width));
+    const list = this.agentList(t, railed(this.sidebar.read())).id("repo-agents").on_size_change(this.sidebar.measure);
     this.agents.focus.sync(cx);
     return list;
   }

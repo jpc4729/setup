@@ -805,7 +805,7 @@ globalThis.herdrStandIn = {
   run: (command, args) => { app.runs.push([command, args]); },
   notify: (n) => { app.notes.push(n); },
   closeOverlay: () => {},
-  props: () => ({}),
+  props: () => app.props ?? {},
   home: () => app.home,
   exec: (command, args = [], { cwd, timeout } = {}) => new Promise((resolve, reject) => {
     execFile(command, args, { cwd, env: app.env, timeout, encoding: "utf8", maxBuffer: 1 << 24 }, (e, stdout, stderr) => {
@@ -820,20 +820,23 @@ globalThis.herdrStandIn = {
 const host = `
   ${Object.keys(globalThis.herdrStandIn).map((name) => `export const ${name} = (...a) => globalThis.herdrStandIn.${name}(...a);`).join("\n")}
   export class View {}
-  export const image = null, InputState = null, Input = { new: div }, ScrollHandle = null,
-    VirtualListScrollHandle = null, Scrollbar = { vertical: div }, theme = () => ({}), knownAgents = null, checking = () => false;
+  export const image = null, InputState = { new: () => ({ on() {}, focus() {}, blur() {}, set_value() {}, value: () => "" }) },
+    Input = { new: div }, ScrollHandle = { new: div }, VirtualListScrollHandle = { new: div },
+    Scrollbar = { vertical: div }, theme = () => ({}), knownAgents = null, checking = () => false;
 `;
 // The cx of a popup's tasks; settle waits until each has ended.
 function context() {
   const tasks = [];
   const cx = {
     notify() {},
+    timer: { after() {} },
+    focus_handle: () => ({ focus() {} }),
     spawn(fn) {
       const task = Promise.resolve().then(() => fn(cx));
       tasks.push(task);
       return task;
     },
-    settle: () => Promise.all(tasks.splice(0)),
+    async settle() { while (tasks.length) await Promise.all(tasks.splice(0)); },
   };
   return cx;
 }
@@ -865,6 +868,255 @@ await testAsync("the PR preview asks for the head repository and ignores a fork'
 });
 // A popup without init, with only the state that `state` sets.
 const popup = (state) => Object.assign(Object.create(RepoStart.prototype), { open: [], sessions: [], busy: [], hovered: null, ...state });
+
+// Open the real popup from sidebar props. Only the host and commands are stubs.
+const turn = () => new Promise((resolve) => setImmediate(resolve));
+async function startLoads(name, exercise) {
+  await testAsync(name, async () => {
+    const { exec } = globalThis.herdrStandIn, now = Date.now;
+    const calls = [], writes = [], replies = {};
+    const storage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+    Object.defineProperty(globalThis, "localStorage", { configurable: true, value: {
+      getItem: () => null, setItem: (k) => writes.push(k), removeItem: (k) => writes.push(k),
+    } });
+    let time = now();
+    Date.now = () => time;
+    const cx = context();
+    const timers = new Set();
+    cx.timer.after = (ms, fn, options) => {
+      const timer = { due: time + ms, fn, owner: options?.owner, cancel: () => timers.delete(timer) };
+      timers.add(timer);
+      return timer;
+    };
+    const advance = (ms) => {
+      time += ms;
+      for (const timer of timers) if (timer.due <= time) {
+        timer.cancel();
+        if (timer.owner === null) timer.fn(cx);
+      }
+    };
+    const open = (repo, step = "checkouts") => {
+      app.props = { repo, step, path: `/${repo}/linked`, worktree: `/${repo}/linked`, branch: "feat/x", agents: [{}] };
+      const view = new RepoStart();
+      view.init({}, cx);
+      return view;
+    };
+    globalThis.herdrStandIn.exec = async (cmd, args, options) => {
+      const path = options?.cwd ?? args[1];
+      const root = path.replace(/\/(linked|main)$/, "");
+      const op = cmd === "gh" ? (args.includes("--head") ? "head" : "prs")
+        : cmd === "env" ? "url" : cmd === "wt" ? (args.includes("prune") ? "prune" : args[2] === "list" ? "wt" : "default") : args[2];
+      calls.push({ op, path });
+      const stdout = {
+        worktree: `worktree ${root}/main\nbranch refs/heads/main\n\nworktree ${root}/linked\nbranch refs/heads/feat/x\n`,
+        "for-each-ref": "refs/heads/feat/x\t\t\t\tabc123\n", remote: "origin\n", config: "false\n",
+        url: "git@github.com:jpc/atlas.git\n", default: "main\n", "rev-list": "0\n", "rev-parse": `${path}/.git\n`,
+        status: "", wt: '{"items":[{"branch":"feat/x","display":{"state":"integrated"},"worktree":{"changes":{"modified":true}}}]}',
+        prune: "[]", head: "[]", prs: '[{"number":7,"headRefName":"feat/x","state":"OPEN"}]',
+      };
+      if (args[0] === "--git-dir") return { code: 1, stdout: "", stderr: "" };
+      return { code: 0, stdout: await (replies[op] ?? stdout[op]), stderr: "" };
+    };
+    const count = (...ops) => ops.map((op) => calls.filter((c) => c.op === op).length);
+    try {
+      await exercise({ open, cx, count, replies, calls, advance });
+      assert.deepEqual(writes, [], "opening a popup never writes hints to storage");
+    } finally {
+      if (storage) Object.defineProperty(globalThis, "localStorage", storage);
+      else delete globalThis.localStorage;
+      globalThis.herdrStandIn.exec = exec;
+      Date.now = now;
+      delete app.props;
+    }
+  });
+}
+
+await startLoads("each entry step shares its worktree list and Worktrunk read in the primary checkout", async ({ open, cx, count, calls }) => {
+  const list = open("org/list"), cleanup = open("org/cleanup", "cleanup"), actions = open("org/actions", "actions");
+  await cx.settle();
+  assert.deepEqual(count("worktree", "wt", "prs", "head"), [3, 3, 2, 1]);
+  assert.ok(calls.filter(({ op }) => ["wt", "prs", "head", "prune"].includes(op)).every(({ path }) => path.endsWith("/main")));
+  assert.equal(list.rows.at(-1).count, 1);
+  assert.deepEqual(cleanup.cleanupInput().facts.changed, [{ branch: "feat/x", path: "/org/cleanup/linked" }]);
+  assert.equal(actions.actionInput().merged, true);
+});
+
+await startLoads("closing the owner of a stalled read cannot leave the next popup checking forever", async ({ open, cx, count, replies, advance }) => {
+  replies.wt = new Promise(() => {});
+  const first = open("org/stalled");
+  await turn();
+  first.escape(cx);
+  const next = open("org/stalled", "actions");
+  await turn();
+  assert.equal(next.actionInput().merged, null);
+  assert.deepEqual(count("wt"), [1]);
+  advance(60_000);
+  await turn();
+  assert.equal(next.actionInput().merged, false);
+  delete replies.wt;
+  const retry = open("org/stalled", "actions");
+  await turn();
+  assert.equal(retry.actionInput().merged, true);
+  assert.deepEqual(count("wt"), [2]);
+});
+
+await startLoads("Esc keeps the selected cleanup action while its child is still loading", async ({ open, cx, replies }) => {
+  const view = open("org/escape");
+  await cx.settle();
+  view.at = view.rows.length - 1;
+  const worktree = Promise.withResolvers();
+  replies.worktree = worktree.promise;
+  view.openCleanup(cx);
+  await turn();
+  view.escape(cx);
+  assert.equal(view.rows[view.at]?.action, "cleanup");
+  worktree.resolve("worktree /org/escape/main\nbranch refs/heads/main\n");
+  await cx.settle();
+  assert.equal(view.rows[view.at]?.action, "cleanup");
+});
+
+await startLoads("cleanup shows reviewed candidates before hints and keeps the cursor when skipped rows arrive", async ({ open, cx, count, replies }) => {
+  const wt = Promise.withResolvers();
+  replies.wt = wt.promise;
+  replies.prune = JSON.stringify([{ kind: "worktree", branch: "ready", path: "/org/preview/ready" }]);
+  const view = open("org/preview", "cleanup");
+  await turn();
+  assert.deepEqual(count("worktree", "wt", "status", "prune"), [1, 1, 1, 1]);
+  assert.equal(view.rows[0]?.prune?.branch, "ready");
+  assert.equal(view.rows[0].checked, true);
+  view.at = 1;
+  view.moved = true;
+  assert.equal(view.rows[view.at].act, "cleanup");
+  wt.resolve('{"items":[{"branch":"feat/x","display":{"state":"integrated"},"worktree":{"changes":{"modified":true}}}]}');
+  await cx.settle();
+  assert.equal(view.rows[1].off, "changes");
+  assert.equal(view.rows[view.at].act, "cleanup");
+  assert.deepEqual(view.rows.filter((r) => r.checked).map((r) => r.prune.branch), ["ready"]);
+});
+
+await startLoads("late cleanup hints keep the candidate selected with the pointer", async ({ open, cx, replies }) => {
+  const wt = Promise.withResolvers();
+  replies.wt = wt.promise;
+  replies.prune = JSON.stringify([{ branch: "one" }, { branch: "two" }]);
+  const view = open("org/click", "cleanup");
+  await turn();
+  view.choose(1, cx);
+  assert.equal(view.rows[1].checked, false);
+  wt.resolve('{"items":[]}');
+  await cx.settle();
+  assert.equal(view.rows[view.at].prune.branch, "two");
+  assert.deepEqual(view.rows.slice(0, 2).map((row) => row.checked), [true, false]);
+});
+
+await startLoads("an empty cleanup preview waits for skipped worktrees before declaring the list empty", async ({ open, cx, replies }) => {
+  const wt = Promise.withResolvers();
+  replies.wt = wt.promise;
+  const view = open("org/skipped", "cleanup");
+  await turn();
+  assert.equal(view.cleanupNote({}).parts.at(-1).parts.at(-1), "Loading merged branches…");
+  wt.resolve('{"items":[{"branch":"feat/x","display":{"state":"integrated"},"worktree":{"changes":{"modified":true}}}]}');
+  await cx.settle();
+  assert.equal(view.rows[0].off, "changes");
+  assert.equal(view.cleanupNote({}).parts.length, 1);
+});
+
+await startLoads("closing one popup keeps pending and fresh hints for the next, while local rows appear before either hint", async ({ open, cx, count, replies }) => {
+  const wt = Promise.withResolvers(), prs = Promise.withResolvers();
+  replies.wt = wt.promise;
+  replies.prs = prs.promise;
+  const first = open("org/slow");
+  await turn();
+  first.escape(cx);
+  const next = open("org/slow");
+  await turn();
+  assert.equal(next.rows[0].checkout.branch, "main");
+  assert.deepEqual(count("worktree", "wt", "prs"), [2, 1, 1]);
+  wt.resolve('{"items":[{"branch":"feat/x","display":{"state":"integrated"}}]}');
+  await turn();
+  assert.equal(next.rows.at(-1).count, 1);
+  assert.equal(first.rows.at(-1).action, "branch", "a closed popup receives no late updates");
+  prs.resolve('[{"number":8,"headRefName":"feat/x","state":"OPEN"}]');
+  await cx.settle();
+  const again = open("org/slow");
+  await cx.settle();
+  assert.deepEqual(count("worktree", "wt", "prs"), [3, 1, 1]);
+  assert.equal(again.hints.prs.get("feat/x").number, 8);
+});
+
+await startLoads("expired or failed hints retry by source and an older result cannot replace a newer one", async ({ open, cx, count, replies, advance }) => {
+  const old = Promise.withResolvers();
+  replies.wt = old.promise;
+  const view = open("org/retry");
+  await turn();
+  advance(120_000);
+  replies.wt = "invalid json";
+  view.pickRepo({ key: "org/retry", path: "/org/retry/main" }, cx);
+  await turn();
+  assert.deepEqual(count("wt", "prs"), [2, 2]);
+  assert.equal(view.hints.wt, null);
+  delete replies.wt;
+  view.pickRepo({ key: "org/retry", path: "/org/retry/main" }, cx);
+  await turn();
+  old.resolve('{"items":[]}');
+  await cx.settle();
+  assert.equal(view.rows.at(-1).count, 1);
+  const again = open("org/retry");
+  await cx.settle();
+  assert.equal(again.rows.at(-1).count, 1);
+  assert.deepEqual(count("wt", "prs"), [3, 2]);
+});
+
+await startLoads("warm hints never replace a cleanup preview, status or branch-specific PR check", async ({ open, cx, count, replies }) => {
+  const view = open("org/operations");
+  await cx.settle();
+  view.openActions(1, cx);
+  await cx.settle();
+  assert.equal(view.actionInput().pr, null);
+  view.escape(cx);
+  replies.status = "?? new\n";
+  replies.head = '[{"number":21,"headRefName":"feat/x","state":"OPEN","isCrossRepository":false}]';
+  view.openActions(1, cx);
+  await cx.settle();
+  assert.equal(view.actionInput().pr.number, 21);
+  assert.equal(view.lists.actions.status, "?? new\n");
+  view.escape(cx);
+  view.openCleanup(cx);
+  await cx.settle();
+  view.escape(cx);
+  view.openCleanup(cx);
+  await cx.settle();
+  assert.deepEqual(count("worktree", "status", "head", "prune", "wt", "prs"), [5, 2, 2, 2, 1, 1]);
+});
+
+await startLoads("a late result cannot renew an expired read after the popup closes", async ({ open, cx, replies, count, advance }) => {
+  const slow = Promise.withResolvers();
+  replies.wt = slow.promise;
+  const first = open("org/sleep");
+  await turn();
+  first.escape(cx);
+  advance(120_000);
+  slow.resolve('{"items":[]}');
+  await cx.settle();
+  delete replies.wt;
+  const next = open("org/sleep");
+  await cx.settle();
+  assert.equal(next.rows.at(-1).count, 1);
+  advance(5_000);
+  open("org/sleep");
+  await cx.settle();
+  assert.deepEqual(count("wt", "prs"), [3, 2], "the local hint expires before the network result");
+});
+
+await startLoads("opening many repos evicts old hints before they expire", async ({ open, cx, count }) => {
+  for (let i = 0; i <= 32; i++) {
+    open(`org/bounded${i}`);
+    await cx.settle();
+  }
+  open("org/bounded32");
+  open("org/bounded0");
+  await cx.settle();
+  assert.deepEqual(count("wt", "prs"), [34, 34]);
+});
 
 test("a long branch hint leaves the action name visible and the full text in its tooltip", () => {
   const label = "Remove and delete unmerged branch…";

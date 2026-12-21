@@ -1,4 +1,7 @@
-"""Print recent Codex threads as id, cwd, updatedAt and title in tab-separated rows."""
+"""Print recent Codex threads as id, cwd, updatedAt and title in tab-separated rows.
+
+The title of a thread that a Workbench coordinator started starts with "worker: ".
+"""
 
 import fcntl
 import json
@@ -13,6 +16,13 @@ import unicodedata
 from pathlib import Path
 
 LIMIT = 30
+# The start of the task line that herd.py's task_line gives a worker. Older
+# lines end at the mode. A handoff line has no report, coordinator or mode.
+WORKER_TASK = re.compile(
+    r"Brief: .+?\. Report: .+?\. Coordinator: t[a-z0-9]+\. Mode: (?:quiet|send)\."
+)
+# Codex writes its own instructions before the first user message.
+ROLLOUT_HEAD = 1 << 20
 
 
 class DeadlineReached(Exception):
@@ -84,6 +94,48 @@ def record(thread, checkouts, roots):
             if title:
                 return stamp, thread_id, cwd, title[:100]
     return stamp, thread_id, cwd, "Codex session"
+
+
+def user_text(line):
+    """The text of a user message in a rollout line, in either format that Codex has written, or None."""
+    if b"user_message" not in line and b"UserMessage" not in line:
+        return None
+    try:
+        event = json.loads(line)
+        payload = event["payload"]
+        if event["type"] != "event_msg":
+            return None
+        if payload["type"] == "user_message":
+            return str(payload["message"])
+        item = payload["item"]
+        if payload["type"] != "item_completed" or item["type"] != "UserMessage":
+            return None
+        return "".join(str(part.get("text", "")) for part in item["content"])
+    except (ValueError, LookupError, TypeError, AttributeError):
+        return None
+
+
+def first_message(rollout):
+    try:
+        with open(rollout, "rb") as file:
+            while line := file.readline(ROLLOUT_HEAD - file.tell()):
+                text = user_text(line)
+                if text is not None:
+                    return text
+    except OSError:
+        pass
+    return ""
+
+
+def is_worker(thread):
+    # The server can cut the preview before the task line, which ends the first message.
+    preview, rollout = thread.get("preview"), thread.get("path")
+    if isinstance(preview, str) and WORKER_TASK.search(preview):
+        return True
+    return (
+        isinstance(rollout, str)
+        and WORKER_TASK.search(first_message(rollout)) is not None
+    )
 
 
 def has_writer(lock):
@@ -165,7 +217,7 @@ def recent_threads(folders, exact):
                         and row[1] not in rows
                         and not has_writer(locks / f"{row[1]}.lock")
                     ):
-                        rows[row[1]] = row
+                        rows[row[1]] = (*row, thread)
                 if len(rows) >= LIMIT:
                     break
         except (DeadlineReached, OSError, ValueError):
@@ -180,7 +232,13 @@ def recent_threads(folders, exact):
                 server.stdin.close()
             except OSError:
                 pass
-    return sorted(rows.values(), key=lambda row: row[0], reverse=True)[:LIMIT]
+    # Read the rollouts of only the rows to print, after the deadline of the exchange.
+    return [
+        (*row, f"worker: {title}" if is_worker(thread) else title)
+        for *row, title, thread in sorted(
+            rows.values(), key=lambda row: row[0], reverse=True
+        )[:LIMIT]
+    ]
 
 
 def interrupted(signum, _frame):

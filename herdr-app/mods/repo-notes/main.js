@@ -3,6 +3,7 @@ import { View, div, svg } from "gpui-kit";
 import { Button, h_flex, v_flex } from "gpui-base";
 import { checking, layout, notify, panes, props, run, setShared, settings, shared, spaces, theme } from "herdr";
 import { checkout, repository } from "./discovery.js";
+import { findNode as findLayoutNode } from "./layout.js";
 import { NotesPanel, errorMessage } from "./notes.js";
 import { ScopeMenu } from "./scope.js";
 import { Stickies, stickyIcon } from "./stickies.js";
@@ -18,17 +19,6 @@ function localPane() {
   if (space?.machine) return null;
   const tab = space?.tabs.find((t) => t.active);
   if (tab) return panes().find((p) => p.tab === tab.id && p.focused && p.terminal && p.cwd);
-}
-
-/** @param {unknown} node @param {string} id @returns {{ id: unknown, hidden?: unknown, active?: unknown, size?: { px?: number } } | undefined} */
-function findLayoutNode(node, id) {
-  if (!node || typeof node !== "object") return;
-  if ("id" in node && node.id === id) return node;
-  if (!("children" in node) || !Array.isArray(node.children)) return;
-  for (const child of node.children) {
-    const match = findLayoutNode(child, id);
-    if (match) return match;
-  }
 }
 
 /** @param {ReturnType<typeof findLayoutNode>} node */

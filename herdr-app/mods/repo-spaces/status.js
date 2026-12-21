@@ -1,6 +1,7 @@
 // SVG paths are relative to the Herdr home.
 import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
+import { ROW_HEIGHT } from "./layout.js";
 
 /** @import { Program, Status } from "herdr" */
 /** @import { Machine } from "./live.js" */
@@ -35,14 +36,15 @@ export const number = (count) => div().flex_none().min_w(9).text_center().text_s
 /** @param {number} n @param {string} noun */
 export const total = (n, noun) => `${n} ${noun}${n === 1 ? "" : "s"}`;
 
-/** @param {Machine[]} offline @param {boolean} rail @param {Palette} t */
-export function machineRows(offline, rail, t) {
-  return offline.map(({ name, layout }) => {
+/** @param {Machine[]} offline @param {boolean} rail @param {Palette} t @param {(index: number) => boolean} [visible] */
+export function machineRows(offline, rail, t, visible) {
+  return offline.map(({ name, layout }, index) => {
     const loading = layout === "loading";
     const state = loading ? "Loading" : "Unavailable";
     const tip = `${name} · ${state}`;
-    return h_flex().id(`machine-${name}`).h(26).flex_none().items_center().gap(5).text_size(12)
-      .tooltip(tip).role("group").accessibility_label(tip)
+    const row = h_flex().id(`machine-${name}`).h(ROW_HEIGHT).flex_none().role("group").accessibility_label(tip);
+    if (visible && !visible(index)) return row;
+    return row.items_center().gap(5).text_size(12).tooltip(tip)
       .when(rail, (el) => el.justify_center())
       .when(!rail, (el) => el.px(6))
       .child(symbol("server").text_color(t.muted))

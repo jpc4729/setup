@@ -8,7 +8,7 @@ import { HISTORY_ICON } from "./menus.js";
 /** @import { MenuItem, MenuLine } from "./menus.js" */
 /** @typedef {{terminal: string, tool: string, title: string, cwd: string, path: string, repo: string, checkout: string, activeAt: number}} Live */
 /** @typedef {{id: string, folder: string, home: string}} Identity */
-/** @typedef {Live & Identity & {tried: boolean, idAt: number}} Tracked */
+/** @typedef {Live & Identity & {tried: boolean, idAt: number, generation: symbol}} Tracked */
 /** @typedef {ReturnType<typeof closedRecord> & {reopened?: {by: string, at: number}}} Closed */
 
 // Recently closed sessions: Claude, Codex and agy ones that resume as a saved
@@ -64,9 +64,13 @@ export function trackSessions(before, live) {
   /** @type {Map<string, Tracked>} */
   const tracked = new Map();
   for (const [terminal, s] of live) {
-    const was = before?.get(terminal);
+    const last = before?.get(terminal);
+    const was = last?.tool === s.tool ? last : null;
+    // A lookup may finish after the terminal changed tool, changed state
+    // or disappeared and came back with the same address and no timestamp.
+    const generation = was && was.activeAt === s.activeAt ? was.generation : Symbol();
     const { id = null, home = null, folder = null, tried = false, idAt = null } = was ?? {};
-    tracked.set(terminal, { ...s, id, home, folder, idAt, tried: tried && (s.tool !== "claude" || was.activeAt === s.activeAt) });
+    tracked.set(terminal, { ...s, id, home, folder, idAt, generation, tried: tried && (s.tool !== "claude" || was.activeAt === s.activeAt) });
   }
   return { tracked, gone };
 }
@@ -80,6 +84,31 @@ function resumedId(argv) {
   const at = flag ? argv.indexOf(flag) : -1;
   const id = at < 0 ? null : argv[at + 1];
   return id && !id.startsWith("-") ? id : null;
+}
+
+// Resolve resume arguments here so prompts and other private arguments never
+// enter a command line. Claude's ID can change with /clear at the same PID.
+/** @param {Tracked[]} asked @param {Terminal[]} ts */
+export function sessionLookups(asked, ts) {
+  const raw = new Map(ts.map((t) => [t.address, t]));
+  /** @type {Map<string, Identity>} */
+  const ids = new Map();
+  const args = [];
+  for (const { terminal, tool } of asked) {
+    const t = raw.get(terminal);
+    const { pid, argv, name } = t?.foreground ?? {};
+    if (t?.state !== "live" || t.machine || (t.program?.key && TOOLS[t.program.key] !== tool)
+      || !Number.isSafeInteger(pid) || pid < 1 || (name && name !== tool)
+      || !Array.isArray(argv) || !argv.every((a) => typeof a === "string") || argv[0]?.split("/").pop() !== tool) {
+      args.push(terminal, "");
+    } else if (tool === "claude") {
+      args.push(terminal, String(pid));
+    } else {
+      const id = resumedId(argv);
+      if (id) ids.set(terminal, { id, home: null, folder: null });
+    }
+  }
+  return { ids, args };
 }
 
 // Every live terminal on this computer that runs Claude, Codex or agy, among
@@ -116,13 +145,15 @@ export function sessionIds(out) {
   return ids;
 }
 
-// A zsh script that prints sessionIds's lines for the terminals in its
-// arguments: each one's foreground process as hc reports it, and for a
-// Claude the sessions/<pid>.json of ~/.claude or ~/.claude-<name> that holds it.
-export const SESSION_IDS = `for t; do
-  j=$(hc get "$t" --json 2>/dev/null) || continue
-  jq -r --arg t "$t" '[$t, "argv"] + (.foreground.argv // []) | @tsv' <<< "$j" 2>/dev/null
-  pid=$(jq -r '.foreground.pid // empty' <<< "$j" 2>/dev/null)
+// One batch of terminal/PID pairs. Ask hc only when the PID is empty.
+export const SESSION_IDS = `while (( $# >= 2 )); do
+  t=$1 pid=$2
+  shift 2
+  if [[ -z $pid ]]; then
+    j=$(hc get "$t" --json 2>/dev/null) || continue
+    jq -r --arg t "$t" '[$t, "argv"] + (.foreground.argv // []) | @tsv' <<< "$j" 2>/dev/null
+    pid=$(jq -r '.foreground.pid // empty' <<< "$j" 2>/dev/null)
+  fi
   [[ $pid == <1-> ]] || continue
   for f in $HOME/.claude(|-*)/sessions/$pid.json(N); do
     jq -r --arg t "$t" --arg h "\${f:h:h}" '[$t, "claude", $h, .sessionId, .cwd] | @tsv' "$f" 2>/dev/null

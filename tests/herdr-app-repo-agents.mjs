@@ -211,8 +211,8 @@ const host = `
   export const terminals = () => app.terminals ?? [], focused = () => app.focused, home = () => ${JSON.stringify(home)}, checking = () => app.checking ?? true;
   export const shared = (key) => (key === "agents.sort" ? app.sort : app.shared?.get(key)), layoutOptions = () => app.layoutOptions?.() ?? {};
   export const setShared = (key, value) => app.shared.set(key, value);
-  export const layout = () => ({ children: [{ id: "sidebar", size: { px: app.width } }] });
-  export const settings = () => ({ zoom: 3 }), openOverlay = (spec) => { app.overlay = spec; };
+  export const layout = () => { app.reads++; return { children: [{ id: "sidebar", size: { px: app.width } }] }; };
+  export const settings = () => ({ zoom: app.zoom ?? 3 }), openOverlay = (spec) => { app.overlay = spec; };
   export const props = () => ({}), theme = () => ({}), closeOverlay = () => {}, nextCommand = () => app.nextCommand();
   export const setAgentOrder = (addresses) => { app.order = addresses; return null; };
   export const hc = async () => ({ code: 0 }), window = () => null;
@@ -226,6 +226,7 @@ const host = `
     if (key === "content") row.popup = arg;
     if (key === "on_click") row.click = arg;
     if (key === "on_hover") row.hovered = arg;
+    if (key === "on_size_change") row.resize = arg;
     if (key === "accessibility_label") row.said = arg;
     if (key === "when" && arg) fn(self);
     if (key === "on_click" && row.id === "sheet-agents-expand") app.expand = arg;
@@ -246,6 +247,31 @@ const { AgentList } = await import("../herdr-app/mods/repo-agents/agents.js");
 const { RowFocus } = await import("../herdr-app/mods/repo-agents/focus.js");
 const { default: RepoAgents } = await import("../herdr-app/mods/repo-agents/main.js");
 
+test("Agents uses the layout on first paint and after zoom, then the measured sidebar width", () => {
+  const view = new RepoAgents();
+  view.init({}, {});
+  app.width = 199;
+  app.reads = 0;
+  const draw = () => { app.expand = null; return view.render({}); };
+  const first = draw();
+  assert.ok(app.expand);
+  let changes = 0;
+  const cx = { notify() { changes++; } };
+  first.resize({ width: 600 }, cx);
+  const wide = draw();
+  assert.equal(app.expand, null);
+  wide.resize({ width: 600 }, cx);
+  assert.equal(changes, 1);
+  assert.equal(app.reads, 1);
+  app.zoom = 2;
+  draw();
+  assert.ok(app.expand);
+  assert.equal(app.reads, 2);
+  delete app.zoom;
+  draw();
+  assert.ok(app.expand, "changing zoom back does not revive a stale width");
+});
+
 test("Expand opens every narrow rail even when the remembered width is also narrow", () => {
   for (const [width, remembered, expected] of [[160, 199, 268], [180, 320, 320], [199, 160, 268]]) {
     app.runs = [];
@@ -260,6 +286,25 @@ test("Expand opens every narrow rail even when the remembered width is also narr
   }
 });
 
+test("Expand always opens a measured rail even when the layout still reports a wide sidebar", () => {
+  app.width = 268;
+  app.zoom = 1;
+  app.shared = new Map([["layout", "workbench"]]);
+  app.expand = null;
+  const view = new RepoAgents();
+  view.init({}, {});
+  view.render({}).resize({ width: 199 }, { notify() {} });
+  view.render({});
+  for (const sidebar_button of ["rail", "hide"]) {
+    app.layoutOptions = () => ({ sidebar_button });
+    app.runs = [];
+    app.expand();
+    assert.deepEqual(app.runs, [["layout.resize", { id: "sidebar", px: 268 }]]);
+  }
+  delete app.layoutOptions;
+  delete app.zoom;
+});
+
 test("the agent sort menu fits a short zoomed window and both choices can scroll", () => {
   const view = new RepoAgents();
   view.init({}, {});
@@ -269,10 +314,14 @@ test("the agent sort menu fits a short zoomed window and both choices can scroll
   assert.equal(view.sortMenu({}).scrolls, true);
 });
 
-test("Agents links to the Spaces modules for row focus, live status and grouping", () => {
-  for (const file of ["focus.js", "live.js", "place.js", "popup.js", "status.js"]) {
+test("Agents links to the Spaces modules for layout, row focus, live status and grouping", () => {
+  for (const file of ["layout.js", "focus.js", "live.js", "place.js", "popup.js", "status.js"]) {
     const link = new URL(`../herdr-app/mods/repo-agents/${file}`, import.meta.url);
     assert.equal(readlinkSync(link), `../repo-spaces/${file}`);
+  }
+  for (const mod of ["repo-notes", "vitals"]) {
+    const link = new URL(`../herdr-app/mods/${mod}/layout.js`, import.meta.url);
+    assert.equal(readlinkSync(link), "../repo-spaces/layout.js");
   }
 });
 

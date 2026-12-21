@@ -1,16 +1,16 @@
 // Git and Worktrunk discovery for Start. All reads use the same clone as
-// the repo-spaces engine. The popup owns the lifetime of each request.
+// the repo-spaces engine. Only display hints can outlive the popup.
 import { exec, home } from "herdr";
 import { githubRemote } from "./github.js";
 import { unpushedSubmodules } from "./submodules.js";
 import {
   checkouts, branchList, prunableBranches, stalePaths, branchFacts,
-  worktreeFacts, pullRequests, pruneCandidates, mergedWithChanges,
+  worktreeFacts, pullRequests, pruneCandidates,
 } from "./branches.js";
 
 /** @import { ExecResult } from "herdr" */
 /** @import { Checkout, Subject, Gone, Branches, Hints } from "./branches.js" */
-/** @import { ActionFacts, CleanupFacts } from "./actions.js" */
+/** @import { ActionFacts } from "./actions.js" */
 /** @typedef {Required<Pick<Hints, "wt" | "prs">>} HintMaps */
 
 /** @param {unknown} error @param {string} [fallback] */
@@ -129,47 +129,29 @@ async function quietly(pending, parse) {
   } catch { return null; }
 }
 
-// The last hints of `source` read for the repo `key`, as a Map, else null.
-/** @param {keyof HintMaps} source @param {string} key */
-const hintsKey = (source, key) => `hints.${source}.${key}`;
-/** @template T @param {keyof HintMaps} source @param {string} key @returns {Map<string, T> | null} */
-function cached(source, key) {
-  try {
-    const kept = localStorage.getItem(hintsKey(source, key));
-    return kept ? new Map(JSON.parse(kept)) : null;
-  } catch { return null; }
-}
-
-/** @param {string} key @returns {HintMaps} */
-export function cachedHints(key) {
-  return { wt: cached("wt", key), prs: cached("prs", key) };
-}
-
-/** @param {keyof HintMaps} source @param {string} key @param {HintMaps[keyof HintMaps]} facts */
-export function keepHints(source, key, facts) {
-  if (facts) localStorage.setItem(hintsKey(source, key), JSON.stringify([...facts]));
-  else localStorage.removeItem(hintsKey(source, key));
-}
-
-/** @param {string} path */
-function checkoutsOf(path) {
-  return git(path, "worktree", "list", "--porcelain").then((out) => checkouts(out));
-}
-
 // A bare primary is absent from the list. Use the checkout the popup opened on.
 /** @param {Checkout[]} list @param {string} fallback */
 const primaryPath = (list, fallback) => list.find((c) => c.primary)?.path ?? fallback;
 
-/** @param {{key: string, path: string}} repo @param {string[]} [open] @returns {Promise<Branches>} */
-export async function branchesOf({ key, path }, open = []) {
-  const [porcelain, refs, names, ignoreCase] = await Promise.allSettled([
-    git(path, "worktree", "list", "--porcelain"),
+// The list and the hints of one step use the same primary, even when the
+// popup opens on a linked checkout.
+/** @param {string} path @param {string[]} [open] */
+export async function worktrees(path, open) {
+  const porcelain = await git(path, "worktree", "list", "--porcelain");
+  const local = checkouts(porcelain, open);
+  return { porcelain, local, primary: primaryPath(local, path) };
+}
+
+/** @param {{key: string, path: string}} repo @param {string[]} [open] @param {ReturnType<typeof worktrees>} [trees] @returns {Promise<Branches>} */
+export async function branchesOf({ key, path }, open = [], trees = worktrees(path, open)) {
+  const [listed, refs, names, ignoreCase] = await Promise.allSettled([
+    trees,
     git(path, "for-each-ref", "--format=%(refname)%09%(symref)%09%(upstream)%09%(upstream:track)", "refs/heads", "refs/remotes", "refs/tags"),
     git(path, "remote"),
     git(path, "config", "--bool", "--default", "false", "--get", "core.ignorecase"),
   ]);
-  if (porcelain.status === "rejected") throw porcelain.reason;
-  const local = checkouts(porcelain.value, open);
+  if (listed.status === "rejected") throw listed.reason;
+  const { local, primary, porcelain } = listed.value;
   /** @param {unknown} reason @returns {Branches} */
   const partial = (reason) => ({ local, branches: [], remote: [], upstreams: null, warning: errorMessage(reason) });
   if (refs.status === "rejected") return partial(refs.reason);
@@ -177,26 +159,24 @@ export async function branchesOf({ key, path }, open = []) {
   if (ignoreCase.status === "rejected") return partial(ignoreCase.reason);
   const folders = repoDir(key);
   const caseless = ignoreCase.value.trim() === "true";
-  const gone = await goneBranches(primaryPath(local, path), porcelain.value);
+  const gone = await goneBranches(primary, porcelain);
   return branchList(local, refs.value, names.value, folders, caseless, gone);
 }
 
 // Reuse the list already loaded in the popup when choosing where wt runs.
 /** @param {string} repoPath @param {Checkout[]} [local] */
 export async function primaryCheckout(repoPath, local) {
-  return primaryPath(local ?? await checkoutsOf(repoPath), repoPath);
+  return local ? primaryPath(local, repoPath) : (await worktrees(repoPath)).primary;
 }
 
 // What the actions step shows and the engine checks again, from git's
 // fresh reads: the worktree at `path` and its branch, else the local
 // `branch`, as actionRows takes `facts`. `status` is plain git status
 // --porcelain, as the engine reads it.
-/** @param {string} repoPath @param {Subject} subject @returns {Promise<ActionFacts>} */
-export async function actionFacts(repoPath, { path, branch }) {
-  const porcelain = await git(repoPath, "worktree", "list", "--porcelain");
-  const listed = checkouts(porcelain);
-  const primary = primaryPath(listed, repoPath);
-  const at = path ? listed.find((c) => c.path === path) : null;
+/** @param {string} repoPath @param {Subject} subject @param {ReturnType<typeof worktrees>} [trees] @returns {Promise<ActionFacts>} */
+export async function actionFacts(repoPath, { path, branch }, trees = worktrees(repoPath)) {
+  const { porcelain, local, primary } = await trees;
+  const at = path ? local.find((c) => c.path === path) : null;
   if (path && !at) throw new Error("it is not a worktree of this repo");
   const name = at ? at.branch : branch;
   const base = { primary, path: path ?? null, branch: name, isPrimary: Boolean(at?.primary), detached: !name };
@@ -225,15 +205,12 @@ export async function actionFacts(repoPath, { path, branch }) {
 // What the cleanup step shows and the engine checks again: wt's prune
 // preview in the primary clone, each branch with its commit and, in a
 // worktree, plain git status --porcelain and the submodules with commits on
-// no remote, as the engine reads them. Also read the default branch and
-// the merged worktrees with changes that prune leaves out, from wt list.
-/** @param {string} repoPath @returns {Promise<CleanupFacts>} */
-export async function cleanupFacts(repoPath) {
-  const listed = await checkoutsOf(repoPath);
-  const primary = primaryPath(listed, repoPath);
-  const [pruned, wt, main] = await Promise.all([
+// no remote. The skipped worktrees from wt list can arrive separately.
+/** @param {string} repoPath @param {ReturnType<typeof worktrees>} [trees] */
+export async function cleanupFacts(repoPath, trees = worktrees(repoPath)) {
+  const { local, primary } = await trees;
+  const [pruned, main] = await Promise.all([
     exec("wt", ["-C", primary, "step", "prune", "--dry-run", "--format", "json"], { cwd: primary, timeout: HINT_TIMEOUT }),
-    HINT_READS.wt(primary),
     defaultBranch(primary),
   ]);
   if (pruned.code !== 0) throw new Error(failure(pruned, "wt"));
@@ -243,7 +220,7 @@ export async function cleanupFacts(repoPath) {
     status: c.path ? await git(c.path, ...REMOVAL_STATUS) : null,
     submodules: c.path ? await worktreeSubmodules(c.path) : [],
   }));
-  return { primary, main, candidates, changed: mergedWithChanges(listed, wt, candidates) };
+  return { primary, main, candidates, local };
 }
 
 // wt switch cannot reopen a branch with a stale worktree. Drop only that

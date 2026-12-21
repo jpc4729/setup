@@ -1,5 +1,6 @@
 // Row layout, menu choices, Git action availability and confirmation text.
 import { stashBranch } from "./git-state.js";
+import { railed } from "./layout.js";
 
 /** @import { Config, Facts, Git, Operation } from "./git-state.js" */
 /** @import { LiveAgent, Place } from "./model.js" */
@@ -36,16 +37,14 @@ export function countParts(git) {
   return [...(git.ahead ? [`↑${git.ahead}`] : []), ...(git.behind ? [`↓${git.behind}`] : [])];
 }
 
-// Below RAIL_BELOW the sidebar is the rail, as the vitals line is. Below
-// INLINE_FROM a row shows no inline actions on hover: its "…" and a
+// Below INLINE_FROM a row shows no inline actions on hover: its "…" and a
 // right-click reach the same items, and the label keeps the width.
-const RAIL_BELOW = 200;
 const INLINE_FROM = 300;
 
 // The sidebar's look at `width` px: `rail`, numbered spaces, and `inline`,
 // whether a hovered row shows its inline actions.
 /** @param {number} width */
-export const sidebarLayout = (width) => ({ rail: width < RAIL_BELOW, inline: width >= INLINE_FROM });
+export const sidebarLayout = (width) => ({ rail: railed(width), inline: width >= INLINE_FROM });
 
 // A row's lanes, left to right: indent, disclosure, icon, label,
 // secondary, Git, inline actions, summary, dot and "…". The inline actions of each row

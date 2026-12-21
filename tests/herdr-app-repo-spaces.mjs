@@ -20,6 +20,7 @@ import {
   appendLog, repoLabel, gitError, opArgs, GIT_DIR_ARGS, CONFLICT_ARGS, STATUS_ARGS, STASH_ARGS, stashBranch, ago,
   configDue, newestStash, stashMoved, incomingArgs, failureAfterRead,
 } from "../herdr-app/mods/repo-spaces/git-state.js";
+import { orderedRows } from "../herdr-app/mods/repo-spaces/outline.js";
 import {
   liveSessions, trackSessions, toolTerminals, sessionIds, SESSION_IDS, closedRow, closedRecord, keptClosed, addClosed, dropLive, closedIn, closedItems,
   withClosed, CLOSED_HEADER,
@@ -491,6 +492,8 @@ test("a session closes when its terminal runs its agent in no space, not when it
   ({ tracked, gone } = trackSessions(tracked, liveSessions(run([claudeIn("Elsewhere", feat, "t1")]))));
   assert.deepEqual(gone.map((s) => s.terminal), ["t2", "t3"], "a session that moved to another space keeps its terminal");
   assert.deepEqual([tracked.get("t1").id, tracked.get("t1").folder, tracked.get("t1").tried], ["s1", feat, true], "and its session ID and folder");
+  const replacement = trackSessions(tracked, liveSessions(run([codexIn("Audit", feat, "t1")]))).tracked.get("t1");
+  assert.deepEqual([replacement.id, replacement.folder, replacement.tried], [null, null, false], "a different tool in that shell starts with no ID");
   assert.deepEqual(trackSessions(tracked, liveSessions(run([space("Fix", [[{ cwd: feat, terminal: "t1" }]])]))).gone.map((s) => [s.terminal, s.id]), [["t1", "s1"]], "its agent exited, its shell stays");
   assert.deepEqual(trackSessions(tracked, liveSessions(run([]))).gone.map((s) => s.id), ["s1"], "its space closed");
 });
@@ -592,7 +595,7 @@ test("the session lookup script reads hc's foreground process and a Claude's con
     const fg = { t1: { pid: 4242, argv: ["claude"] }, t2: { pid: 4343, argv: ["claude"] }, t4: { pid: 4444, argv: ["codex", "--no-daemon", "resume", "c1"] } };
     writeFileSync(join(dir, "bin/hc"), `#!/bin/sh\ncase "$2" in\n${Object.entries(fg).map(([t, f]) => `${t}) echo '${JSON.stringify({ foreground: f })}' ;;`).join("\n")}\n*) exit 1 ;;\nesac\n`, { mode: 0o755 });
     writeFileSync(join(dir, ".claude-reserve/sessions/4242.json"), JSON.stringify({ pid: 4242, sessionId: "s1", cwd: feat }));
-    const out = execFileSync("zsh", ["-c", SESSION_IDS, "zsh", "t1", "t2", "t3", "t4"], { env: { ...process.env, HOME: dir, PATH: `${join(dir, "bin")}:${process.env.PATH}` }, encoding: "utf8" });
+    const out = execFileSync("zsh", ["-c", SESSION_IDS, "zsh", "t1", "", "t2", "", "t3", "", "t4", ""], { env: { ...process.env, HOME: dir, PATH: `${join(dir, "bin")}:${process.env.PATH}` }, encoding: "utf8" });
     assert.deepEqual([...sessionIds(out)], [
       ["t1", { id: "s1", home: join(dir, ".claude-reserve"), folder: feat }],
       ["t4", { id: "c1", home: null, folder: null }],
@@ -1514,10 +1517,11 @@ globalThis.herdrStandIn = {
   checking: () => false,
   window: () => ({ active: true, visible: true }),
   settings: () => ({ zoom: app.zoom ?? 1 }),
+  layout: () => ({ id: "sidebar", size: { px: globalThis.sidebarWidth } }),
   shared: (key) => app.requests?.[key],
   setShared: (key, value) => { app.requests[key] = value; },
   spaces: () => [],
-  machines: () => [],
+  machines: () => [{ name: null, layout: "ready" }],
   agents: () => [],
   focused: () => null,
 };
@@ -1535,6 +1539,12 @@ const host = `
       if (key === "tooltip") row.tip = arg;
       if (key === "accessibility_label") row.label = arg;
       if (key === "on_key_down") row.keyDown = arg;
+      if (key === "on_key_up") row.keyUp = arg;
+      if (key === "on_scroll_wheel") row.wheel = arg;
+      if (key === "on_hover") row.hovered = arg;
+      if (key === "on_size_change") row.resize = arg;
+      if (key === "on_window_mouse_move") row.move = arg;
+      if (key === "tab_index") row.tabIndex = arg;
       if (key === "track_focus") row.focusHandle = arg;
       if (key === "aria_active_descendant") row.highlight = true;
       if (key === "focus") row.ring = arg;
@@ -1562,7 +1572,7 @@ const host = `
   export const Button = { new: (id) => div().id(id) }, Popup = { new: (id, trigger) => div().id(id).child(trigger) };
   export const Tabs = Button, Tab = Button, RadioGroup = Button, Radio = Button, Switch = Button, TextView = null;
   export const theme = () => ({ selected: "selected", working: "gray", idle: "gray" });
-  export const layout = () => ({ id: "sidebar", size: { px: globalThis.sidebarWidth } }), keys = () => [], nextCommand = null, knownAgents = null;
+  export const keys = () => [], nextCommand = null, knownAgents = null;
   export const Scrollbar = { vertical: (id) => div().id("bar-" + id) };
   export const InputState = null, Input = null, v_virtual_list = null, VirtualListScrollHandle = null;
 `;
@@ -1640,7 +1650,8 @@ test("Spaces shows a matching branch once and keeps full titles for live and sav
   panel.agents = [];
   panel.eyes = new Set([checkout.key]);
   panel.sessions.saved.set(checkout.key, { list, loading: true });
-  const { out } = panel.rows(view.items, view.siblings, null, true, context(), {});
+  const { out: lines } = orderedRows(view.items, panel, null, (place) => panel.sessions.loadSaved(place, context()));
+  const out = panel.rows(lines, view.siblings, null, true, -1, {});
   const text = out.map((row) => row.flat(Infinity).filter((s) => s && s !== "·"));
   assert.deepEqual(text, [
     ["atlas"], ["main"], ["Debug the displayed issue"], ["main"], ["Action Required | Assess RFC compliance"],
@@ -1664,7 +1675,8 @@ test("an idle pin opens the checkout picker from its row or inline actions, and 
   panel.folded = new Set(["demo/atlas"]);
   const { items, siblings } = sidebar([], [], [], [atlasPin]);
   panel.hovered = items[0].group.id;
-  const { out, activeAt } = panel.rows(items, siblings, null, true, context(), {});
+  const { out: lines, activeAt } = orderedRows(items, panel, null);
+  const out = panel.rows(lines, siblings, null, true, -1, {});
   assert.equal(activeAt, -1);
   assert.equal(out.length, 1);
   const [row] = out;
@@ -1807,7 +1819,135 @@ const getRow = (tree, id) => [...nodes(tree)].find((r) => r.id === id);
 const images = (row) => [...nodes(row)].filter((x) => typeof x.file === "string").map((x) => x.file.split("/").at(-1).slice(0, -4));
 const drawPanel = () => Object.assign(panelOf(), {
   pins: [], folded: new Set(), herds: new Set(), eyes: new Set(), refreshPins() {},
-  scroll: { scroll_to_item() {} }, engine: { git: new Map(), refreshDue() {}, followConfigChange() {} },
+  scroll: { scroll_to_item() {}, offset: () => ({ y: 0 }), viewport_size: () => ({ height: 0 }) },
+  engine: { git: new Map(), refreshDue() {}, followConfigChange() {} },
+});
+
+await testAsync("a long sidebar keeps all tab stops, labels, menus and saved tracking while only drawing nearby rows", async () => {
+  const list = Array.from({ length: 200 }, (_, n) => agent(`Task ${n}`, main, { active: n === 150 }));
+  list.push(agent("Another", setup));
+  const [{ group }, { group: last }] = run(list);
+  const panel = drawPanel();
+  panel.agents = [];
+  panel.sessions.refresh = () => { panel.sessions.staleAt = Infinity; };
+  const place = group.places[0];
+  panel.eyes.add(place.key);
+  const saved = savedSessions(`x\t0194\tcodex\tcodex\t5m\t${main}\tHistory`);
+  panel.sessions.saved.set(place.key, { list: saved, at: Date.now(), live: liveSessionKey(place.entries) });
+  panel.folded.add(last.key);
+  let focused, reads = 0, notifications = 0, height = 78, y = 0, visible = true;
+  const timers = new Set(), requests = [];
+  const cx = {
+    notify() { notifications++; }, stop_propagation() {},
+    focus_handle: () => handle(Symbol()),
+    timer: { after(ms, fn) {
+      const task = { ms, fn, cancel: () => timers.delete(task) };
+      timers.add(task);
+      return task;
+    } },
+  };
+  const tick = (ms = Infinity) => {
+    for (const task of [...timers]) if (task.ms <= ms && timers.delete(task)) task.fn(cx);
+  };
+  const handle = (id) => ({ is_focused: () => id === focused, focus: () => { focused = id; }, release() {} });
+  panel.focus.menuFocus = handle("menu");
+  panel.scroll = { offset: () => ({ y }), viewport_size: () => ({ height }), scroll_to_item: (i) => requests.push(i) };
+  const sessions = place.entries.map((e) => e.id);
+  const keys = [group.id, place.id, ...sessions, `saved-${place.key}-codex-0194`, last.id, `summary-${last.id}`];
+  for (const id of keys) panel.focus.handles.set(id, handle(id));
+  app.zoom = 1.5;
+  const draw = () => panel.render(cx);
+  const scroller = (tree) => [...nodes(tree)].find((el) => el.scroll === panel.scroll);
+  const paint = (tree, id) => images(getRow(tree, id)).length > 0;
+  await withStandIn("home", () => home, () => withStandIn("spaces", () => list.map((x) => x.s), () =>
+    withStandIn("panes", () => list.flatMap((x) => x.ps), () => withStandIn("window", () => ({ visible }), () =>
+      withStandIn("layout", () => { reads++; return { children: [{ id: "sidebar", size: { px: 300 } }] }; }, () => {
+        let tree = draw();
+        assert.ok(images(tree).length < 110, "the first frame bounds row contents before measuring");
+        assert.deepEqual(requests, [152]);
+        assert.equal(scroller(tree).length, 204);
+        assert.deepEqual(panel.focus.listed, keys);
+        assert.ok(Number.isFinite(panel.sessions.staleAt));
+        assert.equal(getRow(tree, sessions[70]).tabIndex, 0);
+        assert.match(getRow(tree, sessions[70]).label, /Task 70/);
+        assert.match(getRow(tree, keys.at(-1)).label, /Show waiting/);
+        assert.ok(!paint(tree, sessions[70]));
+        tree.resize({ width: 450 }, cx);
+        y = 150 * 26;
+        scroller(tree).resize({ height: 117 }, cx);
+        tick();
+        tree = draw();
+        assert.ok(paint(tree, sessions[150]));
+        assert.ok(!paint(tree, sessions[0]));
+        assert.ok(images(tree).length < 40);
+        assert.equal(reads, 1);
+        assert.deepEqual(requests, [152]);
+        const before = notifications;
+        scroller(tree).hovered(true, cx);
+        tick();
+        assert.equal(notifications, before, "unchanged positions do not repaint");
+        scroller(tree).wheel({}, cx);
+        y = 70 * 26 + 3;
+        tick(16);
+        assert.ok(notifications > before, "a wheel jump takes priority over a pending hover check");
+        scroller(tree).hovered(false, cx);
+        tree = draw();
+        assert.ok(paint(tree, sessions[71]));
+        assert.ok(!paint(tree, sessions[150]));
+        focused = sessions[70];
+        tree.keyDown({ keystroke: "tab" }, cx);
+        tree = draw();
+        getRow(tree, focused).keyDown({ keystroke: "shift-f10" }, cx);
+        assert.ok(getRow(draw(), `menu-${sessions[70]}`));
+        tree.move({ pressed_button: "left" }, cx);
+        y = 0;
+        tick();
+        tree = draw();
+        assert.ok(paint(tree, sessions[0]));
+        assert.ok(getRow(tree, `menu-${sessions[70]}`), "scrolling preserves the menu anchor");
+        panel.closeMenu(cx);
+        focused = keys.at(-1);
+        tree.keyUp({ keystroke: "shift-tab" }, cx);
+        tick();
+        tree = draw();
+        assert.equal(requests.at(-1), 203, "a folded count shares its parent's direct child index");
+        assert.equal(getRow(tree, focused).focusHandle, panel.focus.handles.get(focused));
+        panel.pressed = last.id;
+        panel.over = group.id;
+        tree = draw();
+        assert.equal(getRow(tree, group.id).at(-1).height, 2);
+        panel.pressed = panel.over = null;
+        focused = null;
+        tick();
+        visible = false;
+        const hidden = notifications;
+        list[150].s.active = false;
+        list[90].s.active = true;
+        draw();
+        y = 90 * 26;
+        tick();
+        assert.equal(notifications, hidden);
+        visible = true;
+        draw();
+        tick();
+        tree = draw();
+        assert.ok(paint(tree, sessions[89]), "returning to a visible window reads the new scroll position without a wheel event");
+        focused = sessions[180];
+        tree.resize({ width: 285 }, cx);
+        tree = draw();
+        tick();
+        tree = draw();
+        assert.equal(scroller(tree).length, 201);
+        assert.equal(requests.at(-1), 90, "a disappearing tab stop cannot cancel the rail's reveal");
+        assert.match(getRow(tree, "space-Task 0").label, /^1\. Task 0/);
+        assert.ok(!paint(tree, "space-Task 0"));
+        assert.ok(images(tree).length < 40);
+        height = 520;
+        scroller(tree).resize({ height: 780 }, cx);
+        tick();
+        assert.ok(paint(draw(), "space-Task 108"));
+      })))));
+  delete app.zoom;
 });
 
 test("the seven session states use Lucide, a fixed dot and the same folded state at each level", () => {
@@ -1985,7 +2125,7 @@ test("R2 keeps four sessions and three sub-agents at every fold, even with histo
     request.status = raw;
     review.ps[0].status = read;
     const original = structuredClone([sessions, workers]);
-    const { items, siblings, waiting } = sidebar(sessions, workers);
+    const { items, waiting } = sidebar(sessions, workers);
     const { group } = items[0];
     const [primary, other] = group.places;
     const lead = primary.entries[0];
@@ -1997,7 +2137,7 @@ test("R2 keeps four sessions and three sub-agents at every fold, even with histo
     for (const [folded, hidden, length] of [[[], [], 11], [[], [lead.id], 8], [[primary.key, other.key], [], 3], [[group.key], [], 1]]) {
       panel.folded = new Set(folded);
       panel.herds = new Set(hidden);
-      const { out } = panel.rows(items, siblings, null, false, context(), {});
+      const { out } = orderedRows(items, panel, null, (x) => panel.sessions.loadSaved(x, context()));
       assert.equal(out.length, length);
       assert.deepEqual([group.count, group.subagents, group.status], [4, 3, winner]);
       assert.deepEqual(group.places.map((p) => [p.count, p.subagents, p.status]), [[2, 3, winner], [2, 0, "working"]]);
@@ -2271,6 +2411,227 @@ await testAsync("the only waiting row can be the current session and an empty li
   });
 });
 
+await testAsync("one lookup uses live foregrounds, reads Claude metadata again on /clear and calls hc only for incomplete records", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "foreground-"));
+  const profile = join(dir, ".claude-work");
+  const open = [
+    claudeIn("Fix", feat, "t1"), codexIn("Audit", feat, "t2"),
+    space("Plan", [[{ cwd: main, terminal: "t3", program: { agent: true, key: "antigravity" } }]]),
+    ...["t4", "t5", "t6", "t7", "t8", "t9"].map((id) => codexIn(id, feat, id)),
+  ];
+  const args = [
+    ["claude", "--resume", "old"], ["/bin/codex", "--no-daemon", "resume", "c1", "private prompt"],
+    ["agy", "--conversation", "a1"], ["codex"], [], ["codex", "resume", 5],
+    ["codex", "resume", "bad"], ["agy", "--conversation", "wrong"], ["codex", "resume", "stale"],
+  ];
+  const raw = open.map(({ ps: [p] }, i) => ({
+    address: p.terminal, state: "live", program: p.program, foreground: { pid: 100 + i, argv: args[i] },
+  }));
+  raw[6].foreground.pid = "106";
+  raw[8].state = "exited";
+  const calls = [], history = new SessionHistory("one"), cx = context();
+  const exec = async (command, argv) => {
+    calls.push([command, ...argv]);
+    const env = { ...process.env, HOME: dir, PATH: `${dir}:${process.env.PATH}` };
+    return { stdout: execFileSync(command, argv, { encoding: "utf8", env }) };
+  };
+  let since = 10;
+  try {
+    mkdirSync(join(profile, "sessions"), { recursive: true });
+    const save = (sessionId) => writeFileSync(join(profile, "sessions/100.json"), JSON.stringify({ sessionId, cwd: main }));
+    save("s1");
+    writeFileSync(join(dir, "hc"), '#!/bin/sh\necho "$2" >> "$HOME/lookups"\necho \'{"foreground":{"pid":201,"argv":["codex","resume","fallback"]}}\'\n', { mode: 0o755 });
+    await withStandIn("exec", exec, () => withStandIn("agents", () => [{ address: "t1", since }], async () => {
+      const items = run(open);
+      history.refresh(items, cx, raw);
+      await cx.settle();
+      assert.equal(calls.length, 1);
+      assert.doesNotMatch(JSON.stringify(calls), /private prompt/);
+      assert.deepEqual(readFileSync(join(dir, "lookups"), "utf8").trim().split("\n"), ["t5", "t6", "t7", "t8", "t9"]);
+      assert.deepEqual(raw.map((t) => history.tracked.get(t.address).id), ["s1", "c1", "a1", null, ...Array(5).fill("fallback")]);
+      assert.deepEqual([history.tracked.get("t1").home, history.tracked.get("t1").folder], [profile, main]);
+      save("s2");
+      since++;
+      history.refresh(items, cx, raw);
+      await cx.settle();
+      assert.equal(history.tracked.get("t1").id, "s2");
+      assert.equal(calls.length, 2);
+    }));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+await testAsync("resumed foregrounds need no helper even at the ID timer, and a replacement wins over an earlier lookup", async () => {
+  const history = new SessionHistory("one"), cx = context(), calls = [];
+  const raw = [{ address: "t2", state: "live", foreground: { pid: 200, argv: ["codex", "resume", "c1"] } }];
+  await withStandIn("exec", async (...call) => { calls.push(call); return { stdout: "" }; }, () =>
+    withStandIn("terminals", () => raw, async () => {
+      history.refresh(run([codexIn("Audit", feat, "t2")]), cx, raw);
+      raw[0] = { address: "t2", state: "live", foreground: { pid: 201, argv: ["agy", "--conversation", "a1"] } };
+      const replacement = space("Plan", [[{ cwd: main, terminal: "t2", program: { agent: true, key: "antigravity" } }]]);
+      history.refresh(run([replacement]), cx, raw);
+      await cx.settle();
+      assert.equal(history.tracked.get("t2").id, "a1");
+      raw[0].foreground.argv[2] = "a2";
+      history.resolveIds(cx, true);
+      await cx.settle();
+      assert.equal(history.tracked.get("t2").id, "a2");
+      assert.deepEqual(calls, []);
+    }));
+});
+
+await testAsync("saved lists survive an unavailable layout and forget closed places and their pending loads when local spaces are ready", async () => {
+  const history = new SessionHistory("one"), cx = context(), slow = Promise.withResolvers();
+  const open = run([agent("Fix", main)]), other = run([agent("Notes", "/notes")])[0].place;
+  const [here] = open[0].group.places;
+  await withStandIn("exec", async (_cmd, argv) => {
+    if (argv.at(-1) === "/notes") await slow.promise;
+    return { code: 0, stdout: "" };
+  }, async () => {
+    history.loadSaved(here, cx);
+    history.loadSaved(other, cx);
+    await cx.sleep(0);
+    await withStandIn("machines", () => [{ name: null, layout: "loading" }], () => history.refresh([], cx));
+    assert.equal(history.saved.size, 2);
+    await withStandIn("machines", () => [{ name: null, layout: "ready" }, { name: "remote", layout: "loading" }], () => history.refresh(open, cx));
+    slow.resolve();
+    await cx.settle();
+    assert.deepEqual([...history.saved.keys()], [here.key]);
+    history.refresh([], cx);
+    assert.equal(history.saved.size, 0);
+  });
+});
+
+// No helper runs here. The normal test home is isolated, as with HERDR_APP_HOME.
+async function withRecovery(exec, fn) {
+  const cx = context(), raw = [];
+  const draw = (panel, spaces) => panel.refresh(run(spaces, raw), cx);
+  await withStandIn("home", () => home, () => withStandIn("appHome", () => `${home}/.config/herdr-app`, () =>
+    withStandIn("terminals", () => raw, () => withStandIn("exec", exec, () => fn({ cx, raw, draw })))));
+}
+
+await testAsync("recovery follows only kept local root agents, through moves, disconnects and window reopen", async () => {
+  const requests = [];
+  const exec = async (command, args) => {
+    if (command !== "zsh") requests.push([command, ...args]);
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  await withRecovery(exec, async ({ cx, raw, draw }) => {
+    const panel = new SessionHistory("c1");
+    const open = [
+      claudeIn("Fix", feat, "t1"), codexIn("Audit", feat, "t2a"),
+      space("Plan", [[{ cwd: main, terminal: "t3", program: { agent: true, key: "antigravity" } }]]),
+      codexIn("Remote", "/w", "dev/t4", { machine: "dev" }),
+      codexIn("Parked", feat, "t5"), claudeIn("Child", feat, "t6"),
+    ];
+    raw.push(...open.map(({ ps: [p] }) => ({ address: p.terminal, state: "live", keep: true, program: p.program })));
+    raw[4].keep = false;
+    raw[5].parent = "t8";
+    await withStandIn("checking", () => true, () => draw(panel, open));
+    await withStandIn("appHome", () => "/tmp/test", async () => {
+      draw(new SessionHistory("isolated"), open);
+      await cx.settle();
+    });
+    assert.deepEqual(requests, []);
+    draw(panel, open);
+    await cx.settle();
+    const command = ["python3", "-I", `${home}/.local/bin/workbench-recovery.py`, "snapshot"];
+    const all = [...command, "t1:claude", "t2a:codex", "t3:agy"];
+    assert.deepEqual(requests, [all], "the helper can identify a fresh Codex even without a resume argument");
+    open[0] = claudeIn("Moved", feat, "t1");
+    draw(panel, open);
+    await cx.settle();
+    for (const layout of ["loading", "unavailable", null]) {
+      await withStandIn("machines", () => layout ? [{ name: null, layout }] : [], async () => {
+        draw(panel, []);
+        panel.resolveIds(cx, true);
+        await cx.settle();
+      });
+    }
+    assert.deepEqual(requests, [all], "neither a move nor a lost connection means close");
+    const reopened = new SessionHistory("c2");
+    draw(reopened, open);
+    await cx.settle();
+    assert.deepEqual(requests, [all, all]);
+    const reports = [{ address: "t2a", since: 100 }];
+    await withStandIn("agents", () => reports, async () => {
+      for (let i = 0; i < 10; i++) {
+        reports[0].since++;
+        draw(reopened, open);
+      }
+      await cx.settle();
+      assert.deepEqual(requests.splice(2), [[...command, "t2a:codex"]], "one retry for a burst of changes");
+      reopened.resolveIds(cx, true);
+      await cx.settle();
+      assert.deepEqual(requests.splice(2), [all], "the regular ID timer also finds sessions saved after launch");
+      raw[0].program = { key: "shell", shell: true };
+      raw.splice(2, 1);
+      draw(reopened, [open[1]]);
+      await cx.settle();
+      assert.deepEqual(requests.splice(2), [[...command, "t1:none", "t3:none"]], "a return to the shell and a closed pane");
+    });
+  });
+});
+
+await testAsync("a delayed snapshot and ID lookup cannot win over a close or a replacement at the same address", async () => {
+  const requests = [], slow = Promise.withResolvers();
+  const exec = async (command, args) => {
+    if (command !== "zsh") requests.push(args.slice(3));
+    if (requests.length <= 1) await slow.promise;
+    const stdout = args[1] === SESSION_IDS && args.includes("t2") ? `t1\tclaude\t${home}/.claude\ts1\t${feat}\n` : "";
+    return { code: 0, stdout, stderr: "" };
+  };
+  await withRecovery(exec, async ({ cx, raw, draw }) => {
+    const panel = new SessionHistory("c1");
+    raw.push({ address: "t1", keep: true, state: "live" }, { address: "t2", keep: true, state: "live" });
+    draw(panel, [claudeIn("Fix", feat, "t1"), claudeIn("Docs", feat, "t2")]);
+    await cx.sleep(0);
+    assert.deepEqual(requests, [["t1:claude", "t2:claude"]]);
+    raw.length = 0;
+    draw(panel, []);
+    raw.push({ address: "t1", keep: true, state: "live" });
+    draw(panel, [codexIn("Fix", feat, "t1")]);
+    await cx.sleep(0);
+    assert.equal(requests.length, 1, "a second writer cannot overtake the first one");
+    slow.resolve();
+    await cx.settle();
+    assert.deepEqual(requests[1].sort(), ["t1:codex", "t2:none"]);
+    assert.equal(requests.length, 2);
+    assert.equal(panel.tracked.get("t1").id, null, "the old Claude ID cannot attach to the new Codex");
+  });
+});
+
+await testAsync("a failed snapshot never delays a queued close, and a failed close retries on the timer", async () => {
+  const requests = [], slow = Promise.withResolvers();
+  app.notes = [];
+  const exec = async (command, args) => {
+    if (command === "python3") {
+      requests.push(args.at(-1));
+      if (requests.length === 1) return slow.promise;
+      if (requests.length === 2) return { code: 1, stderr: "Unavailable" };
+    }
+    return { code: 0, stdout: "", stderr: "" };
+  };
+  await withRecovery(exec, async ({ cx, raw, draw }) => {
+    const panel = new SessionHistory("c1");
+    raw.push({ address: "t1", keep: true, state: "live" });
+    draw(panel, [claudeIn("Fix", feat, "t1")]);
+    await cx.sleep(0);
+    raw.length = 0;
+    draw(panel, []);
+    slow.reject(new Error("Unavailable"));
+    await cx.settle();
+    draw(panel, []);
+    await cx.settle();
+    assert.deepEqual(requests, ["t1:claude", "t1:none"]);
+    assert.deepEqual(app.notes.map((n) => n.level), ["warning"], "warn only once during an outage");
+    panel.resolveIds(cx, true);
+    await cx.settle();
+    assert.deepEqual(requests, ["t1:claude", "t1:none", "t1:none"]);
+  });
+});
+
 await testAsync("the sidebar keeps a closed Claude session once workbench lists it, never a moved or live one, and drops it when live again", async () => {
   storage.clear();
   const target = `${home}/.claude/projects/x/s1.jsonl`;
@@ -2366,7 +2727,10 @@ await testAsync("the sidebar keeps a closed Codex session matched by its last ac
   storage.clear();
   let listing = "", argv = "codex\t--no-daemon";
   const exec = async (_cmd, args) => {
-    if (args[1] === SESSION_IDS) return { code: 0, stdout: args.slice(3).map((t) => `${t}\targv\t${t === "t5" ? argv : "codex\t--no-daemon"}\n`).join(""), stderr: "" };
+    if (args[1] === SESSION_IDS) {
+      const terminals = args.slice(3).filter((_, i) => i % 2 === 0);
+      return { code: 0, stdout: terminals.map((t) => `${t}\targv\t${t === "t5" ? argv : "codex\t--no-daemon"}\n`).join(""), stderr: "" };
+    }
     return { code: 0, stdout: listing, stderr: "" };
   };
   // When each one's state last changed: Fresh in the minute before last, the others just now.
@@ -3106,6 +3470,243 @@ async function engineRepos(fn) {
 }
 
 const toasts = () => app.notes.map((n) => n.title);
+
+await testAsync("the sidebar fills six Git slots, merges pending paths and runs one explicit read after an active one", async () => {
+  const engine = new GitEngine(), cx = context();
+  const paths = Array.from({ length: 9 }, (_, i) => "/checkout-" + i);
+  const calls = [], slow = Promise.withResolvers(), others = Promise.withResolvers();
+  const scan = async (_command, args, { cwd }) => {
+    if (args.includes("--git-common-dir")) {
+      calls.push(cwd);
+      await (cwd === paths[0] ? slow : others).promise;
+    }
+    return { code: 128, stderr: "not a git repository", stdout: "" };
+  };
+  await withStandIn("exec", scan, async () => {
+    engine.refreshDue(paths, cx);
+    engine.refreshDue(paths, cx);
+    await cx.sleep();
+    assert.deepEqual(calls, paths.slice(0, 6));
+    const shown = paths.slice(0, 8);
+    engine.refreshDue(shown, cx);
+    engine.refreshGit([paths[0], paths[1], paths[7]], cx);
+    engine.refreshGit([paths[0], paths[1], paths[7]], cx);
+    others.resolve();
+    await cx.sleep();
+    assert.ok(calls.indexOf(paths[7]) < calls.indexOf(paths[6]), "the explicit request takes a slot before background work");
+    assert.deepEqual(calls.toSorted(), [...shown, paths[1]].toSorted(), "a free slot runs the trailing read without waiting for the slowest path");
+    engine.refreshDue(shown.slice(1), cx);
+    slow.resolve();
+    await cx.settle();
+    assert.deepEqual([...engine.git.keys()].sort(), shown.slice(1), "neither an old result nor its trailing request reopens a closed path");
+    assert.equal(calls.length, 9);
+  });
+});
+
+await testAsync("an explicit read that could not start restores fallback polling even for a previous non-repo", async () => {
+  const engine = new GitEngine(), cx = context(), now = Date.now;
+  let attempts = 0;
+  await withStandIn("exec", async (_cmd, args) => {
+    if (args.includes("--git-common-dir") && ++attempts === 2) throw new Error("cannot start");
+    return { code: 128, stderr: "not a git repository", stdout: "" };
+  }, async () => {
+    engine.refreshDue(["/folder"], cx);
+    await cx.settle();
+    assert.equal(engine.git.get("/folder"), null);
+    try {
+      Date.now = () => now() + 61_000;
+      engine.refreshDue(["/folder"], cx);
+      await cx.settle();
+      assert.equal(attempts, 1);
+      engine.refreshGit(["/folder"], cx);
+      await cx.settle();
+      Date.now = () => now() + 122_000;
+      engine.refreshDue(["/folder"], cx);
+      await cx.settle();
+      assert.equal(attempts, 3);
+    } finally {
+      Date.now = now;
+    }
+  });
+});
+
+await testAsync("hidden windows defer new checkouts, watch bursts and overdue scans until visible", () => engineRepos(async ({ a, b, engine, cx }) => {
+  const { exec } = globalThis.herdrStandIn;
+  const common = engine.git.get(a).common;
+  let visible = false;
+  const calls = [];
+  await withStandIn("window", () => ({ active: true, visible }), () => withStandIn("exec", (cmd, args, opts) => {
+    if (args.includes("--git-common-dir")) calls.push(opts.cwd);
+    return exec(cmd, args, opts);
+  }, async () => {
+    engine.refreshDue([a, b], cx);
+    await changeGitFolder(engine, cx, common, ["HEAD", "refs/heads/main"]);
+    assert.deepEqual(calls, []);
+    visible = true;
+    engine.refreshDue([a, b], cx);
+    await cx.settle();
+    assert.deepEqual(calls.splice(0).sort(), [a, b]);
+    const now = Date.now;
+    try {
+      Date.now = () => now() + 61_000;
+      visible = false;
+      engine.refreshDue([a, b], cx);
+      await cx.settle();
+      assert.deepEqual(calls, []);
+      visible = true;
+      engine.refreshDue([a, b], cx);
+      await cx.settle();
+      assert.deepEqual(calls.sort(), [a, b]);
+    } finally {
+      Date.now = now;
+    }
+  }));
+}));
+
+await testAsync("slow status scans back off without freezing tracking, action checks or explicit refreshes", () => engineRepos(async ({ a, commit, write, engine, cx }) => {
+  const { exec } = globalThis.herdrStandIn, now = Date.now;
+  let time = now() + 61_000, statuses = 0, configs = 0;
+  await withStandIn("exec", (cmd, args, opts) => {
+    if (args.includes("status") && ++statuses === 1) time += 5_000;
+    if (args.includes("config")) configs++;
+    return exec(cmd, args, opts);
+  }, async () => {
+    Date.now = () => time;
+    try {
+      write(a, "dirty");
+      engine.refreshDue([a], cx);
+      await cx.settle();
+      assert.equal(engine.git.get(a).dirty, true);
+      const deadline = time + 120_000;
+      for (const at of [deadline - 65_000, deadline - 5_000]) {
+        time = at;
+        engine.refreshDue([a], cx);
+        await cx.settle();
+      }
+      engine.refreshDue([a], cx);
+      assert.equal(engine.staleAt, deadline, "the next automatic read must not skip the end of the status backoff");
+      commit(a, "pushed later");
+      await changeGitFolder(engine, cx, engine.git.get(a).common, ["HEAD", "refs/heads/main"]);
+      assert.equal(engine.git.get(a).ahead, 1);
+      assert.equal(statuses, 1, "watch reads still track the branch during backoff");
+      assert.equal(engine.git.get(a).dirty, true, "keep the last pencil until status answers");
+      configs = 0;
+      await engine.request("stash", a, cx);
+      assert.equal(statuses, 2);
+      assert.equal(configs, 1, "the action checks current config even in the same millisecond");
+      assert.equal(app.notes.at(-1).body, "No changes to stash");
+      engine.refreshGit([a], cx);
+      await cx.settle();
+      assert.equal(statuses, 3);
+      assert.equal(engine.git.get(a).dirty, false);
+    } finally {
+      Date.now = now;
+    }
+  });
+}));
+
+await testAsync("Git settings reread only affected configs and recover from global, missed or legacy writes", () => engineRepos(async ({ a, b, dir, git, engine, cx }) => {
+  const linked = join(dir, "topic");
+  git(a, ["worktree", "add", "-q", "-b", "topic", linked]);
+  const all = [a, b, linked];
+  engine.refreshDue(all, cx);
+  await cx.settle();
+  const { exec } = globalThis.herdrStandIn;
+  const calls = [];
+  const change = async (stamp, expected) => {
+    app.requests["repo-git.changed"] = stamp;
+    engine.followConfigChange(cx);
+    await cx.settle();
+    assert.deepEqual(calls.splice(0).sort(), expected.map((path) => [path, "config"]).sort());
+  };
+  await withStandIn("exec", (cmd, args, opts) => {
+    calls.push([opts.cwd, args[args.indexOf("git") + 1]]);
+    return exec(cmd, args, opts);
+  }, async () => {
+    git(a, ["config", "--local", "herdr.autofetch", "true"]);
+    const local = { scope: "repo", commonDir: engine.git.get(a).common, previous: null, at: 1 };
+    await change(local, [a, linked]);
+    assert.deepEqual(all.map((path) => engine.configKnown.get(path).autofetch), [true, false, true]);
+    await change({ ...local }, []);
+    await change({ scope: "all", commonDir: null, previous: 1, at: 2 }, all);
+    await change({ ...local, previous: 3, at: 4 }, all);
+    await change(5, all);
+    await change({ ...local, previous: 5, at: 6, commonDir: "" }, all);
+    engine.refreshGit([a], cx);
+    app.requests["repo-git.changed"] = { ...local, previous: 6, at: 7 };
+    engine.followConfigChange(cx);
+    await cx.settle();
+    assert.deepEqual(calls.filter(([, command]) => command === "status"), [[a, "status"]], "a config update keeps the pending full scan");
+    assert.deepEqual(calls.filter(([, command]) => command === "config").sort(), [[a, "config"], [linked, "config"]]);
+  });
+}));
+
+// Hold the initial scan after Git read the refs, before the sidebar can
+// publish the checkout or watch its repo. Commands use their own context.
+async function duringFirstScan(engine, paths, operation) {
+  const { exec } = globalThis.herdrStandIn, scan = context();
+  const waiting = new Set(paths), ready = Promise.withResolvers(), release = Promise.withResolvers();
+  engine.refreshDue([], scan);
+  await withStandIn("exec", async (cmd, args, opts) => {
+    const result = await exec(cmd, args, opts);
+    if (args.includes("for-each-ref") && waiting.delete(opts.cwd) && !waiting.size) ready.resolve();
+    if (args.includes("status") && args.includes("--untracked-files=no")) await release.promise;
+    return result;
+  }, async () => {
+    engine.refreshDue(paths, scan);
+    await ready.promise;
+    try {
+      await operation();
+    } finally {
+      release.resolve();
+      await scan.settle();
+    }
+  });
+}
+
+await testAsync("a palette fetch during the first scan updates the upstream count immediately", () => engineRepos(async ({ a, b, git, commit, engine, cx, view }) => {
+  commit(b, "upstream");
+  git(b, ["push", "-q"]);
+  Object.assign(view, sidebar([agent("here", a, { active: true })]));
+  await duringFirstScan(engine, [a], async () => {
+    engine.gitCommand("git-fetch", cx);
+    await cx.settle();
+    assert.equal(app.notes.at(-1)?.level, "success");
+  });
+  assert.equal(engine.git.get(a).behind, 1);
+}));
+
+await testAsync("a Git action does not reopen a row removed while it ran", () => engineRepos(async ({ a, write, engine, cx }) => {
+  const { exec } = globalThis.herdrStandIn;
+  write(a, "to stash");
+  await withStandIn("exec", (cmd, args, opts) => {
+    if (args.includes("stash") && args.includes("push")) engine.refreshDue([], cx);
+    return exec(cmd, args, opts);
+  }, async () => {
+    await engine.request("stash", a, cx);
+    await cx.settle();
+    assert.equal(engine.git.has(a), false);
+    assert.equal(engine.configKnown.has(a), false);
+  });
+}));
+
+await testAsync("a closing sidebar drops a pending config read and the refs it belongs to", () => engineRepos(async ({ a, engine, cx }) => {
+  const { exec } = globalThis.herdrStandIn, before = engine.git.get(a);
+  const ready = Promise.withResolvers(), config = Promise.withResolvers();
+  await withStandIn("exec", (cmd, args, opts) => {
+    if (!args.includes("config")) return exec(cmd, args, opts);
+    ready.resolve();
+    return config.promise;
+  }, async () => {
+    engine.refreshGit([a], cx);
+    await ready.promise;
+    engine.close();
+    config.resolve({ code: 0, stdout: "herdr.autofetch\ntrue\0" });
+    await cx.settle();
+    assert.notEqual(engine.configKnown.get(a)?.autofetch, true);
+    assert.ok(!engine.git.has(a) || engine.git.get(a) === before);
+  });
+}));
 
 await testAsync("a closing sidebar protects a running commit until its timeout and cannot release the next copy's lock", () => engineRepos(async ({ a, git, write, engine, cx, view }) => {
   const panel = Object.assign(panelOf(), { engine });
@@ -3878,6 +4479,43 @@ await testAsync("Stash and Pop run in the checkout, and Pop refuses a stash that
   assert.deepEqual(toasts(), ["Can't pop stash in a: newest stash is from feat"], "a fresh check finds the sibling's stash on top");
 }));
 
+await testAsync("only issued confirmation IDs count, and replay after eviction cannot consume the next answer", () => engineRepos(async ({ a, git, write, engine, cx, view }) => {
+  view.items = [working(a)];
+  write(a, "mine");
+  await engine.request("stash", a, cx);
+  const first = answer(app.overlays[0]);
+  engine.gitCommand(first.replace(/1-confirmed$/, "2-confirmed"), cx);
+  assert.deepEqual(app.notes, [], "an unissued answer cannot reserve a future ID");
+  await engine.request("stash", a, cx);
+  engine.gitCommand(answer(app.overlays[1]), cx);
+  await cx.settle();
+  const stashes = () => git(a, ["stash", "list"]).split("\n").filter(Boolean);
+  assert.equal(stashes().length, 1);
+  for (let i = 0; i < 100; i++) engine.confirmation("stash");
+  app.notes = [];
+  engine.gitCommand(first, cx);
+  engine.gitCommand(answer(app.overlays[1]), cx);
+  await cx.settle();
+  assert.deepEqual(app.notes, [], "both discarded and consumed answers stay quiet");
+  assert.equal(stashes().length, 1);
+}));
+
+await testAsync("worktree notification actions are bounded, one-shot and expire even between timer ticks", async () => {
+  const opened = [], engine = new GitEngine(null, null, (props) => opened.push(props.branch)), cx = context();
+  const commands = Array.from({ length: 100 }, (_, i) => engine.actionsCommand({ branch: "topic-" + i }, main));
+  engine.worktreeCommand(commands[0], cx);
+  engine.worktreeCommand(commands.at(-1), cx);
+  engine.worktreeCommand(commands.at(-1), cx);
+  const now = Date.now;
+  try {
+    Date.now = () => now() + 61_000;
+    engine.worktreeCommand(commands.at(-2), cx);
+  } finally {
+    Date.now = now;
+  }
+  assert.deepEqual(opened, ["topic-99"]);
+});
+
 await testAsync("a confirm answered after its window runs nothing and says so", () => engineRepos(async ({ a, b, git, commit, engine, cx, view }) => {
   commit(b, "2");
   git(b, ["push", "-q"]);
@@ -3939,22 +4577,32 @@ await testAsync("a git action and the sync's check read no git status, which onl
   });
 }));
 
-await testAsync("the git folder watch ignores fsmonitor's cookies, which each git status writes", () => engineRepos(async ({ a, engine, cx }) => {
-  const common = engine.git.get(a).common;
-  const batches = [[`${common}/fsmonitor--daemon/cookies/4242-1`], [`${common}/refs/heads/main`]];
+async function changeGitFolder(engine, cx, common, paths) {
+  const batches = paths.map((path) => [`${common}/${path}`]);
   const watch = () => {
     const next = batches.shift();
     const pending = next ? Promise.resolve(next) : Promise.reject(new Error("no watch here"));
     pending.catch(() => {});
     return Object.assign(pending, { cancel() {} });
   };
-  const reads = [];
-  engine.refreshGit = (paths) => reads.push(paths);
   await withStandIn("watchFolder", watch, async () => {
     engine.watch(common, cx);
     await cx.settle();
   });
-  assert.deepEqual(reads, [[a]], "only the ref change reads the checkout again");
+}
+
+await testAsync("the git folder watch ignores fsmonitor cookies and merges a burst of ref changes", () => engineRepos(async ({ a, engine, cx }) => {
+  const { exec } = globalThis.herdrStandIn;
+  const common = engine.git.get(a).common, reads = [];
+  await withStandIn("exec", (cmd, args, opts) => {
+    if (args.includes("--git-common-dir")) reads.push(opts.cwd);
+    return exec(cmd, args, opts);
+  }, async () => {
+    await changeGitFolder(engine, cx, common, ["fsmonitor--daemon/cookies/4242-1"]);
+    assert.deepEqual(reads, []);
+    await changeGitFolder(engine, cx, common, ["HEAD", "refs/heads/main", "index"]);
+    assert.deepEqual(reads, [a]);
+  });
 }));
 
 await testAsync("Copy repo path copies the main worktree, never a linked one", () => engineRepos(async ({ a, dir, git, engine, cx }) => {
@@ -4044,6 +4692,39 @@ function confirmFinish(engine, cx, action, branch, overlay = app.overlays.at(-1)
   return command;
 }
 
+await testAsync("a palette commit during the first scan refreshes the root and selected subfolder", () => engineRepos(async ({ a, git, write, engine, cx }) => {
+  const cwd = join(a, "src");
+  mkdirSync(cwd);
+  write(a, "2");
+  git(a, ["add", "f"]);
+  const here = space("a", [[{ cwd, branch: "main", focused: true }]], { active: true });
+  await duringFirstScan(engine, [a, cwd], () => withSpaces([here], [], async () => {
+    engine.finishCommand("finish-current", cx);
+    await cx.settle();
+    confirmFinish(engine, cx, "staged");
+    await cx.settle();
+    assert.equal(app.notes.at(-1).level, "success");
+  }));
+  assert.deepEqual([a, cwd].map((path) => engine.git.get(path).ahead), [1, 1]);
+}));
+
+await testAsync("an evicted Finish answer clears only its own message and cannot commit", () => engineRepos(async ({ a, git, write, engine, cx }) => {
+  write(a, "2");
+  git(a, ["add", "f"]);
+  await engine.openFinish({ folder: a, branch: "main", git: engine.git.get(a) });
+  const command = answer(app.overlays.at(-1));
+  for (let i = 0; i < 64; i++) engine.confirmation("stash");
+  const other = new GitEngine();
+  const payload = { command, action: "staged", message: "private" };
+  app.requests["repo-spaces.finish"] = payload;
+  other.gitCommand(command, cx);
+  assert.equal(app.requests["repo-spaces.finish"], payload, "another sidebar leaves the answer for its owner");
+  confirmFinish(engine, cx, "staged");
+  await cx.settle();
+  assert.equal(git(a, ["show", "HEAD:f"]), "1\n");
+  assert.deepEqual(app.notes, []);
+}));
+
 await testAsync("the tab and palette use only the active local checkout, including a subfolder", () => engineRepos(async ({ a, b, git, engine, cx, write }) => {
   const cwd = join(a, "src");
   mkdirSync(cwd);
@@ -4126,6 +4807,41 @@ await testAsync("the menu commits staged files only once, under the Git locks, w
   assert.equal(app.notes.at(-1).level, "success");
   assert.match(app.notes.at(-1).title, /main/);
   assert.doesNotMatch(readFileSync(join(dir, ".local/state/herdr-app/repo-git.log"), "utf8"), /private title|remote\.git/);
+}));
+
+await testAsync("the idle timer frees abandoned Finish reviews and notifications, and an expired receipt cannot open output", () => engineRepos(async ({ a, git, write, engine, cx }) => {
+  write(a, "2");
+  git(a, ["add", "f"]);
+  const selected = { folder: a, branch: "main", git: engine.git.get(a) };
+  await engine.openFinish(selected);
+  confirmFinish(engine, cx, "staged");
+  await cx.settle();
+  const receipt = app.notes.at(-1).action.name.slice("repo-spaces.".length);
+  write(a, "3");
+  await engine.openFinish(selected);
+  const review = app.overlays.at(-1);
+  const unused = engine.actionsCommand({ branch: "topic" }, a);
+  const now = Date.now;
+  try {
+    Date.now = () => now() + 61_000;
+    const count = app.overlays.length;
+    engine.gitCommand(receipt, cx);
+    assert.equal(app.overlays.length, count);
+    engine.expireCommands();
+    assert.ok(engine.pending);
+    assert.equal(engine.notifications.size, 0);
+    Date.now = () => review.props.expires;
+    engine.expireCommands();
+    assert.equal(engine.pending, null);
+  } finally {
+    Date.now = now;
+  }
+  engine.worktreeCommand(unused, cx);
+  assert.deepEqual(app.starts, []);
+  confirmFinish(engine, cx, "push", undefined, review);
+  await cx.settle();
+  assert.match(app.notes.at(-1).title, /expired/i);
+  assert.equal(git(a, ["show", "HEAD:f"]), "2\n");
 }));
 
 await testAsync("a stale, busy or agent-owned checkout never commits or pushes", () => engineRepos(async ({ a, git, write, engine, cx, view }) => {
@@ -4610,6 +5326,17 @@ await withWt("a late hook approval always reopens the worktree for a fresh loss 
   note = app.notes.at(-1);
   assert.match(note.action.name, /^repo-spaces\.worktree-actions-/, "an accepted -D reopens too");
   assert.equal(logged().filter((l) => l.argv.includes("-f") || l.argv.includes("-D")).length, 2, "wt got them, the toast never does");
+});
+
+await withWt("a remote delete during the first scan updates the known worktree paths", async ({ a, dir, git, engine, worktree, head, removal, run }) => {
+  const path = worktree("feat/merged");
+  git(path, ["push", "-qu", "origin", "feat/merged"]);
+  git(a, ["branch", "--set-upstream-to=origin/feat/merged", "main"]);
+  writeFileSync(join(dir, "prs.json"), "[]");
+  const req = removal("feat/merged", path, { action: "delete-remote", seen: { remoteHead: head("feat/merged"), repo: "demo/atlas" } });
+  await duringFirstScan(engine, [a, path], () => withGithubRemote(dir, () => run(req)));
+  assert.equal(app.notes.at(-1).level, "success");
+  assert.deepEqual([a, path].map((p) => engine.git.get(p).gone), [true, true]);
 });
 
 await withWt("a remote delete refuses unknown, mismatched, multiple and changed push destinations", async ({ a, dir, git, removal, logged, run }) => {

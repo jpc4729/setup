@@ -11,6 +11,7 @@ import { Popup } from "gpui-base";
 
 /** @import { Color, Context, Element, FocusHandle, KeyEvent } from "gpui-kit" */
 /** @typedef {(cx: Context) => void} RowAction */
+/** @typedef {{activate: RowAction, menu?: RowAction, fold?: (folded: boolean, cx: Context) => void}} RowKeys */
 
 // A row's focus ring is a 1 px border, clear until the row has the keyboard.
 // Each row takes it off its padding, so its lanes stay where they were.
@@ -195,11 +196,11 @@ export class RowFocus {
   /**
    * @param {Element} row
    * @param {string} id
-   * @param {{ activate: RowAction, menu?: RowAction, fold?: (folded: boolean, cx: Context) => void }} actions
+   * @param {RowKeys} actions
    * @param {Record<string, Color>} t
    * @param {string} [tip]
    */
-  focusable(row, id, { activate, menu = null, fold = null }, t, tip) {
+  focusable(row, id, actions, t, tip) {
     const handle = this.handle(id);
     // Herdr's tooltip is pointer-only. Anchor the same text beside the row
     // without moving focus, taking a tab stop or changing the row's width.
@@ -210,10 +211,17 @@ export class RowFocus {
       row = row.relative().child(div().absolute().right(0).bottom(0)
         .child(Popup.new(`details-${id}`, div().size(1)).anchor("top_left").content(detail)));
     }
-    return row.when(Boolean(handle), (el) => el.track_focus(handle)).tab_index(0)
+    return this.tabStop(row, handle, actions)
       .border_1().border_color(NO_RING).focus((s) => s.border_color(this.keyboard ? t.accent : NO_RING))
       .on_mouse_down("left", (_e, cx) => this.pointerPressed(id, cx))
-      .on_mouse_down("right", (_e, cx) => this.pointerPressed(id, cx))
+      .on_mouse_down("right", (_e, cx) => this.pointerPressed(id, cx));
+  }
+
+  // Preserve native traversal and immediate keyboard activation even if the
+  // scroll area has not repainted the newly focused row yet.
+  /** @param {Element} row @param {FocusHandle} handle @param {RowKeys} actions */
+  tabStop(row, handle, { activate, menu, fold }) {
+    return row.when(Boolean(handle), (el) => el.track_focus(handle)).tab_index(0)
       .on_key_down((e, cx) => {
         if (!handle?.is_focused()) return;
         // An arrow goes on to the list too, which shows the ring after it.

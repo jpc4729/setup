@@ -14,15 +14,17 @@ import {
   mainWorktree, srcRepo,
 } from "./git-state.js";
 import {
-  absolute, checkStash, commitsIn, dirtyOf, failedCommand, factsOf, gitOf, headOf, runGit, settled, tilde, warnToast,
+  absolute, checkStash, commitsIn, failedCommand, factsOf, gitOf, headOf, runGit, settled, tilde, warnToast,
   worktreeRoot, writeLog, GH_TIMEOUT, GIT_TIMEOUT, NET_TIMEOUT,
 } from "./git-io.js";
+import { GitReads, readStatus } from "./git-reads.js";
 import { worktreeList, worktreeRequestError, worktreeLabel } from "./worktree.js";
 import { Refusal, worktreePlan, checkApproval, removeWorktree, cleanup, deleteRemote } from "./worktree-run.js";
 
 /** @import { Context } from "gpui-kit" */
 /** @import { FinishRequest, Snapshot } from "./finish.js" */
 /** @import { FolderWatch, OverlaySpec, SpaceInfo } from "herdr" */
+/** @import { ReadKind, Scan } from "./git-reads.js" */
 /** @import { Config, Facts, Failure, Git, LogEntry, Operation } from "./git-state.js" */
 /** @import { Item, LiveAgent, Sidebar } from "./model.js" */
 /** @import { PrCache } from "./prs.js" */
@@ -32,16 +34,9 @@ import { Refusal, worktreePlan, checkApproval, removeWorktree, cleanup, deleteRe
 /** @typedef {{folder: string, branch: string, root?: string, active?: boolean, git?: Git}} Selection */
 /** @typedef {Cleanup | WorktreeRequest} Request */
 /** @typedef {{step: string, repo: string, path: string, worktree?: string, branch?: string}} StartProps */
-/** @typedef {{command: string, op: string, path: string, at: number, git: Git, stashSha: string}} Confirmation */
+/** @typedef {{command: string, op: string, path: string, expires: number, git: Git, stashSha: string}} Confirmation */
 /** @typedef {{command: string, op: "finish", expires: number, source: Snapshot, selected: Selection}} Review */
-/** @typedef {{path: string, repo: string, expires: number, pr?: {repo: string, number: string}}} Receipt */
-
-// Checkouts read together, as in the shipped spaces mod: all at once, a few
-// hundred would run out of the app's open files.
-const GIT_AT_ONCE = 6;
-// With the window in front, a checkout's refs are read again this long after
-// the last read, for changes that its repo's watch missed.
-const GIT_FALLBACK = 60_000;
+/** @typedef {{path: string, repo: string, pr?: {repo: string, number: string}}} Receipt */
 
 // The commit may move during a pull, but its checkout and destination must not.
 /** @param {Git} a @param {Git} b */
@@ -62,6 +57,7 @@ export const AUTOFETCH_TICK = 15_000;
 const LOCAL_TIMEOUT = 60_000;
 // A confirm answered later than this after it opened runs nothing and says so.
 const CONFIRM_TTL = 60_000;
+const MAX_COMMANDS = 64;
 const TAB_TTL = 5_000;
 const REVIEW_TTL = 10 * 60_000; // time to review paths and compose a message
 const FINISH_KEY = "repo-spaces.finish";
@@ -185,15 +181,9 @@ export class GitEngine {
     this.staleAt = Infinity; // when a shown checkout's git is due again
     /** @type {Map<string, Git>} */
     this.git = new Map(); // each local place's path to its gitState with `common`, its repo's git folder; null for no repo
-    /** @type {Map<string, number>} */
-    this.gitAt = new Map(); // each local place's path to when its git read last started
-    /** @type {Set<string>} */
-    this.gitUnsure = new Set(); // the paths whose last read git did not answer, read again later
+    this.reads = new GitReads(this.readGit.bind(this));
     /** @type {PrCache} */
     this.prs = new Map(); // GitHub repo to its latest list of open PRs
-    /** @type {Set<string>} */
-    this.gitQueue = new Set(); // the paths to read next
-    this.gitReading = false; // whether refreshGit's loop runs
     /** @type {Map<string, FolderWatch>} */
     this.watching = new Map(); // each watched repo's git folder to its pending watch
     this.owner = { expires: Infinity };
@@ -223,17 +213,15 @@ export class GitEngine {
     this.config = new Map(); // each checkout path to its last read of git config: { at, pending }
     /** @type {Map<string, Config>} */
     this.configKnown = new Map(); // each checkout path to its loaded repoConfig
-    this.configStamp = shared("repo-git.changed"); // the repo-git dialog's last write, which reads every checkout again
+    this.configStamp = shared("repo-git.changed");
     this.logging = Promise.resolve(); // the last log write, which the next one waits for
     /** @type {Confirmation | Review} */
     this.pending = null; // the operation and target of the most recent confirmation
     this.confirmId = 0;
     /** @type {Set<string>} */
-    this.answered = new Set(); // the confirm answers this copy handled, so a second delivery stays quiet
-    /** @type {Map<string, StartProps>} */
-    this.actionsLater = new Map(); // each toast action's command to the popup props that it opens
-    /** @type {Map<string, Receipt>} */
-    this.receipts = new Map(); // a finish toast opens its own PR or output, even after a new action
+    this.confirmations = new Set(); // unanswered commands, including recent ones replaced by another prompt
+    /** @type {Map<string, {expires: number, target: StartProps | Receipt}>} */
+    this.notifications = new Map(); // a toast opens its own worktree, PR or output once
     // Every shown copy of the sidebar gets each answer, so a confirm's command
     // names the copy that opened it.
     this.copyId = Math.random().toString(36).slice(2, 8);
@@ -243,22 +231,22 @@ export class GitEngine {
   // closed copy's locks expire, after even its longest command must be done.
   close() {
     this.owner.expires = Date.now() + Math.max(GIT_TIMEOUT, ...[...this.running].map((cmd) => cmd.timeout));
+    this.pending = null;
+    this.confirmations.clear();
+    this.notifications.clear();
+    this.reads.close();
+    this.config.clear();
+    for (const watch of this.watching.values()) watch.cancel();
+    this.watching.clear();
   }
 
-  // Starts the git reads of the local places at `paths` that are due: new
-  // ones, and with the window in front, those not read for GIT_FALLBACK. Forgets
-  // the other places and stops watching the repos that none of them is in.
-  // Never in `herdr-app check`.
+  // Forget closed checkouts and stop watching repos without a shown checkout.
   /** @param {string[]} paths @param {Context} cx */
   refreshDue(paths, cx) {
     this.staleAt = Infinity;
     if (checking()) return;
     const shown = new Set(paths);
-    for (const path of this.gitAt.keys()) if (!shown.has(path)) {
-      this.git.delete(path);
-      this.gitAt.delete(path);
-      this.gitUnsure.delete(path);
-    }
+    for (const path of this.git.keys()) if (!shown.has(path)) this.git.delete(path);
     const repos = new Set([...this.git.values()].filter(Boolean).map((g) => g.common));
     for (const [common, pending] of this.watching) if (!repos.has(common)) {
       this.watching.delete(common);
@@ -268,52 +256,37 @@ export class GitEngine {
     for (const path of this.config.keys()) if (!shown.has(path)) this.config.delete(path);
     for (const path of this.configKnown.keys()) if (!shown.has(path)) this.configKnown.delete(path);
     for (const path of this.failed.keys()) if (!shown.has(path)) this.failed.delete(path);
-    const now = Date.now();
-    const { active: front, visible } = window();
-    const due = [];
-    for (const path of paths) {
-      if (!this.gitAt.has(path)) { due.push(path); continue; }
-      if (!front || !(this.git.get(path) || this.gitUnsure.has(path))) continue;
-      const next = this.gitAt.get(path) + GIT_FALLBACK;
-      if (now >= next) due.push(path);
-      else this.staleAt = Math.min(this.staleAt, next);
-    }
-    if (due.length) this.refreshGit(due, cx);
-    this.staleAt = Math.min(this.staleAt, refreshPrs(this.prs, this.git, front && visible, cx));
+    const { active, visible } = window();
+    const front = active && visible;
+    this.staleAt = Math.min(this.reads.due(shown, front, cx), refreshPrs(this.prs, this.git, front, cx));
   }
 
-  // The repo-git dialog changed git config: a read of each checkout reads
-  // its repo's config again.
+  // Only a consecutive repo stamp can narrow a refresh. A global write,
+  // missed render or older dialog may have changed every checkout's config.
   /** @param {Context} cx */
   followConfigChange(cx) {
-    const configStamp = shared("repo-git.changed");
-    if (!checking() && configStamp !== this.configStamp) {
-      this.configStamp = configStamp;
-      this.config.clear();
-      this.configKnown.clear();
-      this.refreshGit([...this.git.keys()], cx);
+    const stamp = shared("repo-git.changed"), last = this.configStamp;
+    if (checking() || JSON.stringify(stamp) === JSON.stringify(last)) return;
+    this.configStamp = stamp;
+    const previous = last && typeof last === "object" && "at" in last ? last.at : last ?? null;
+    const common = stamp && typeof stamp === "object" && "scope" in stamp && stamp.scope === "repo"
+      && "previous" in stamp && stamp.previous === previous && "at" in stamp && Number.isSafeInteger(stamp.at)
+      && "commonDir" in stamp && typeof stamp.commonDir === "string" && stamp.commonDir.startsWith("/") ? stamp.commonDir : null;
+    const paths = [];
+    for (const path of this.reads.scans.keys()) {
+      const git = this.git.get(path);
+      if (git && common && git.common !== common) continue;
+      if (!git && !this.config.has(path)) continue;
+      this.config.delete(path);
+      this.configKnown.delete(path);
+      paths.push(path);
     }
+    this.reads.queue(paths, "config", cx);
   }
 
-  // Reads GIT_AT_ONCE checkouts at a time, each once however often it was
-  // asked for meanwhile, as in the shipped spaces mod.
   /** @param {string[]} paths @param {Context} cx */
   refreshGit(paths, cx) {
-    for (const path of paths) this.gitQueue.add(path);
-    if (this.gitReading) return;
-    this.gitReading = true;
-    cx.spawn(async (cx) => {
-      while (this.gitQueue.size) {
-        const list = [...this.gitQueue];
-        this.gitQueue.clear();
-        let next = 0;
-        await Promise.all(Array.from({ length: Math.min(GIT_AT_ONCE, list.length) }, async () => {
-          while (next < list.length) await this.readGit(list[next++], cx);
-        }));
-      }
-      this.gitReading = false;
-      cx.notify();
-    });
+    this.reads.queue(paths, "explicit", cx);
   }
 
   // One place's branch, upstream and counts, from local refs only, with
@@ -321,21 +294,23 @@ export class GitEngine {
   // then a watch on its repo's git folder. A place that went or was read again
   // meanwhile drops this result. On undefined, git did not answer: the place
   // keeps what it showed and is read again later.
-  /** @param {string} path @param {Context} cx */
-  async readGit(path, cx) {
+  /** @param {string} path @param {Scan} scan @param {ReadKind} kind @param {Context} cx */
+  async readGit(path, scan, kind, cx) {
+    if (kind === "config") {
+      if (this.git.get(path)) await this.configOf(path);
+      return;
+    }
     const at = Date.now();
-    this.gitAt.set(path, at);
     /** @type {Git} */
     let git;
     try {
-      const [state, dirty] = await settled([gitOf(path), dirtyOf(path).catch(/** @returns {null} */ () => null)]);
+      const [state, dirty] = await settled([gitOf(path), readStatus(path, scan, this.git.get(path)?.dirty, kind === "explicit")]);
       git = state && { ...state, dirty };
     } catch {
       // git could not start, as in a deleted folder.
     }
-    if (this.gitAt.get(path) !== at) return;
+    if (this.reads.scans.get(path) !== scan) return;
     if (git === undefined) {
-      this.gitUnsure.add(path);
       const previous = this.git.get(path);
       if (previous) previous.prTarget = null;
       return;
@@ -345,14 +320,14 @@ export class GitEngine {
     if (git) {
       const [target] = await Promise.all([prTarget(git, path), this.configOf(path, at)]);
       git.prTarget = target;
-      if (this.gitAt.get(path) !== at) return;
+      if (this.reads.scans.get(path) !== scan) return;
     }
-    this.gitUnsure.delete(path);
     this.git.set(path, git);
     const failed = failureAfterRead(this.failed.get(path), git, at);
     if (failed) this.failed.set(path, failed);
     else this.failed.delete(path);
     if (git) this.watch(git.common, cx);
+    else scan.next = Infinity; // Only Git's definite "not a repo" stops polling.
   }
 
   // Fetches, commits and branch switches in any checkout of a repo change its
@@ -373,7 +348,7 @@ export class GitEngine {
           if (!fsmonitorOnly(changed)) {
             const paths = this.checkoutsOf(common);
             if (!paths.length) break;
-            this.refreshGit(paths, cx);
+            this.reads.watch(paths, cx);
           }
           current = watchFolder(common);
           this.watching.set(common, current);
@@ -387,6 +362,15 @@ export class GitEngine {
   /** @param {string} common */
   checkoutsOf(common) {
     return [...this.git].filter(([, g]) => g?.common === common).map(([path]) => path);
+  }
+
+  // An operation can finish before the first scan publishes its repo.
+  // Include paths the operation knows, as long as the sidebar still shows them.
+  /** @param {string} common @param {Context} cx @param {...string} known */
+  refreshRepo(common, cx, ...known) {
+    const paths = this.checkoutsOf(common);
+    for (const path of known) if (this.reads.scans.has(path)) paths.push(path);
+    this.refreshGit(paths, cx);
   }
 
   // Effective config can differ between worktrees. Reuse a read for this
@@ -447,7 +431,7 @@ export class GitEngine {
     } else if (!auto) {
       notify({ title: doneToast("fetch", label), level: "success" });
     }
-    this.refreshGit(this.checkoutsOf(common), cx);
+    this.refreshRepo(common, cx, path);
     cx.notify();
   }
 
@@ -574,7 +558,7 @@ export class GitEngine {
       await this.refuseWorking(source.path, source.gitDir);
       checkFinishTarget(selected, source);
       this.checkFinishLocks(source);
-      const command = `finish-${this.copyId}${++this.confirmId}-confirmed`;
+      const command = this.confirmation("finish");
       const expires = Date.now() + REVIEW_TTL;
       this.pending = { op: "finish", command, expires, source, selected };
       // Do not send the effective remote URL, blob IDs or index to the dialog.
@@ -605,7 +589,6 @@ export class GitEngine {
     const repo = repoLabel(path, common, home());
     const receipt = "git-receipt-" + command.split("-")[1];
     const action = { name: "repo-spaces." + receipt };
-    for (const [key, item] of this.receipts) if (item.expires < started) this.receipts.delete(key);
     /** @type {string} */
     let toast;
     /** @param {string} title */
@@ -633,14 +616,14 @@ export class GitEngine {
       this.failed.delete(selected.folder);
       log(0, title + "\n" + body);
       const pr = result.url ? { repo: source.repo, number: result.url.split("/").pop() } : null;
-      this.receipts.set(receipt, { path, repo, pr, expires: Date.now() + CONFIRM_TTL });
+      this.rememberAction(receipt, { path, repo, pr });
       notify({ title, body, level: "success", timeout: 10_000, action });
     } catch (e) {
       const title = `Stopped on ${source.branch}`;
       const body = errorText(e).replace(/(?:https?|ssh|git):\/\/\S+/gi, "[remote]");
       this.noteFailure(path, common);
       log(1, [lock.progress, e instanceof Error && "recovery" in e && e.recovery].filter(Boolean).join("\n"));
-      this.receipts.set(receipt, { path, repo, expires: Date.now() + CONFIRM_TTL });
+      this.rememberAction(receipt, { path, repo });
       notify({ title, body, level: "error", timeout: 15_000, action });
     } finally {
       this.net.delete(common);
@@ -648,7 +631,7 @@ export class GitEngine {
       this.stashing.delete(common);
       if (toast) closeOverlay(toast);
       this.done(selected.folder, cx);
-      this.refreshGit(this.checkoutsOf(common), cx);
+      this.refreshRepo(common, cx, path, selected.folder);
       cx.notify();
     }
   }
@@ -721,7 +704,7 @@ export class GitEngine {
     if (!git) return warn(git === null ? "This folder is not in a git repo." : "Git did not answer.");
     if (name === "abort" && selected.git && selected.git.conflict?.op !== git.conflict?.op) return warn("The stopped operation changed. Open the git menu again.");
     if (selected.git && !sameTarget(selected.git, git)) return warn("The checkout, branch or upstream changed. Try again.");
-    const config = await this.configOf(path, Date.now());
+    const config = await this.configOf(path, Infinity);
     /** @type {Facts} */
     let facts = null;
     /** @type {LiveAgent[]} */
@@ -749,8 +732,8 @@ export class GitEngine {
     }
     const op = name === "abort" ? `abort-${git.conflict.op}` : name;
     if (agents.length || (ALWAYS_ASKS.has(name) && !selected.command)) {
-      const command = `${name}-${this.copyId}${++this.confirmId}-confirmed`;
-      this.pending = { op: name, path, command, at: Date.now(), git, stashSha: facts?.stashSha };
+      const command = this.confirmation(name);
+      this.pending = { op: name, path, command, expires: Date.now() + CONFIRM_TTL, git, stashSha: facts?.stashSha };
       const text = confirmText(op, { label, shownPath: tilde(path), git, config, agents });
       const height = CONFIRM_HEIGHT + CONFIRM_LINE * text.lines.length;
       this.showOverlay({ mod: "repo-confirm", kind: "dialog", width: 460, height, props: { ...text, command: { name: `repo-spaces.${command}` } } });
@@ -824,37 +807,62 @@ export class GitEngine {
       this.toastFailure(step.startsWith("abort") ? "abort" : step, label, error);
     }
     this.done(path, cx);
-    this.refreshGit([path, ...this.checkoutsOf(common)], cx);
+    this.refreshRepo(common, cx, path);
     cx.notify();
+  }
+
+  // Remember only issued, unanswered IDs. Forgetting one cannot let it run again.
+  /** @param {string} name */
+  confirmation(name) {
+    const command = `${name}-${this.copyId}${++this.confirmId}-confirmed`;
+    this.confirmations.add(command);
+    if (this.confirmations.size > MAX_COMMANDS) this.confirmations.delete(this.confirmations.keys().next().value);
+    return command;
+  }
+
+  /** @param {string} command @param {StartProps | Receipt} target */
+  rememberAction(command, target) {
+    this.notifications.set(command, { target, expires: Date.now() + CONFIRM_TTL });
+    if (this.notifications.size > MAX_COMMANDS) this.notifications.delete(this.notifications.keys().next().value);
+  }
+
+  /** @param {string} command */
+  takeAction(command) {
+    const item = this.notifications.get(command);
+    this.notifications.delete(command);
+    return item && Date.now() < item.expires ? item.target : null;
+  }
+
+  // Drop the private review snapshot even if the dialog closed without an answer.
+  expireCommands() {
+    const now = Date.now();
+    if (this.pending && now >= this.pending.expires) this.pending = null;
+    for (const [key, item] of this.notifications) if (now >= item.expires) this.notifications.delete(key);
   }
 
   // A palette command or a confirm's answer: git-<action> acts on the shown
   // session's checkout, git-output on the last failed one for a while after
   // its toast. A confirm's answer applies only to the latest prompt, once, and
-  // within CONFIRM_TTL; any other answer runs nothing and says so, but one
-  // this copy already handled, which it ignores.
+  // before it expires. A replaced or expired prompt warns once.
   /** @param {string} command @param {Context} cx */
   gitCommand(command, cx) {
     if (command.startsWith("git-receipt-")) {
-      const item = this.receipts.get(command);
-      if (!item) return;
-      this.receipts.delete(command);
+      const item = this.takeAction(command);
+      if (!item || "step" in item) return;
       if (item.pr) cx.spawn(() => this.browsePr(item.path, item.pr));
       else this.openGit("output", item.repo, item.path);
       return;
     }
     if (command.endsWith("-confirmed")) {
-      const p = this.pending;
-      // Another copy of the sidebar, or this one before a reload, opened
-      // that prompt; this copy leaves it alone.
-      if (!command.split("-").at(-2).startsWith(this.copyId) || this.answered.has(command)) return;
-      this.answered.add(command);
-      const finish = command.startsWith("finish-") ? /** @type {FinishRequest & {command: string}} */ (shared(FINISH_KEY)) : null;
+      // The owning copy must clear the private message even after ID eviction.
+      const finish = command.startsWith(`finish-${this.copyId}`) ? /** @type {FinishRequest & {command: string}} */ (shared(FINISH_KEY)) : null;
       if (finish?.command === command) setShared(FINISH_KEY, null);
+      if (!this.confirmations.delete(command)) return;
+      const p = this.pending;
       // A newer confirm replaced that prompt.
       if (command !== p?.command) return warnToast(EXPIRED);
       this.pending = null;
-      if (Date.now() >= ("expires" in p ? p.expires : p.at + CONFIRM_TTL)) warnToast(EXPIRED);
+      if (Date.now() >= p.expires) warnToast(EXPIRED);
       else if ("source" in p) {
         if (finish?.command !== command || !["staged", "push", "pr"].includes(finish.action)) return warnToast(EXPIRED);
         const { source, selected } = p;
@@ -889,8 +897,8 @@ export class GitEngine {
     if (command === "worktree-remove") return this.openShownActions(cx);
     if (command === "worktree-cleanup") return this.openShownCleanup(cx);
     if (command.startsWith("worktree-actions-")) {
-      const props = this.actionsLater.get(command);
-      if (props) this.openStart(props);
+      const props = this.takeAction(command);
+      if (props && "step" in props) this.openStart(props);
       return;
     }
     if (command !== `worktree-${this.copyId}`) return;
@@ -936,7 +944,7 @@ export class GitEngine {
   /** @param {WorktreeRequest} req @param {string} primary */
   actionsCommand(req, primary) {
     const command = `worktree-actions-${this.copyId}${++this.confirmId}`;
-    this.actionsLater.set(command, this.actionsProps(req, primary));
+    this.rememberAction(command, this.actionsProps(req, primary));
     return command;
   }
 
@@ -991,6 +999,7 @@ export class GitEngine {
    */
   async withWorktreeLock(op, plan, cx, run) {
     const { common, primary } = plan;
+    const paths = [primary];
     const busy = "another git operation runs in this repo";
     if (this.net.has(common) || this.stashing.has(common)) throw new Refusal(busy);
     /** @type {Operation} */
@@ -1000,6 +1009,7 @@ export class GitEngine {
       if (checkout.common !== common) throw new Refusal("the repository changed");
       if (checkout.gitDir && this.busy.has(checkout.gitDir)) throw new Refusal(busy);
       if (op === "cleanup" && checkout.closing.length) throw new Refusal("a session is open there");
+      if (checkout.target) paths.push(checkout.target.path);
       lock.gitDir = checkout.gitDir ?? undefined;
     };
     if ("gitDir" in plan) reserve(plan);
@@ -1009,7 +1019,7 @@ export class GitEngine {
       await run(reserve);
     } finally {
       this.net.delete(common);
-      this.refreshGit(this.checkoutsOf(common), cx);
+      this.refreshRepo(common, cx, ...paths);
       cx.notify();
     }
   }

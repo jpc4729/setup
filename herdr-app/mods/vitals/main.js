@@ -7,25 +7,13 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, layout, theme, window, checking } from "herdr";
+import { exec, layout, settings, theme, window, checking } from "herdr";
+import { SidebarWidth } from "./layout.js";
 import { SCRIPT, parse, parts, tip, form } from "./model.js";
 
 /** @import { Color, Context } from "gpui-kit" */
-/** @typedef {{id?: string, size?: {px?: number}, children?: LayoutNode[]}} LayoutNode */
 
 const EVERY = 5000;
-
-/** @param {LayoutNode} node @param {string} id @returns {LayoutNode | null} */
-function find(node, id) {
-  if (node?.id === id) return node;
-  for (const child of node?.children ?? []) {
-    const found = find(child, id);
-    if (found) return found;
-  }
-  return null;
-}
-
-const sidebarWidth = () => find(/** @type {LayoutNode} */ (layout()), "sidebar")?.size?.px ?? Infinity;
 
 // A part's use as a bar 14 px high, for the rail.
 /** @param {ReturnType<typeof parts>[number]} p @param {Record<string, Color>} t */
@@ -33,6 +21,8 @@ const bar = (p, t) => v_flex().w(4).h(14).flex_none().justify_end().rounded(2).o
   .child(div().w_full().h(Math.max(1, Math.round(14 * Math.min(1, p.use)))).bg(p.warn ? t.blocked : t.dim));
 
 export default class Vitals extends View {
+  sidebar = new SidebarWidth(layout, settings);
+
   /** @param {unknown} _props @param {Context} cx */
   init(_props, cx) {
     this.vitals = null;
@@ -66,8 +56,9 @@ export default class Vitals extends View {
 
   render() {
     const t = /** @type {Record<string, Color>} */ (theme());
-    const shape = form(sidebarWidth());
+    const shape = form(this.sidebar.read());
     const row = h_flex().id("vitals").size_full().items_center().text_size(11.5).text_color(t.dim)
+      .on_size_change(this.sidebar.measure)
       .when(shape === "bars", (el) => el.justify_center().gap(3))
       .when(shape !== "bars", (el) => el.px(16).gap(10).border_t(1).border_color(t.border));
     if (!this.vitals) return row.tooltip(this.error ?? "Reading CPU, RAM and disk").child(this.error ? "–" : "");

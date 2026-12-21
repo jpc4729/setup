@@ -21,10 +21,10 @@
 // name. ↑/↓ move, Enter picks, typing filters the repos and branches, Ctrl-S
 // pins or unpins a repo, ⌘K, a right-click or a row's "…" opens the actions
 // of a worktree or local branch, Esc goes back or closes. The branch list
-// shows each row's state from git, wt and gh, read after the list shows and
-// kept per repo in localStorage. A removal that loses work asks first in a
-// second step. The branch list's "Clean up N merged…" and the cleanup
-// step list wt's prune preview, checked unless skipped; Space unchecks, ⌘↵
+// shows each row's state from git, wt and gh as each read finishes.
+// A removal that loses work asks first in a second step. The branch list's
+// "Clean up N merged…" and the cleanup step list wt's prune preview,
+// checked unless skipped; Space unchecks, ⌘↵
 // sends one request for the checked ones. The lists and cursor rules are in model.js.
 
 import { View, div, svg, image } from "gpui-kit";
@@ -33,31 +33,20 @@ import { exec, run, props, closeOverlay, theme, home, knownAgents, checking, not
 import { overlaySize, START_SIZE } from "./popup.js";
 import {
   firstStep, enterAt, hasActions, targetsBranch, lineAt, listLines, startAt, keyHints, ACTIONS_KEY, RUN_KEY,
-  profiles, otherClaudeProfiles, claudeHome, repos, withPins, expandHome, choices, loadingText, failedText,
+  profiles, claudeHome, withPins, expandHome, choices, loadingText, failedText,
 } from "./model.js";
-import { stateHint, actionHints, mergedCount, branchError, worktreeFolder, newWorktreeArgs } from "./branches.js";
+import { stateHint, actionHints, mergedCount, mergedWithChanges, branchError, worktreeFolder, newWorktreeArgs } from "./branches.js";
 import {
   sessionsAt, sessionsIn, busyIn, gitLine, sessionsLine, submoduleText, tildePath, lossOf, lossText, worktreeRequest, cleanupRequest,
 } from "./actions.js";
-import {
-  branchesOf, actionFacts, cleanupFacts, primaryCheckout, repoDir, dropStale, openPr,
-  HINT_READS, cachedHints, keepHints, errorMessage, failure, readPrs,
-} from "./git.js";
+import { repoDir, dropStale, openPr, errorMessage } from "./git.js";
+import { loadStep, newHints, workbenchPath } from "./loading.js";
 
 /** @import { Color, Context, Element, KeyEvent, MouseButtonEvent, MouseMoveEvent } from "gpui-kit" */
-/** @import { StartProps, KnownAgent, Step, Lists, Row, ListLine, Target, BranchTarget, Repo, Usage, Profile, Profiles } from "./model.js" */
-/** @import { Hints, WorktreeChoice, Subject } from "./branches.js" */
+/** @import { StartProps, KnownAgent, Step, Lists, Row, ListLine, Target, Repo, Usage, Profile } from "./model.js" */
+/** @import { WorktreeChoice, Subject } from "./branches.js" */
 /** @import { ActionRow, Session, PendingLoss } from "./actions.js" */
 /** @typedef {Record<string, Color>} Theme */
-
-// Use the same installed executable for the lists and the sessions it starts.
-const workbenchPath = () => `${home()}/.local/bin/workbench`;
-/** @param {string} kind @param {string} [cwd] */
-async function workbenchList(kind, cwd) {
-  const r = await exec(workbenchPath(), ["--list", kind], { cwd });
-  if (r.code !== 0) throw new Error(failure(r, "workbench"));
-  return r.stdout;
-}
 
 /** @param {string} key */
 const repoName = (key) => key.split("/").pop();
@@ -162,8 +151,7 @@ export default class RepoStart extends View {
     this.engine = p.engine ?? null;
     /** @type {Step} */
     this.step = firstStep(p);
-    // A repo outside ~/.local/src has no owner/repo: its primary's path keys
-    // its hints and names it.
+    // A repo outside ~/.local/src has no owner/repo. Its path names it.
     const key = p.repo ?? (this.step === "actions" || this.step === "cleanup" ? p.path : null);
     this.repo = key ? { key, path: p.path } : null;
     // What the actions step acts on, { path, branch }, and the loss step's
@@ -191,8 +179,10 @@ export default class RepoStart extends View {
     this.lists = { repos: null, checkouts: null, profiles: initial, continue: null, actions: null, cleanup: null };
     /** @type {Partial<Record<keyof Lists, string>>} */
     this.failures = {};
-    /** @type {Hints & {key: string}} */
-    this.hints = { key: null };
+    this.hints = newHints();
+    this.closed = false;
+    /** @type {Repo[]} */
+    this.repoOrder = null;
     /** @type {Set<string>} */
     this.pendingPins = new Set();
     this.loads = 0;
@@ -240,30 +230,7 @@ export default class RepoStart extends View {
       try { this.agents = await knownAgents(); } catch { this.agents = []; }
       cx.notify();
     });
-    this.loadStep(p, initial, cx);
-  }
-
-  // Loads what the first step lists, from the popup's props `p`; the
-  // profiles step only without `initial`, the profiles that the props gave.
-  /** @param {StartProps} p @param {Profiles} initial @param {Context} cx */
-  loadStep(p, initial, cx) {
-    if (this.step === "repos") this.load("repos", () => workbenchList("repos").then(repos), cx);
-    if (this.step === "checkouts") {
-      this.load("checkouts", () => branchesOf(this.repo, this.open), cx);
-      this.readHints(this.repo, cx);
-    }
-    if (this.step === "actions") {
-      this.load("actions", () => actionFacts(this.repo.path, this.subject), cx);
-      this.readHints(this.repo, cx);
-    }
-    if (this.step === "cleanup") {
-      this.load("cleanup", () => cleanupFacts(this.repo.path), cx);
-      this.readHints(this.repo, cx);
-    }
-    if (this.step === "profiles" && !initial) this.load("profiles", () => this.profilesOf(p.folder), cx);
-    if (this.step === "continue") {
-      this.load("continue", () => this.profilesOf(p.folder).then((list) => otherClaudeProfiles(list, this.session.profile)), cx);
-    }
+    if (!initial) loadStep(this, cx);
   }
 
   get filterInput() {
@@ -272,37 +239,6 @@ export default class RepoStart extends View {
 
   get query() {
     return this.filterInput?.value() ?? "";
-  }
-
-  // Shows the repo's last hints at once, then reads them again. Enter never
-  // waits for them, and each source shows when it is read.
-  /** @param {Pick<Repo, "key" | "path">} repo @param {Context} cx */
-  readHints(repo, cx) {
-    const key = repo.key;
-    this.hints = { key, ...cachedHints(key), done: new Set() };
-    if (checking()) return;
-    const primary = primaryCheckout(this.repo.path, this.lists.checkouts?.local).catch(() => repo.path);
-    /** @template {keyof typeof HINT_READS} K @param {K} source */
-    const refresh = (source) => {
-      cx.spawn(async (cx) => {
-        const facts = await HINT_READS[source](await primary);
-        keepHints(source, key, facts);
-        if (this.hints.key !== key) return;
-        /** @type {Pick<Hints, "wt" | "prs">} */
-        const maps = this.hints;
-        maps[source] = facts;
-        this.hints.done.add(source);
-        this.refreshRows();
-        cx.notify();
-      });
-    };
-    refresh("wt");
-    if (this.step !== "actions") refresh("prs");
-  }
-
-  /** @param {string} folder */
-  profilesOf(folder) {
-    return workbenchList("profiles", folder).then(profiles);
   }
 
   // The input of actionRows for the actions step, as the reads are now.
@@ -320,23 +256,26 @@ export default class RepoStart extends View {
 
   // The input of cleanupRows for the cleanup step, as the reads are now.
   cleanupInput() {
-    return { facts: this.lists.cleanup, sessions: this.sessions, busy: this.busy, prs: this.hints.prs, unchecked: this.unchecked };
+    const preview = this.lists.cleanup;
+    const facts = preview && { ...preview, changed: mergedWithChanges(preview.local, this.hints.wt, preview.candidates) };
+    return { facts, sessions: this.sessions, busy: this.busy, prs: this.hints.prs, unchecked: this.unchecked };
   }
 
   // Builds the rows again after a hint lands: the actions step's as
   // refreshActions does, the cleanup's PRs, and the branch list's Clean up row.
   refreshRows() {
-    if (this.step === "actions") this.refreshActions();
-    else if (this.step === "checkouts" || this.step === "cleanup") this.updateChoices();
+    if (this.step === "actions" || this.step === "cleanup") this.refreshActions();
+    else if (this.step === "checkouts") this.updateChoices();
   }
 
-  // Builds the actions step's rows again after a read lands. The cursor
-  // keeps its row once the arrows moved it, else goes to the safest one.
+  // Cleanup may insert skipped rows before the selected action. Actions
+  // starts on the safest row until the user moves the cursor.
   refreshActions() {
-    if (this.step !== "actions") return;
+    if (this.step !== "actions" && this.step !== "cleanup") return;
     const key = this.rows[this.at] ? rowKey(this.rows[this.at]) : null;
     this.updateChoices();
-    this.at = this.moved ? Math.max(0, this.rows.findIndex((r) => rowKey(r) === key)) : startAt(this.rows);
+    const keep = this.moved || this.step === "cleanup";
+    this.at = keep ? Math.max(0, this.rows.findIndex((r) => rowKey(r) === key)) : startAt(this.rows);
   }
 
   // The submitted value can be newer than the last change event.
@@ -370,40 +309,13 @@ export default class RepoStart extends View {
     if (repoKey) this.at = Math.max(0, this.rows.findIndex((r) => r.repo?.key === repoKey));
   }
 
-  // A typed folder can reach profiles before discovery finishes. Keep the
-  // repo result for Esc without changing the current step or its cursor.
-  /** @template {keyof Lists} K @param {K} step @param {() => Promise<Lists[K]>} fetch @param {Context} cx */
-  load(step, fetch, cx) {
-    const id = ++this.loads;
-    this.lists[step] = null;
-    this.failures[step] = null;
+  // Keep a moved cursor. A new profile list starts on workbench's selection.
+  listLoaded() {
+    const { step } = this;
+    if (step === "actions") return this.refreshActions();
     this.updateChoices();
-    cx.spawn(async (cx) => {
-      let list = null, failed = null;
-      try { list = await fetch(); } catch (e) { failed = errorMessage(e); }
-      if (step !== "repos" && id !== this.loads) return;
-      this.lists[step] = list;
-      if (step === "repos") this.repoOrder = this.lists.repos;
-      this.failures[step] = failed;
-      if (step !== this.step || this.rows[0]?.folder) return;
-      if (step === "actions") {
-        this.refreshActions();
-        cx.notify();
-        // A branch may track a fork. Never reuse a list read for another repository.
-        const facts = this.lists.actions;
-        if (!facts?.branch) return;
-        facts.prs = await readPrs(facts.primary, facts.repo, facts.branch);
-        if (facts !== this.lists.actions || this.step !== "actions") return;
-        this.refreshActions();
-        cx.notify();
-        return;
-      }
-      this.updateChoices();
-      // A profile list starts the cursor on workbench's preselected row.
-      if (list && "picked" in list) this.at = list.picked;
-      else if ((step === "checkouts" || step === "cleanup") && !this.moved) this.at = startAt(this.rows);
-      cx.notify();
-    });
+    if (step === "profiles" || step === "continue") this.at = this.lists[step]?.picked ?? 0;
+    else if ((step === "checkouts" || step === "cleanup") && !this.moved) this.at = startAt(this.rows);
   }
 
   focus() {
@@ -418,6 +330,11 @@ export default class RepoStart extends View {
   }
 
   close() {
+    this.closed = true;
+  }
+
+  dismiss() {
+    this.close();
     closeOverlay(props().overlay);
   }
 
@@ -434,7 +351,7 @@ export default class RepoStart extends View {
   /** @param {string} folder @param {string[]} [argv] */
   start(folder, argv = null) {
     if (!this.firstAct()) return;
-    this.close();
+    this.dismiss();
     run("space.new", argv ? { folder, machine: "", argv } : { folder, machine: "" });
   }
 
@@ -510,7 +427,8 @@ export default class RepoStart extends View {
   // then a loading, failure or empty line, and a run's message.
   /** @param {Theme} t */
   cleanupNote(t) {
-    const status = this.lists.cleanup ? (this.rows.length ? null : fact("No merged worktrees or branches", t.dim))
+    const empty = this.lists.cleanup && this.hints.done.has("wt") && !this.rows.length;
+    const status = this.rows.length ? null : empty ? fact("No merged worktrees or branches", t.dim)
       : unreadFact("cleanup", this.failures.cleanup, t);
     return v_flex().flex_none().px(8).pb(4).gap(2)
       .child(div().text_size(11.5).text_color(t.muted).child(CLEANUP_DETAIL))
@@ -539,7 +457,7 @@ export default class RepoStart extends View {
     this.at = i;
     this.subject = r.checkout ? { path: r.checkout.path, branch: r.checkout.branch } : { path: null, branch: r.branch.branch };
     this.actionMessage = null;
-    this.go("actions", () => actionFacts(this.repo.path, this.subject), cx);
+    this.go("actions", cx);
     cx.notify();
   }
 
@@ -559,7 +477,7 @@ export default class RepoStart extends View {
     const loss = lossOf(row, facts);
     if (!loss) return this.send(worktreeRequest(row, facts, null, Date.now()));
     this.pendingLoss = { row, loss, text: lossText(row, loss, facts) };
-    this.go("loss", null, cx);
+    this.go("loss", cx);
   }
 
   // The cleanup step of the repo, from the branch list's pinned row.
@@ -567,7 +485,7 @@ export default class RepoStart extends View {
   openCleanup(cx) {
     this.unchecked = new Set();
     this.actionMessage = null;
-    this.go("cleanup", () => cleanupFacts(this.repo.path), cx);
+    this.go("cleanup", cx);
   }
 
   // Checks or unchecks the cleanup's row `row`; the cursor stays on it.
@@ -582,7 +500,7 @@ export default class RepoStart extends View {
   // Sends the cleanup of the checked rows while its run row is on.
   runCleanup() {
     const runRow = this.rows.find((r) => r.act === "cleanup");
-    if (runRow && !runRow.off) this.send(cleanupRequest(this.lists.cleanup, this.rows, Date.now()));
+    if (runRow && !runRow.off) this.send(cleanupRequest(this.cleanupInput().facts, this.rows, Date.now()));
   }
 
   // Runs gh with `args` in `cwd`, closes the popup, and says when gh
@@ -598,7 +516,7 @@ export default class RepoStart extends View {
         notify({ title: `Couldn't ${what}`, body: errorMessage(e), level: "error" });
       }
     }, { owner: null });
-    this.close();
+    this.dismiss();
   }
 
   // Hands `request` to the engine of the sidebar copy that opened the popup
@@ -613,7 +531,7 @@ export default class RepoStart extends View {
     const command = `repo-spaces.worktree-${this.engine}`;
     setShared(command, request);
     run(command);
-    this.close();
+    this.dismiss();
   }
 
   // Start every write before the popup can close. workbench serializes them on disk.
@@ -676,14 +594,13 @@ export default class RepoStart extends View {
   pickRepo(r, cx) {
     this.repo = { key: r.key, path: expandHome(r.path, home()) };
     this.filters.checkouts.set_value("");
-    this.go("checkouts", () => branchesOf(this.repo, this.open), cx);
-    this.readHints(this.repo, cx);
+    this.go("checkouts", cx);
   }
 
   /** @param {{path: string, branch?: string, folder: string}} c @param {Context} cx */
   pickCheckout(c, cx) {
     this.target = { folder: c.path, label: c.branch ?? c.folder, sessions: sessionsAt(this.sessions, c.path) };
-    this.go("profiles", () => this.profilesOf(c.path), cx);
+    this.go("profiles", cx);
   }
 
   // The new worktree's branch: by the rule, it goes to the profiles, which workbench
@@ -715,20 +632,15 @@ export default class RepoStart extends View {
   // Shows a live session: its pane, else its space.
   /** @param {Session} session */
   goToSession({ pane, space }) {
-    this.close();
+    this.dismiss();
     if (pane) run("pane.focus", { pane });
     else run("space.select", { id: space });
   }
 
   /** @param {WorktreeChoice} choice @param {Context} cx */
   newWorktree(choice, cx) {
-    /** @type {BranchTarget} */
-    const target = { ...choice, primary: null };
-    this.target = target;
-    this.go("profiles", async () => {
-      target.primary = await primaryCheckout(this.repo.path, this.lists.checkouts?.local);
-      return this.profilesOf(target.primary);
-    }, cx);
+    this.target = { ...choice, primary: null };
+    this.go("profiles", cx);
   }
 
   /** @param {Profile} r @param {Context} cx */
@@ -749,7 +661,7 @@ export default class RepoStart extends View {
         notify({ title: `Couldn't open ${target.branch}`, body: errorMessage(e), level: "error" });
       }
     }, { owner: null });
-    this.close();
+    this.dismiss();
   }
 
   // Continues the saved session in the profile `r`, which workbench copies it into.
@@ -760,18 +672,16 @@ export default class RepoStart extends View {
     this.start(this.target.folder, argv);
   }
 
-  // Moves to `step` and loads its list with `fetch`, if it has one; Esc comes
-  // back to this step's row.
-  /** @template {keyof Lists} K @param {K | "branch" | "loss"} step @param {() => Promise<Lists[K]>} [fetch] @param {Context} [cx] */
-  go(step, fetch = null, cx = null) {
+  // Moves to `step` and loads its list. Esc comes back to this step's row.
+  /** @param {Step} step @param {Context} [cx] */
+  go(step, cx) {
     this.trail.push({ step: this.step, at: this.at, repoKey: this.rows[this.at]?.repo?.key });
     this.step = step;
     this.at = 0;
     this.moved = false;
     this.branchMessage = null;
     this.focus();
-    if (step === "branch" || step === "loss") this.updateChoices();
-    else this.load(step, fetch, cx);
+    loadStep(this, cx);
   }
 
   // A click on the row `i` the cursor can pick.
@@ -794,7 +704,7 @@ export default class RepoStart extends View {
     else if (row.session) this.goToSession(row.session);
     else if (row.profile && this.step === "continue") this.continueIn(row.profile);
     else if (row.profile) this.pickProfile(row.profile, cx);
-    else if (row.action === "empty") { if (this.firstAct()) { this.close(); run("space.new"); } }
+    else if (row.action === "empty") { if (this.firstAct()) { this.dismiss(); run("space.new"); } }
     else if (row.action === "branch") this.go("branch");
     else if (row.action === "create") this.createWorktree(row.name);
     else if (row.action === "cleanup") this.openCleanup(cx);
@@ -828,7 +738,7 @@ export default class RepoStart extends View {
   escape(cx) {
     if (this.checkingFolder) { this.checkingFolder = null; return; }
     const back = this.trail.pop();
-    if (!back) { this.close(); return; }
+    if (!back) { this.dismiss(); return; }
     this.step = back.step;
     this.at = back.at;
     this.moved = false;

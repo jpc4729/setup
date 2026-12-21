@@ -14,18 +14,20 @@ reserve="$fixture_home/.codex-reserve"
 herdr="$fixture_home/.config/herdr"
 cli="$repo/herdr-app/workbench-cli"
 fixture_cli="$fixture/herdr-app/workbench-cli"
+login_item=com.jpc4729.herdr-login.plist
+agents="$fixture_home/Library/LaunchAgents"
 cache="$fixture_home/cache"
 state="$fixture_home/state"
 log="$tmp/logs/install"
 mkdir -p "$tmp/logs" "$fake_bin" "$fixture_home"
 mkdir -p "$fixture"/{bin,claude,codex,grok,src,worktrunk,herdr/plugins/repo-label,skills/{vendored,my-skills}/fixture} "$fixture_cli"
-cp "$repo/install.sh" "$fixture/"
+cp "$repo"/{install,codex-reserve-plugins}.sh "$fixture/"
 cp -R "$repo/skills/my-skills/workbench" "$fixture/skills/my-skills/"
 cp -R "$repo/herdr-app"/{AGENTS.local.md,README.md,docs,mods} "$fixture/herdr-app/"
 cp -R "$repo/ghostty" "$fixture/"
 cp -R "$repo/guard" "$fixture/"
 cp "$repo"/bin/{quiet,scratch,agent-stats,codex-reserve,agent-browser} "$fixture/bin/"
-cp -R "$cli"/{helpers,assets} "$fixture_cli/"
+cp -R "$cli"/{helpers,assets} "$cli/$login_item" "$fixture_cli/"
 cp -R "$repo/herdr/agent-detection" "$fixture/herdr/"
 mkdir -p "$fixture/herdr-core/templates"
 printf '%s\n' 'worker template' > "$fixture/herdr-core/templates/claude-worker.md"
@@ -104,7 +106,7 @@ case "$tool:$WRITE_TEST" in
     fi
     ;;
   cat:read-fail)
-    [[ "$1" != "$LIVE" ]] || exit 99
+    [[ "${1-}" != "$LIVE" ]] || exit 99
     ;;
   yq:merge-fail)
     if [[ "$*" == *eval-all* ]]; then
@@ -158,7 +160,8 @@ check_desktop() {
   done
   for file in AGENTS.local.md mods/repo-notes/stickies.js mods/repo-spaces/icons/activity.svg \
     mods/{accounts,repo-agents,repo-confirm,repo-finish,repo-git,repo-spaces,repo-start}/popup.js \
-    mods/repo-agents/{focus,live,place,status}.js mods/repo-finish/branch-name.js mods/repo-start/{branch-name,github,submodules}.js; do
+    mods/repo-agents/{focus,live,place,status}.js mods/repo-finish/branch-name.js mods/repo-start/{branch-name,github,submodules}.js \
+    mods/{repo-agents,repo-notes,repo-spaces,vitals}/layout.js mods/repo-spaces/{git-reads,outline,viewport}.js mods/repo-start/loading.js; do
     [[ -f "$app/$file" && ! -L "$app/$file" && ! -e "$app/$file.bak" ]] || fail "missing, linked or replaced $file"
     cmp "$fixture/herdr-app/$file" "$app/$file" || fail "unexpected contents of $file"
   done
@@ -174,6 +177,11 @@ grep -Fq "merge codex/config.toml into $reserve/config.toml" "$log" || fail 'dry
 grep -Fq "$reserve/hooks.json" "$log" || fail 'dry run omitted reserve links'
 grep -Fq "$installed_bin/workbench" "$log" || fail 'dry run omitted workbench'
 grep -Fq "$installed_bin/workbench-render" "$log" || fail 'dry run omitted workbench-render'
+grep -Fq 'workbench-recovery.py' "$log" || fail 'dry run omitted session recovery'
+[[ ! -e "$agents" ]] || fail 'dry run created LaunchAgents'
+if [[ "$(uname -s)" == Darwin ]]; then
+  grep -Fq "$agents/$login_item" "$log" || fail 'dry run omitted the login item'
+fi
 if grep -Fq 'workbench-cli/' "$log"; then fail 'dry run included the CLI source'; fi
 
 mkdir -p "$installed_bin"
@@ -218,6 +226,7 @@ for failure in build-fail no-renderer no-picker; do
     rm -r "$fixture_cli/target"
   fi
 done
+[[ ! -e "$agents" ]] || fail 'a failed build installed the login item'
 rm "$fixture_cli/helpers/workbench-keys.zsh"
 if apply normal; then fail 'accepted a missing Workbench helper'; fi
 grep -Fq 'missing Workbench helper' "$log" && [[ ! -e "$primary" ]] ||
@@ -249,6 +258,13 @@ unlink "$state/workbench"
 apply normal || fail 'initial install failed'
 if [[ "$(uname -s)" == Darwin ]]; then
   cmp "$cli/assets/HerdrTools.ttf" "$fixture_home/Library/Fonts/HerdrTools.ttf" || fail 'tool logos were not installed'
+  cmp "$cli/$login_item" "$agents/$login_item" || fail 'missing Herdr login item'
+  [[ ! -L "$agents/$login_item" ]] || fail 'linked the login item to the checkout'
+  initial_login="$(state "$agents/$login_item")"
+  chmod 700 "$agents"
+  echo kept > "$agents/other.plist"
+else
+  [[ ! -e "$agents/$login_item" ]] || fail 'installed a macOS login item on another system'
 fi
 check_desktop "$fixture_home"
 cmp "$cli/target/release/workbench-render" "$installed_bin/workbench-render" || fail 'release renderer was not installed'
@@ -318,6 +334,22 @@ if [[ "$(uname -s)" == Darwin ]]; then
   [[ "$(< "$ghostty")" == $'font-family = Menlo\nfont-codepoint-map = U+FC001-U+FC003=Herdr Tools' ]] ||
     fail 'Ghostty needs exactly one tool logo mapping and its original settings'
   [[ "$(< "$ghostty.bak")" == 'font-family = Menlo' ]] || fail 'Ghostty backup changed on repeat install'
+  [[ "$(state "$agents/$login_item")" == "$initial_login" && "$(state "$agents")" == *:700 &&
+    "$(< "$agents/other.plist")" == kept ]] || fail 'repeat install changed login items or folder mode'
+  echo mine > "$agents/$login_item"
+  apply normal || fail 'install beside custom login item failed'
+  [[ "$(< "$agents/$login_item")" == mine ]] || fail 'replaced a custom login item'
+  rm "$agents/$login_item"
+  ln -s missing "$agents/$login_item"
+  apply normal || fail 'install beside custom login link failed'
+  [[ "$(readlink "$agents/$login_item")" == missing ]] || fail 'replaced a custom login link'
+  rm "$agents/$login_item"
+  mv "$agents" "$agents.saved"
+  ln -s "$agents.saved" "$agents"
+  if apply normal; then fail 'accepted a linked LaunchAgents folder'; fi
+  [[ ! -e "$agents.saved/$login_item" ]] || fail 'installed through a linked LaunchAgents folder'
+  unlink "$agents"
+  mv "$agents.saved" "$agents"
 fi
 [[ "$(< "$state/workbench/pins")" == changed && "$(< "$state/cs/pins")" == $'owner/b\nowner/a' &&
   ! -e "$cache/workbench/%custom home" && ! -e "$cache/workbench-limits/codex-1.json" ]] ||
@@ -332,12 +364,23 @@ cmp "$tmp/logs/custom-cs" "$installed_bin/cs" || fail 'installer replaced a cust
 [[ "$(state "$reserve/config.toml")" == "$initial_reserve" && -z "$(find "$reserve" -name '*.bak*')" ]] ||
   fail 'first rerun changed reserve settings or backed up a correct link'
 
-for revision in 5ca347f8d84e48fd1971402b1b201816dd78587a 59c9cf29c83fff3fbc2ead18b91a1f79bc0bb9b0 63e23eb779213542102a5c68ca6f2aeb6491b2f9; do
+for revision in 5ca347f8d84e48fd1971402b1b201816dd78587a 59c9cf29c83fff3fbc2ead18b91a1f79bc0bb9b0 63e23eb779213542102a5c68ca6f2aeb6491b2f9 c865ba23ddee3f9219534884eaf50c678ff7c1f9; do
   legacy="$revision:skills/my-skills/workbench"
   git -C "$repo" cat-file -e "$legacy" 2> /dev/null || continue
   rm -r "$skills/workbench"
   mkdir "$skills/workbench"
   git -C "$repo" archive "$legacy" | tar -xf - -C "$skills/workbench"
+  if [[ -d "$skills/workbench/references" ]]; then
+    ref="$skills/workbench/references/limits.md"
+    echo mine >> "$ref"
+    apply normal || fail 'install beside an edited Workbench reference failed'
+    [[ "$(tail -1 "$ref")" == mine ]] || fail 'replaced an edited Workbench reference'
+    git -C "$repo" show "$legacy/references/limits.md" > "$ref"
+    touch "$skills/workbench/references/.local"
+    apply normal || fail 'install beside a private Workbench reference failed'
+    [[ -f "$skills/workbench/references/.local" ]] || fail 'removed a private Workbench reference'
+    rm "$skills/workbench/references/.local"
+  fi
   apply normal || fail 'Workbench upgrade failed'
   diff -r "$repo/skills/my-skills/workbench" "$skills/workbench" || fail 'old Workbench launch checks stayed active'
 done
@@ -583,6 +626,156 @@ apply normal || fail 'reserve upgrade failed'
 [[ "$(< "$reserve/auth.json")" == login && "$(< "$reserve/sessions/local")" == session &&
   "$(< "$reserve/plugins/local")" == plugin ]] || fail 'installer changed reserve account data'
 
+# Exercise the entire settings transaction in a home with no previous backups.
+check_reserve() {
+  local fixture_home="$fresh" state="" cache=""
+  local primary="$fresh/.codex" reserve="$fresh/.codex-reserve" other="$fresh/.codex-work"
+  local live="$primary/config.toml" config="$reserve/config.toml" catalog=.tmp/bundled-marketplaces/openai-bundled
+  local src="$primary/plugins/cache/openai-bundled/tool" dst="$reserve/plugins/cache/openai-bundled/tool"
+  mkdir "$other"
+  ln -s ../.codex/AGENTS.md "$other/AGENTS.md"
+  cat > "$live" << TOML
+notify = ["$primary/computer-use/SkyComputerUseClient", "turn-ended"]
+personal = "primary-only"
+[projects.work]
+trust_level = "trusted"
+[plugins."tool@openai-bundled"]
+enabled = true
+token = "primary-only"
+mcp_servers.tool.tools.edit.approval_mode = "approve"
+[apps.connector_local]
+enabled = true
+tools.write.approval_mode = "approve"
+[marketplaces.paper]
+source_type = "git"
+source = "https://primary-only@example.org/paper"
+[marketplaces.openai-bundled]
+source_type = "local"
+source = "$primary/$catalog"
+[shell_environment_policy.set]
+NODE_REPL_TRUSTED_BROWSER_CLIENT_SHA256S = "hash"
+[mcp_servers.node_repl]
+command = "/app/node_repl"
+args = []
+env_vars = ["CODEX_APP_RUNTIME_CLI_PATH", "primary-only"]
+env.CODEX_HOME = "$primary"
+env.NODE_REPL_TRUSTED_CODE_PATHS = "$primary:$primary/plugins/cache/browser:/app"
+env.NODE_REPL_TRUSTED_SERVICES = '{"browser":"$primary/plugins/cache/browser/service","sky":"sky","secret":"primary-only"}'
+env.SECRET = "primary-only"
+[mcp_servers.computer-use]
+command = "./SkyComputerUseClient"
+args = ["mcp"]
+cwd = "."
+[mcp_servers.shared]
+url = "https://shared.example.org"
+http_headers.API = "primary-only"
+disabled_tools = ["write"]
+[mcp_servers.collision]
+command = "tool"
+args = ["primary-only"]
+default_tools_approval_mode = "approve"
+[mcp_servers.custom]
+command = "primary-only"
+TOML
+  cat > "$config" << 'TOML'
+[hooks.state.reserve]
+enabled = true
+[projects.local]
+trust_level = "trusted"
+[mcp_servers.shared]
+url = "https://shared.example.org"
+http_headers.API = "reserve"
+tools.write.approval_mode = "approve"
+[mcp_servers.collision]
+command = "tool"
+args = ["local"]
+env.KEY = "reserve"
+tools.write.approval_mode = "approve"
+[mcp_servers.personal]
+command = "reserve"
+TOML
+  cp "$config" "$tmp/logs/reserve-before"
+  mkdir -p "$primary/$catalog/.agents/plugins" "$src/1.0.0/.codex-plugin" "$primary/plugins/data" "$dst/2.0.0/.codex-plugin"
+  echo '{}' > "$primary/$catalog/.agents/plugins/marketplace.json"
+  echo '{"name":"tool","version":"1.0.0"}' > "$src/1.0.0/.codex-plugin/plugin.json"
+  echo '{"name":"tool","version":"2.0.0"}' > "$dst/2.0.0/.codex-plugin/plugin.json"
+  echo local > "$dst/2.0.0/edit"
+  touch "$primary/plugins/data/private" "$src/.codex-remote-plugin-install.json"
+  ln -s 1.0.0 "$src/latest"
+  jq -n --arg home "$primary" --arg path "$src/1.0.0" '
+    {mcpServers:{tool:{command:($path + "/run"), cwd:$path, env:{
+      CODEX_HOME:$home, NODE_REPL_TRUSTED_CODE_PATHS:($home + ":" + $path),
+      NODE_REPL_TRUSTED_SERVICES:({browser:($path + "/service"),sky:"sky",other:"primary-only"} | tojson)
+    }}}}' > "$src/1.0.0/.mcp.json"
+  apply normal -n || fail 'reserve plugin dry run failed'
+  [[ ! -e "$dst/1.0.0" && -d "$dst/2.0.0" && ! -L "$reserve/$catalog" && ! -e "$config.bak" ]] ||
+    fail 'dry run changed the reserve cache, catalog or backup'
+  apply normal || fail 'reserve sync failed'
+  cmp "$tmp/logs/reserve-before" "$config.bak" || fail 'reserve wrote intermediate settings'
+  if grep -q primary-only "$config"; then fail 'primary secrets reached reserve'; fi
+  yq -p toml -o json '.' "$config" | jq -e --arg src "$primary" --arg dst "$reserve" '
+    .projects == {work:{trust_level:"trusted"}} and .plugins["tool@openai-bundled"].enabled and
+    .plugins["tool@openai-bundled"].mcp_servers.tool.tools.edit.approval_mode == "approve" and
+    .apps.connector_local.tools.write.approval_mode == "approve" and
+    .marketplaces.paper == {source_type:"local",source:($src + "/.tmp/marketplaces/paper")} and
+    .marketplaces["openai-bundled"].source == ($dst + "/.tmp/bundled-marketplaces/openai-bundled") and
+    .notify == [($src + "/computer-use/SkyComputerUseClient"),"turn-ended"] and
+    .shell_environment_policy.set.NODE_REPL_TRUSTED_BROWSER_CLIENT_SHA256S == "hash" and
+    .mcp_servers["computer-use"] == {command:"./SkyComputerUseClient",args:["mcp"],cwd:"."} and
+    .mcp_servers.shared == {url:"https://shared.example.org",http_headers:{API:"reserve"},disabled_tools:["write"]} and
+    .mcp_servers.collision == {command:"tool",args:["local"],env:{KEY:"reserve"},enabled:false} and
+    .mcp_servers.custom == null and .mcp_servers.personal == {command:"reserve"} and
+    (.mcp_servers.node_repl | .command == "/app/node_repl" and .args == [] and
+      .env_vars == ["CODEX_APP_RUNTIME_CLI_PATH"] and .env.CODEX_HOME == $dst and
+      .env.NODE_REPL_TRUSTED_CODE_PATHS == ($dst + ":" + $dst + "/plugins/cache/browser:/app") and
+      (.env.NODE_REPL_TRUSTED_SERVICES | fromjson) == {browser:($dst + "/plugins/cache/browser/service"),sky:"sky"})
+  ' > /dev/null || fail 'reserve tool access, private data or browser paths are wrong'
+  yq -p toml -o json '.' "$other/config.toml" | jq -e 'keys == ["ordinary","skills"]' > /dev/null ||
+    fail 'primary access reached another account'
+  [[ -L "$reserve/$catalog" && "$reserve/$catalog" -ef "$primary/$catalog" && ! -e "$other/plugins" &&
+    ! -e "$reserve/plugins/data" && ! -L "$dst/latest" && ! -e "$dst/.codex-remote-plugin-install.json" &&
+    ! "$src/1.0.0/.mcp.json" -ef "$dst/1.0.0/.mcp.json" && ! -e "$dst/2.0.0" &&
+    "$(< "$reserve/plugins/cache.bak/openai-bundled/tool/2.0.0.bak-20261216T120000Z/edit")" == local ]] ||
+    fail 'wrong plugin files or versions reached reserve'
+  jq -e --arg home "$reserve" --arg path "$dst/1.0.0" '
+    .mcpServers.tool | .cwd == $path and .command == ($path + "/run") and .env.CODEX_HOME == $home and
+    .env.NODE_REPL_TRUSTED_CODE_PATHS == ($home + ":" + $path) and
+    (.env.NODE_REPL_TRUSTED_SERVICES | fromjson) == {browser:($path + "/service"),sky:"sky"}
+  ' "$dst/1.0.0/.mcp.json" > /dev/null || fail 'wrong bundled browser paths'
+  local before backup
+  before="$(state "$config")"
+  backup="$(state "$config.bak")"
+  echo local > "$dst/1.0.0/edit"
+  apply normal || fail 'repeat reserve sync failed'
+  [[ "$(state "$config")" == "$before" && "$(state "$config.bak")" == "$backup" &&
+    "$(< "$dst/1.0.0/edit")" == local ]] || fail 'repeat sync rewrote reserve settings or plugins'
+
+  echo 'ordinary = ["managed"]' > "$live"
+  mv "$dst/1.0.0/.mcp.json" "$tmp/logs/mcp.json"
+  echo '{"mcpServers":{"tool":{"command":"other"}}}' > "$dst/1.0.0/.mcp.json"
+  if apply normal; then fail 'accepted a conflicting reserve plugin command'; fi
+  [[ "$(state "$config")" == "$before" ]] || fail 'published approvals for a conflicting plugin'
+  mv "$tmp/logs/mcp.json" "$dst/1.0.0/.mcp.json"
+  mkdir -p "$primary/plugins/cache/market/other/1/.codex-plugin"
+  local package="$primary/plugins/cache/market/other/1"
+  echo '{"mcpServers":"./server.json"}' > "$package/.codex-plugin/plugin.json"
+  echo '{"mcpServers":{"other":{"command":"run","env":{"SECRET":"primary-only"}}}}' > "$package/server.json"
+  if apply normal; then fail 'copied private plugin credentials'; fi
+  rm "$package/server.json"
+  ln -s "$live" "$package/server.json"
+  if apply normal; then fail 'accepted a linked plugin file'; fi
+  [[ ! -e "$reserve/plugins/cache/market/other/1" && "$(state "$config")" == "$before" &&
+    "$(state "$config.bak")" == "$backup" ]] || fail 'unsafe package changed reserve settings or plugins'
+  rm -r "$package"
+  apply normal || fail 'reserve revocation failed'
+  yq -p toml -o json '.' "$config" | jq -e '
+    .projects == null and .apps == null and .marketplaces == null and .notify == null and
+    .plugins == {"tool@openai-bundled":{enabled:false}} and .hooks.state.reserve.enabled and
+    .mcp_servers.node_repl == null and .mcp_servers["computer-use"] == null and .mcp_servers.shared.http_headers.API == "reserve"
+  ' > /dev/null || fail 'reserve kept revoked access or lost private settings'
+}
+check_reserve
+
 cat > "$tmp/scripts/original" << TOML
 personality = "friendly"
 ordinary = ["local"]
@@ -752,8 +945,10 @@ cmp "$tmp/scripts/original" "$live" || fail 'unsafe backup changed live data'
 rm "$live.bak"
 
 printf '%s\n' 'invalid [' > "$live"
+invalid_reserve="$(state "$reserve/config.toml")"
 apply normal || fail 'invalid live TOML stopped install'
 [[ "$(< "$live")" == 'invalid [' && ! -e "$live.bak" ]] || fail 'invalid live TOML changed'
+[[ "$(state "$reserve/config.toml")" == "$invalid_reserve" ]] || fail 'invalid primary settings changed reserve'
 rm "$live"
 printf '%s\n' 'invalid [' > "$fixture/codex/config.toml"
 if apply normal; then fail 'invalid source TOML was accepted'; fi
@@ -821,7 +1016,7 @@ yq -p toml -o json '.' "$live" | jq -e '
   .plugins."paper-desktop@paper" == {enabled:false,mcp_servers:{paper:{default_tools_approval_mode:"approve"}}}
 ' > /dev/null || fail 'Codex changed project trust or Paper registration, activation or tool approval'
 yq -p toml -o json '.' "$reserve/config.toml" | jq -e '
-  .projects == {reserve:{trust_level:"untrusted"}} and
+  .projects == {personal:{trust_level:"trusted"}} and
   .skills.config == [{name:"local",enabled:true},{name:"thermo-nuclear-code-quality-review",enabled:false}] and
   .model_reasoning_summary == "concise" and .features.hooks and .notice.hide_rate_limit_model_nudge and
   .tui.sidebar_width_percent == 41 and .mcp_servers.context7.env_http_headers.CONTEXT7_API_KEY == "CONTEXT7_API_KEY" and
@@ -830,7 +1025,7 @@ yq -p toml -o json '.' "$reserve/config.toml" | jq -e '
   .desktop."enabled-reasoning-efforts" == ["low","medium","high","xhigh","persistent","max"] and
   .desktop.appearanceDarkChromeTheme.fonts.code == "\"Geist Mono\", ui-monospace, \"SFMono-Regular\"" and
   .desktop.appearanceLightChromeTheme.accentSource == "custom" and .desktop.appearanceLightChromeTheme.fonts.ui == "Inter"
-' > /dev/null || fail 'reserve lost local trust, skill rules or shared settings'
+' > /dev/null || fail 'reserve lost primary trust, local skill rules or shared settings'
 before_codex="$(state "$live")"
 before_reserve="$(state "$reserve/config.toml")"
 before_herdr="$(state "$herdr/config.toml")"

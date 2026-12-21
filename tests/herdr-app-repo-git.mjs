@@ -6,7 +6,7 @@ import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
-  fieldWrites, strategyOf, otherStrategy, fieldValue, writeArgs, writeFailed, readArgs, globalFileArgs, parseConfig, parseNames,
+  configChange, fieldWrites, strategyOf, otherStrategy, fieldValue, writeArgs, writeFailed, readArgs, globalFileArgs, parseConfig, parseNames,
   settings, originLabel, repoLabel, checkoutCount, logEntries, shownEntries, commandLine, duration, ago, outputMarkdown, TABS, tabAfter,
 } from "../herdr-app/mods/repo-git/model.js";
 // The writer of the log and its own copy of repoLabel: one mod cannot import another.
@@ -178,6 +178,13 @@ test("the dialog's writes reach only the scope it names, and a reset brings back
   }
 });
 
+test("a settings write names its scope and follows the last write even in the same millisecond", () => {
+  const local = configChange("repo", "/r/.git", 123, 124);
+  assert.deepEqual(local, { scope: "repo", commonDir: "/r/.git", previous: 123, at: 124 });
+  assert.deepEqual(configChange("all", "/r/.git", local, 124), { scope: "all", commonDir: null, previous: 124, at: 125 });
+  assert.deepEqual(configChange("repo", "/s/.git", undefined, 126), { scope: "repo", commonDir: "/s/.git", previous: null, at: 126 });
+});
+
 test("← and → move between the Settings and Output tabs and wrap; other keys move nothing", () => {
   assert.deepEqual(TABS.map(([id]) => id), ["settings", "output"]);
   assert.equal(tabAfter("settings", "right"), "output");
@@ -239,7 +246,7 @@ const host = `
   export class View {}
   export const div = null, svg = null, v_flex = null, h_flex = null, Button = null, Radio = null, RadioGroup = null, Switch = null, Tabs = null, Tab = null, TextView = null;
   export const run = null, closeOverlay = null, theme = null, home = null, focused = null, readTextFile = null, window = null;
-  export const props = () => ({}), checking = () => true, settings = () => ({ zoom: 1 }), setShared = () => {}, exec = (...args) => globalThis.execute(...args);
+  export const props = () => ({}), checking = () => true, settings = () => ({ zoom: 1 }), shared = () => undefined, setShared = () => {}, exec = (...args) => globalThis.execute(...args);
 `;
 registerHooks({
   resolve: (name, ctx, next) => ["gpui-kit", "gpui-base", "herdr"].includes(name)

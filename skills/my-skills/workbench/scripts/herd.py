@@ -14,9 +14,13 @@ keeps the hash of each report that the coordinator handled, and
 `logs/failed-starts.json` the failed starts of each task. A worker can write
 a short note to `logs/<name>.progress.md`. `logs/<name>.turns.json` keeps the
 turn that hc confirmed at a send, and `logs/<name>.a<attempt>.resume` the one
-resume of an attempt. A worker with the label `handoff` or `keep` belongs to
-the user. The lock of `herd.py wait` is in `~/.local/state/herd/locks`. Each hc
-call has a time limit. Standard library only. Prints one
+resume of an attempt. `logs/<name>.a<attempt>.r<round>.unconfirmed` names the
+message of a send that hc did not confirm and the worker's turn before it, and
+`logs/<name>.a<attempt>.last-stall` the stall that got its last notice.
+`logs/<name>.a<attempt>.owns.json` holds the paths that an attempt owns, and
+`logs/acked-work.json` the state of those paths at the ack of each report. A
+worker with the label `handoff` or `keep` belongs to the user. The lock of
+`herd.py wait` is in `~/.local/state/herd/locks`. Each hc call has a time limit. Standard library only. Prints one
 JSON line, or `{"error": ...}` on stderr with exit code 1. Each result and
 error gives `next`, the next step, and `effects`: `none`, `unknown` or
 `applied`.
@@ -25,8 +29,10 @@ Usage:
   herd.py start --run DIR --name NAME --template TOOL-ROLE
                 [--model M] [--effort E] [--cwd DIR]
                 [--context-file FILE] [--dry-run] [--handoff]
+                [--owns PATH ...]          refuse paths that a live worker owns
   herd.py slots                            used and free slots across all runs
-  herd.py runs                             the runs of this coordinator's workers
+  herd.py runs                             the runs of this coordinator's workers,
+                                           and the run folders with no live worker
   herd.py status --run DIR                 the run's workers and their reports
   herd.py send --run DIR NAME (TEXT | --text-file FILE) [--interrupt]
                                            write a message file, then tell the worker
@@ -37,7 +43,8 @@ Usage:
   herd.py wait --run DIR [--timeout N]     the next news of a child, then status
   herd.py stop --run DIR [--force] [NAME ...]
                                            end and remove the run's workers
-  herd.py clean --run DIR                  delete a run folder with no live worker
+  herd.py clean --run DIR                  delete a run folder with no live worker,
+                                           and remove its finished terminals
 """
 
 import argparse
@@ -48,6 +55,7 @@ import os
 import re
 import shlex
 import shutil
+import stat
 import subprocess as sp
 import sys
 import threading
@@ -110,6 +118,8 @@ WAIT_SECONDS = 1800
 SNAPSHOT_SECONDS = 15
 # The time that each hc call can take, beyond its own wait. Tests set HERD_HC_SECONDS.
 HC_SECONDS = 30
+# The version covered by the real hc check in tests/herd-hc.py.
+HC_TESTED = "0.1.23"
 # hc interrupt watches this long for an effect: its default.
 INTERRUPT_SECONDS = 10
 INTERRUPT_OUTCOMES = ("stopped", "exited", "still_working", "unknown")
@@ -119,6 +129,8 @@ REPORT_CLIP = 300
 STOPPED = ("done", "idle")
 # `scratch` makes run folders here. /tmp is /private/tmp on macOS.
 RUN_ROOTS = (Path("/tmp/agents"), Path("/private/tmp/agents"))
+# The name of a run folder that `scratch herd-<slug>` makes.
+RUN_NAME = re.compile(r"herd-[A-Za-z0-9._-]+\.[A-Za-z0-9]{6}")
 # The task line's model or effort when the start gives none.
 DEFAULT_SETTING = "template default"
 # A worker started before report rounds has no attempt label.
@@ -138,17 +150,42 @@ START_SECONDS = 600
 STALL_SECONDS = 600
 # At this age, a stall gets its last notice to the user. Silence is never a stop.
 LAST_STALL_SECONDS = 7200
+# A worker that waits is woken when its own background work ends. The default
+# wait is as long, so a full wait passed without a change of its status. A
+# shorter time would flag each ordinary build or subagent.
+WAITING_IDLE_SECONDS = 1800
 PROGRESS_CLIP = 500
 BRIEF_HASH_LENGTH = 8
 SLOT_LIMITS = {1: 3, 2: 1}
 FAILED_STARTS = "failed-starts.json"
 FAILED_START_LIMIT = 2
+ACKED_WORK = "acked-work.json"
 # herd.py ends a worker only with hc kill.
 OWN_STOP = "killed"
 # hc or the host ended these terminals. The worker did not fail.
 OUTSIDE_STOPS = ("server_stop", "stopped_by_restart", "host_shutdown")
 # The terminals above a caller that the depth check reads, at most.
 ANCESTOR_LIMIT = 8
+# The fields of a terminal in `hc events` that herd.py reads, with their types.
+# hc always gives them. A missing one must not read as no label, no turn or no
+# age: that would pass the limit, let clean delete a live run or hide a stall.
+NULL = type(None)
+SNAPSHOT_FIELDS = {
+    "address": str,
+    "labels": dict,
+    "state": str,
+    "parent": (str, NULL),
+    "turn": int,
+    # `hc ls` gives the status as a string, and turn_status reads both forms.
+    "status": (dict, str, NULL),
+    "status_ms": (int, NULL),
+    "created_ms": int,
+    "exit_code": (int, NULL),
+    "reason": (str, NULL),
+}
+# The fields of the caller in `hc get` that the depth and mode checks read.
+# Without labels or a parent, a worker would read as a main session.
+GET_FIELDS = ("address", "labels", "state", "parent", "status")
 NO_SECRETS = "Do not copy keys, tokens, device codes or URLs with codes."
 CHILD_RULES = """\
 Workbench children:
@@ -167,7 +204,10 @@ HANDOFF_RULE = (
     " nothing to the coordinator. It does not wait for you or send you messages."
     " Work with the user in this terminal. You cannot start Workbench children."
 )
+USAGE_LIMIT = "If it shows a usage limit, do not send: follow references/recovery.md."
 FIX_AND_RETRY = "Correct the cause that the error gives, then run the command again."
+TELL_BAD_RECORD = "Tell the user that hc gave an unexpected record, with this error."
+BAD_RECORD = f"{TELL_BAD_RECORD} The command changed nothing. Run it again only when hc works again."
 UNCERTAIN = (
     "Do not retry. Read the worker's screen with hc read and run herd.py status"
     " before a new request."
@@ -268,9 +308,32 @@ def coordinator():
     return address
 
 
+def check_fields(terminal, fields, source):
+    """Fail if hc gave a terminal without a field that herd.py reads."""
+    for field in fields:
+        value = terminal.get(field)
+        # JSON booleans are not turns, times or exit codes, even though bool subclasses int.
+        valid = (
+            field in terminal
+            and not isinstance(value, bool)
+            and isinstance(value, SNAPSHOT_FIELDS[field])
+        )
+        # A label that is no string would hide a worker from each check of its run.
+        if valid and field == "labels":
+            valid = all(isinstance(label, str) for label in value.values())
+        if field == "status" and isinstance(value, dict):
+            valid = isinstance(value.get("state"), str)
+        if not valid:
+            raise SnapshotError(
+                f"a terminal in {source} has no valid `{field}`:"
+                f" {terminal.get('address')}. herd.py cannot use this hc."
+            )
+
+
 def coordinator_terminal(address):
     """The caller's live hc terminal."""
     info = hc_json("get", address, "--json")
+    check_fields(info, GET_FIELDS, "the hc get result")
     if info.get("state") != "live" or info.get("address") != address:
         fail(f"not a live coordinator: {address}")
     return info
@@ -313,7 +376,7 @@ def workbench_ancestor(info):
         if not shown:
             return None
         ancestor = shown[0]
-        if workbench_labels(ancestor.get("labels", {})):
+        if workbench_labels(ancestor["labels"]):
             return parent
         parent = ancestor.get("parent")
     if not parent:
@@ -330,10 +393,8 @@ def child_depth(info):
     A terminal without labels below a Workbench worker, such as a shell that
     the worker started, is refused: it would bypass the worker's limit.
     """
-    labels = info.get("labels", {})
+    labels = info["labels"]
     marker = os.environ.get("HERD_WORKER")
-    if not isinstance(labels, dict):
-        fail("a terminal with invalid labels cannot start workers")
     if "handoff" in labels:
         fail("a handoff worker cannot start workers", "Do the work in this terminal.")
     if marker is None and not workbench_labels(labels):
@@ -394,8 +455,18 @@ def slot_holders(children):
     for child in children:
         folder = Path(child["labels"]["herd"])
         try:
-            row = worker(child, folder, read_json(folder / "logs/handled.json"), now)
+            # A slot needs only `reclaimable`, so no owned folder is read.
+            row = worker(
+                child,
+                folder,
+                read_json(folder / "logs/handled.json"),
+                now,
+                compare_work=False,
+            )
             reclaimable = row["reclaimable"]
+        except SnapshotError:
+            # A bad hc record is an error of the command, not a busy worker.
+            raise
         except (OSError, ValueError):
             reclaimable = False
         name = task_name(child)
@@ -454,6 +525,172 @@ def check_limit(address, depth, children):
             code="workbench_limit",
             holders=holders,
         )
+
+
+def owns_file(logs, name, attempt):
+    """Holds the paths that an attempt owns, from `start --owns`."""
+    return logs / f"{name}.a{attempt}.owns.json"
+
+
+def read_owns(logs, name, attempt):
+    """The real paths that an attempt owns, or [] for a start without `--owns`."""
+    path = owns_file(logs, name, attempt)
+    paths = read_json(path).get("paths", [])
+    if isinstance(paths, list) and all(
+        isinstance(p, str) and os.path.isabs(p) for p in paths
+    ):
+        return paths
+    raise ValueError(f"invalid owns file: {path}")
+
+
+def owned_paths(given, cwd):
+    """Each `--owns` path as a real absolute path. A relative path starts at
+    the worker's cwd. A path can name a file that does not exist yet."""
+    if not all(given):
+        fail("an --owns path is empty")
+    return sorted({os.path.realpath(cwd / path) for path in given})
+
+
+def inside(path, folder):
+    """Whether a real path is the folder or lies in it, also when the path of
+    either differs in case, on a disk that ignores it. Only the text decides
+    for a part of a path that does not exist yet."""
+    path, folder = Path(path), Path(folder)
+    if path == folder or folder in path.parents:
+        return True
+    # The same existing directory can have different spellings even when
+    # the file below it has not been created yet.
+    base = folder
+    while not base.exists() and base.parent != base:
+        base = base.parent
+    suffix = folder.relative_to(base).parts
+    return any(
+        path.relative_to(place).parts[: len(suffix)] == suffix
+        and place.exists()
+        and os.path.samefile(place, base)
+        for place in (path, *path.parents)
+    )
+
+
+def terminal_owns(terminal):
+    """The paths that a worker's attempt owns, from its run folder."""
+    run, name = terminal["labels"].get("herd"), task_name(terminal)
+    if not isinstance(run, str) or not os.path.isabs(run):
+        return []
+    if not isinstance(name, str) or not NAME.fullmatch(name):
+        return []
+    return read_owns(Path(run) / "logs", name, attempt_of(terminal))
+
+
+def check_owns(paths, caller, depth):
+    """Refuse paths that another worker owns. Return the workers that own none.
+
+    Two paths overlap when they are equal or one holds the other. The holders
+    are the Workbench terminals of every coordinator that did not finish,
+    also a worker of the user. The caller holds the lock of all starts, and a
+    start writes its owns file before `hc run`. So no other start can take
+    the paths between this check and the launch.
+    """
+    if depth == 2:
+        # The caller is a depth 1 worker. Its child works on a part of its files.
+        allowed = terminal_owns(caller)
+        outside = [p for p in paths if not any(inside(p, own) for own in allowed)]
+        if allowed and outside:
+            fail(
+                f"a child cannot own paths outside the paths of its parent: {', '.join(outside)}",
+                "Give the child only paths inside your own paths. If the work needs"
+                " other files, report that to your coordinator.",
+                code="owns_outside_parent",
+                paths=outside,
+                parent_owns=allowed,
+            )
+    holders, unguarded = [], []
+    for terminal in events_snapshot():
+        if terminal["state"] == "finished" or "herd" not in terminal["labels"]:
+            continue
+        # A child's paths lie inside the paths of its parent, the caller.
+        if terminal["address"] == caller["address"]:
+            continue
+        row = {
+            "name": task_name(terminal),
+            "run": terminal["labels"]["herd"],
+            "terminal": terminal["address"],
+            "released": released(terminal),
+        }
+        theirs = terminal_owns(terminal)
+        shared = [
+            p for p in theirs if any(inside(p, own) or inside(own, p) for own in paths)
+        ]
+        if not theirs:
+            unguarded.append(row)
+        elif shared:
+            holders.append({**row, "paths": shared})
+    if holders:
+        names = ", ".join(
+            f"{holder['name']} ({holder['terminal']})" for holder in holders
+        )
+        fail(
+            f"a live worker already owns a path of this start: {names}."
+            " This is not a failed start.",
+            "Keep the task queued until each holder in `holders` finished. Or start"
+            " it with paths that no holder owns. Stop only a worker that you started.",
+            code="owns_overlap",
+            holders=holders,
+        )
+    return unguarded
+
+
+def guard_fields(owns, unguarded):
+    """The owned paths in a result, only for a start with `--owns`."""
+    return {"owns": owns, "unguarded": unguarded} if owns else {}
+
+
+def unguarded_step(unguarded):
+    if not unguarded:
+        return ""
+    return (
+        " Each worker in `unguarded` started without --owns, so herd.py cannot"
+        " check its files: keep its files out of this task."
+    )
+
+
+def work_hash(paths):
+    """A hash of the state of the owned paths, cheap also for a folder.
+
+    It reads no file content: for each file below a path it takes the name,
+    the type, the size and the modification time. It follows no link and
+    skips `.git` folders. So a file that was written again with the same
+    content counts as a change.
+    """
+    state = hashlib.sha256()
+
+    def add(path):
+        try:
+            info = os.lstat(path)
+        except OSError:
+            state.update(f"{path}\0missing\n".encode("utf-8", "surrogateescape"))
+            return False
+        if stat.S_ISDIR(info.st_mode):
+            return True
+        line = (
+            f"{path}\0{stat.S_IFMT(info.st_mode)}\0{info.st_size}\0{info.st_mtime_ns}\n"
+        )
+        state.update(line.encode("utf-8", "surrogateescape"))
+        return False
+
+    for path in paths:
+        if not add(path):
+            continue
+        for folder, folders, files in os.walk(path):
+            # os.walk lists links to directories in folders but never visits them.
+            folders[:] = sorted(
+                name
+                for name in folders
+                if name != ".git" and add(os.path.join(folder, name))
+            )
+            for name in sorted(files):
+                add(os.path.join(folder, name))
+    return state.hexdigest()
 
 
 def wrote_report(logs, terminal):
@@ -610,6 +847,21 @@ def resume_command(tool, command):
         return command
     words = shlex.split(command)
     return shlex.join([words[0], "resume", *words[1:]])
+
+
+def hc_untested():
+    """The version of this hc when the contract check did not run on it, else None."""
+    version = hc("--version").stdout.strip().removeprefix("hc").strip()
+    return None if version == HC_TESTED else version or "unknown"
+
+
+def untested_step(version):
+    if not version:
+        return ""
+    return (
+        f" Workbench was tested with hc {HC_TESTED}, and this is hc {version}. If a"
+        " herd.py result does not agree with `hc ls --all`, stop and tell the user."
+    )
 
 
 def check_core_account(tool):
@@ -808,6 +1060,33 @@ def current_round(logs, terminal):
     return attempt, rounds(logs, task_name(terminal)).get(attempt, 1)
 
 
+def unconfirmed_file(logs, name, attempt, round_number):
+    """Holds the message file of a round whose send hc did not confirm, and
+    in the next line the worker's turn before that send."""
+    return logs / f"{name}.a{attempt}.r{round_number}.unconfirmed"
+
+
+def unconfirmed_message(logs, terminal):
+    """The message file of a send that hc did not confirm, while the screen
+    can still show whether the worker got it, else None.
+
+    After a new turn the line can have left the screen, and the worker took
+    some message. Then a second send could give it the same work twice.
+    """
+    name = task_name(terminal)
+    try:
+        lines = (
+            unconfirmed_file(logs, name, *current_round(logs, terminal))
+            .read_text(encoding="utf-8")
+            .splitlines()
+        )
+    except OSError:
+        return None
+    if not lines or lines[1:] not in ([], [str(terminal["turn"])]):
+        return None
+    return lines[0]
+
+
 def write_message(logs, name, text):
     """Write the text to the next free `<name>.msg.<n>.md`. Return (n, path)."""
     pattern = re.compile(rf"{re.escape(name)}\.msg\.([0-9]+)\.md")
@@ -840,11 +1119,12 @@ def record_after_hc(record):
         )
 
 
-def deliver(command, args, record, on_refused=None):
+def deliver(command, args, record, on_refused=None, on_uncertain=None):
     """Send hc a request that changes a terminal.
 
     hc can deliver a request and then fail to reply, so `record` runs unless
-    hc refused the request. Only a refused request runs `on_refused`.
+    hc refused the request. Only a refused request runs `on_refused`. After a
+    reply that confirms nothing, `on_uncertain` runs in place of `record`.
     """
     try:
         result = hc_json(command, *args)
@@ -855,7 +1135,7 @@ def deliver(command, args, record, on_refused=None):
             on_refused(error)
         fail(str(error))
     except ValueError as error:
-        record_after_hc(record)
+        record_after_hc(on_uncertain or record)
         fail(f"{error}. Read the terminal before retrying.", UNCERTAIN, "unknown")
     record_after_hc(record)
     return result
@@ -889,6 +1169,7 @@ def start(args):
     if not brief.is_file():
         fail(f"write the brief first: {brief}")
     context = context_text(args.context_file)
+    owns = owned_paths(args.owns, cwd) if args.owns else []
     address = coordinator()
     info = coordinator_terminal(address)
     depth = child_depth(info)
@@ -900,6 +1181,7 @@ def start(args):
     # A handoff worker sends nothing, as the coordinator does not wait for it.
     mode = "quiet" if args.handoff else report_mode(info)
     check_core_account(tool)
+    untested = hc_untested()
 
     attempt = max(rounds(logs, args.name), default=LEGACY_ATTEMPT) + 1
     report = report_path(logs, args.name, attempt, 1)
@@ -908,6 +1190,8 @@ def start(args):
         task = handoff_task_line(brief, *settings)
     else:
         task = task_line(brief, report, address, mode, *settings)
+    if owns:
+        task += f" Owns: {', '.join(owns)}."
     labels = [
         f"herd={folder}",
         f"name={args.name}",
@@ -955,6 +1239,8 @@ def start(args):
         record=not args.dry_run,
         limited=not args.handoff,
     )
+    unguarded = check_owns(owns, info, depth) if owns else []
+    guard = guard_fields(owns, unguarded)
     if args.dry_run:
         next_step = "Nothing started. To start the worker, run the same command without --dry-run."
         result = outcome(
@@ -965,11 +1251,20 @@ def start(args):
             message=message,
             attempt=attempt,
             report=shown_report,
+            **guard,
         )
         return result, 0
+    # The paths are on disk before the launch, so the next start finds them
+    # with the new terminal. A refused start took no attempt and owns nothing.
+    guard_file = owns_file(logs, args.name, attempt)
+    guard_file.unlink(missing_ok=True)
+    if owns:
+        write_json(guard_file, {"paths": owns})
     # A launch that hc refused reached no terminal, so it is not a failed start.
     record = partial(record_round, logs, args.name, attempt, 1)
-    started = deliver("run", run_args, record)
+    started = deliver(
+        "run", run_args, record, lambda _: guard_file.unlink(missing_ok=True)
+    )
 
     next_step = (
         f"{wait_step(shlex.quote(str(folder)))} The first turn has not started yet."
@@ -980,7 +1275,7 @@ def start(args):
             " belongs to the user: herd.py does not count, wait for, send to or end it."
         )
     result = outcome(
-        next_step,
+        next_step + unguarded_step(unguarded) + untested_step(untested),
         "applied",
         name=args.name,
         terminal=started["address"],
@@ -992,7 +1287,10 @@ def start(args):
         attempt=attempt,
         report=shown_report,
         handoff=args.handoff,
+        **guard,
     )
+    if untested:
+        result["hc_untested"] = untested
     return result, 0
 
 
@@ -1020,8 +1318,9 @@ def events_snapshot(*filters):
     if not isinstance(terminals, list):
         raise SnapshotError("hc events snapshot has no terminal list")
     for t in terminals:
-        if not isinstance(t, dict) or not isinstance(t.get("labels", {}), dict):
+        if not isinstance(t, dict):
             raise SnapshotError("invalid terminal in hc events snapshot")
+        check_fields(t, SNAPSHOT_FIELDS, "the hc events snapshot")
     return terminals
 
 
@@ -1183,12 +1482,18 @@ def worker_next(row, ended, run):
             f"The first turn did not start in 10 minutes. Read the screen with"
             f" hc read {terminal} and tell the user what it shows. {NO_SECRETS}"
         )
-    if row["stalled"] and row["status_age_s"] >= LAST_STALL_SECONDS:
+    if row["last_stall_notice"]:
         return (
             "The working status did not change in 2 hours. This is the last stall"
             f" notice. Read the screen with hc read {terminal} and tell the user"
             " once more that the worker worked 2 hours without a change. Do not"
             " stop the worker only because it is silent."
+        )
+    if row["stalled"] and row["status_age_s"] >= LAST_STALL_SECONDS:
+        return (
+            "The working status did not change in 2 hours, and herd.py gave the"
+            f" last stall notice for it. {wait_step(run)} Do not stop the worker"
+            " only because it is silent."
         )
     if row["stalled"]:
         return (
@@ -1202,18 +1507,42 @@ def worker_next(row, ended, run):
         )
     if row["owes"] == "verify":
         return f"Read {report} and check the work. Then run {ack_step}."
+    send_step = f"herd.py send --run {run} {name}"
+    nudge = f"{send_step} 'Write your report file and report.'"
     if row["needs_report"]:
+        step = f"Read the screen with hc read {terminal}. {USAGE_LIMIT}"
+        message = row["unconfirmed_message"]
+        if message:
+            step += (
+                f" hc did not confirm the send of {message}. If the screen does"
+                " not show the line that names this file, the worker did not get"
+                f" the message: send it again with {send_step} --text-file"
+                f" {shlex.quote(message)}. Else, if"
+            )
+        else:
+            step += " If"
+        step += f" the report is still missing, run {nudge}"
+        return step
+    if row["waiting_idle"]:
         return (
-            f"Read the screen with hc read {row['terminal']}. If the report is"
-            f" still missing, run herd.py send --run {run} {name}"
-            " 'Write your report file and report.'"
+            "The turn ended with a Waiting report, and the status did not change"
+            f" in 30 minutes. Read the screen with hc read {terminal}. {USAGE_LIMIT}"
+            " If a subagent or a background command of the worker still runs:"
+            f" {wait_step(run)} If none runs, run {nudge}"
         )
     if row["waiting"] or not ended:
         return wait_step(run)
+    if row.get("work_changed"):
+        paths = ", ".join(row["owns"])
+        return (
+            f"A file that {name} owns changed after you acknowledged {report}."
+            f" Read the diff of the owned paths ({paths}) and check the work"
+            f" again. Then run {ack_step}."
+        )
     return f"Send more work with herd.py send --run {run} {name}, or run {stop_step}."
 
 
-def worker(terminal, folder, handled, now):
+def worker(terminal, folder, handled, now, compare_work=True):
     labels = terminal["labels"]
     name = task_name(terminal)
     logs = folder / "logs"
@@ -1237,18 +1566,31 @@ def worker(terminal, folder, handled, now):
         "attempt": attempt,
         "round": round_number,
         **report_state(report, labels.get("role"), handled),
+        "status_ms": terminal.get("status_ms"),
         "status_age_s": status_age,
         "progress": progress,
         "progress_age_s": progress_age,
         "brief_changed": brief_changed(logs, terminal),
         "user_turns": user_turns(logs, terminal),
+        "unconfirmed_message": unconfirmed_message(logs, terminal),
     }
+    owns = read_owns(logs, name, attempt)
+    if owns:
+        row["owns"] = owns
     ended = turn_ended(terminal)
     child = ended and has_live_child(terminal)
     row["needs_report"] = ended and not row["report_ok"] and not child
     row["reclaimable"] = (
         live and ended and row["report_ok"] and not row["waiting"] and not child
     )
+    if owns:
+        # The hash reads the data of each file below the paths. So only a
+        # worker that the coordinator could stop now gets one, and only after
+        # an ack of its report, which gives the state to compare with.
+        acked = read_json(logs / ACKED_WORK).get(report.name) if compare_work else None
+        row["work_changed"] = (
+            row["reclaimable"] and acked is not None and acked != work_hash(owns)
+        )
     # hc counts a turn only when the status leaves `working`, so a long first
     # turn shows turn 0.
     row["start_unconfirmed"] = (
@@ -1264,6 +1606,21 @@ def worker(terminal, folder, handled, now):
         and status_age is not None
         and status_age > STALL_SECONDS
     )
+    row["last_stall_notice"] = (
+        row["stalled"]
+        and status_age >= LAST_STALL_SECONDS
+        and first_line(last_stall_file(logs, name, attempt))
+        != str(terminal["status_ms"])
+    )
+    # Nothing else flags a worker that waits for work that ended or never ran.
+    row["waiting_idle"] = (
+        live
+        and ended
+        and row["waiting"]
+        and not child
+        and status_age is not None
+        and status_age > WAITING_IDLE_SECONDS
+    )
     # A Waiting report says that work still ran, so the work did not finish.
     row["exited_without_report"] = terminal.get("state") == "finished" and (
         not row["report_exists"] or row["waiting"]
@@ -1272,15 +1629,37 @@ def worker(terminal, folder, handled, now):
     return row
 
 
+def last_stall_file(logs, name, attempt):
+    """Holds the `status_ms` of the stall that got the last stall notice."""
+    return logs / f"{name}.a{attempt}.last-stall"
+
+
+def record_stall_notices(folder, current):
+    """Record each last stall notice of a result, so that it shows only once
+    for each stall. Call this only when the whole result is built: an error
+    after it would lose the notice."""
+    for row in current["workers"]:
+        if not row["last_stall_notice"]:
+            continue
+        marker = last_stall_file(folder / "logs", row["name"], row["attempt"])
+        try:
+            marker.write_text(str(row["status_ms"]), encoding="utf-8")
+        except OSError:
+            # The result still gives its notices. Without the marker, the
+            # next result only gives this one again.
+            pass
+
+
 def run_status(folder):
-    handled = read_json(folder / "logs/handled.json")
+    logs = folder / "logs"
+    handled = read_json(logs / "handled.json")
     now = now_ms()
     terminals = snapshot(folder)
-    workers = [
-        worker(t, folder, handled, now)
-        for t in terminals
-        if not released(t) and not replaced(t, folder / "logs", terminals)
-    ]
+    workers = []
+    for t in terminals:
+        if released(t) or replaced(t, logs, terminals):
+            continue
+        workers.append(worker(t, folder, handled, now))
     users = [
         {
             "name": task_name(t),
@@ -1321,7 +1700,9 @@ def status(args):
     next_step = "Do the next step of each worker."
     if not current["workers"]:
         next_step = "No worker is in this run. Start one, or clean the run."
-    return outcome(next_step, "none", **current), 0
+    result = outcome(next_step, "none", **current)
+    record_stall_notices(folder, current)
+    return result, 0
 
 
 def message_text(args):
@@ -1456,7 +1837,21 @@ def send(args):
                 interrupt=interrupt,
             )
 
-    sent = deliver("send", ["--json", "--", address, notice], record, refused)
+    def uncertain():
+        # The round advances, as the worker can have the message. Status must
+        # not ask for a report of a message that the worker never got.
+        record()
+        # hc counts the interrupted turn when it leaves working, before the send.
+        turn = target["turn"]
+        if interrupt and interrupt["interrupted"]:
+            turn += 1
+        unconfirmed_file(logs, args.name, attempt, round_number + 1).write_text(
+            f"{message}\n{turn}\n", encoding="utf-8"
+        )
+
+    sent = deliver(
+        "send", ["--json", "--", address, notice], record, refused, uncertain
+    )
     if sent.get("started") is True and isinstance(sent.get("turn"), int):
         record_after_hc(
             partial(
@@ -1504,8 +1899,17 @@ def ack(args):
         fail(f"{args.name} has no report in its role's format: {report}")
     handled_file = folder / "logs/handled.json"
     handled = read_json(handled_file)
-    handled[report.name] = digest(report)
-    write_json(handled_file, handled)
+    checksum = digest(report)
+    owns = read_owns(folder / "logs", args.name, row["attempt"])
+    if owns:
+        work_file = folder / "logs" / ACKED_WORK
+        work = read_json(work_file)
+        work[report.name] = work_hash(owns)
+        write_json(work_file, work)
+    # Publish the acknowledgment only once its comparison state is on disk.
+    if handled.get(report.name) != checksum:
+        handled[report.name] = checksum
+        write_json(handled_file, handled)
     run = shlex.quote(str(folder))
     next_step = (
         f"Send more work with herd.py send --run {run} {args.name}, or stop the"
@@ -1616,6 +2020,7 @@ def wait_once(folder, wait_seconds):
         # The wait already consumed the news. Return it even if status failed.
         current = None
         failure = str(error)
+        bad_record = isinstance(error, SnapshotError)
     else:
         addresses.update(w["terminal"] for w in current["workers"])
     children = [c for c in news["children"] if not no_news(c)]
@@ -1627,6 +2032,8 @@ def wait_once(folder, wait_seconds):
             "Do not wait again for this news: it is in `wait`. Run herd.py status"
             " when hc works again."
         )
+        if bad_record:
+            next_step = f"{TELL_BAD_RECORD} {next_step}"
         return outcome(next_step, "none", wait=news, status=None, error=failure), 1
     next_step = (
         "Do the next step of each worker in status. Then start the next wait"
@@ -1639,7 +2046,9 @@ def wait_once(folder, wait_seconds):
     ):
         news["reason"] = "no_workers"
         next_step = "Do not start another wait: no worker is live and no news is left."
-    return outcome(next_step, "none", wait=news, status=current), 0
+    result = outcome(next_step, "none", wait=news, status=current)
+    record_stall_notices(folder, current)
+    return result, 0
 
 
 def stop_one(terminal):
@@ -1784,27 +2193,79 @@ def run_row(run, children):
     return {
         "run": run,
         "folder_exists": logs.is_dir(),
-        "ledger": (logs / "run.md").is_file(),
+        "ledger": has_ledger(Path(run)),
         "live": sum(holds_slot(child) for child in children),
         "workers": workers,
     }
 
 
+def has_ledger(folder):
+    ledger = folder / "logs/run.md"
+    return (
+        ledger.is_file() and not ledger.is_symlink() and not ledger.parent.is_symlink()
+    )
+
+
+def idle_folders(terminals, now):
+    """The scratch run folders that no live worker of any coordinator uses.
+
+    A stop removes its workers from hc, and a session can end before its
+    cleanup. Then only the folder shows that a run was not cleaned.
+    """
+    used = [
+        t["labels"]["herd"]
+        for t in terminals
+        if t["state"] != "finished" and "herd" in t["labels"]
+    ]
+    rows = []
+    for given in sorted(RUN_ROOTS[0].glob("*/*/herd-*")):
+        logs = given / "logs"
+        if (
+            given.is_symlink()
+            or not RUN_NAME.fullmatch(given.name)
+            or not logs.is_dir()
+        ):
+            continue
+        folder = given.resolve()
+        if any(holds(folder, run) for run in used):
+            continue
+        ledger = has_ledger(folder)
+        next_step = "herd.py clean requires the run's own logs/run.md. Tell the user the folder."
+        if ledger:
+            next_step = f"herd.py clean --run {shlex.quote(str(given))}"
+        try:
+            age = age_s(int(logs.stat().st_mtime * 1000), now)
+        except OSError:
+            age = None
+        rows.append(
+            {"run": str(given), "ledger": ledger, "age_s": age, "next": next_step}
+        )
+    return rows
+
+
 def runs(args):
     """The runs of the caller's Workbench children that hc still shows, live
-    and finished. Takes no lock and changes nothing."""
+    and finished, and the run folders that no live worker uses. Takes no lock
+    and changes nothing."""
+    address = coordinator()
+    terminals = events_snapshot()
     found = {}
-    for child in workbench_children(coordinator()):
-        run = child["labels"]["herd"]
-        if isinstance(run, str):
+    for child in terminals:
+        run = child["labels"].get("herd")
+        if child["parent"] == address and isinstance(run, str):
             found.setdefault(run, []).append(child)
     rows = [run_row(run, children) for run, children in sorted(found.items())]
     next_step = (
         "Run herd.py status --run <run> for each run with a live worker. Before"
         " you restart the task of a finished worker, read the git diff of its"
         " owned files. Clean a run without a live worker with herd.py clean."
+        " Each folder in `idle_folders` has no live worker of any coordinator,"
+        " but another session can still read its reports. Run its `next` step"
+        " only for a run of this session, or when the user tells you to."
     )
-    return outcome(next_step, "none", runs=rows), 0
+    return outcome(
+        next_step, "none", runs=rows, idle_folders=idle_folders(terminals, now_ms())
+    ), 0
 
 
 @terminal_lock()
@@ -2014,9 +2475,12 @@ def resume(args):
     depth = child_depth(info)
     mode = report_mode(info)
     check_limit(address, depth, workbench_children(address))
+    attempt, round_number = current_round(logs, old)
+    # The new terminal keeps the attempt, and so the attempt's owned paths.
+    owns = read_owns(logs, args.name, attempt)
+    unguarded = check_owns(owns, info, depth) if owns else []
     check_core_account(tool)
 
-    attempt, round_number = current_round(logs, old)
     head = task_head(
         logs / f"{args.name}.brief.md", report_path(logs, args.name, attempt, 1)
     )
@@ -2061,7 +2525,7 @@ def resume(args):
         partial(claim.write_text, f"resumed from {old['address']}", encoding="utf-8")
     )
     result = outcome(
-        f"{wait_step(shlex.quote(str(folder)))} Report: {report}.",
+        f"{wait_step(shlex.quote(str(folder)))} Report: {report}.{unguarded_step(unguarded)}",
         "applied",
         name=args.name,
         terminal=started["address"],
@@ -2072,25 +2536,26 @@ def resume(args):
         message=str(message),
         report=str(report),
         old_terminal_removed=remove_replaced(old),
+        **guard_fields(owns, unguarded),
     )
     return result, 0
 
 
 def holds(folder, run):
-    """Whether the folder is the run folder or holds it, also when the path of
-    either differs in case, on a disk that ignores it."""
-    if not isinstance(run, str) or not os.path.isabs(run):
-        return False
-    path = Path(run)
-    return any(
-        place == folder or (place.exists() and os.path.samefile(place, folder))
-        for place in (path, *path.parents)
-    )
+    """Whether the folder is the run folder or holds it."""
+    return isinstance(run, str) and os.path.isabs(run) and inside(run, folder)
 
 
 @terminal_lock()
 def clean(args):
-    """Delete a scratch run folder only when no live worker uses it."""
+    """Delete a scratch run folder only when no live worker uses it, and
+    remove the finished terminals of its runs from hc.
+
+    The snapshot under the lock decides: a terminal that is not finished
+    blocks the cleanup, and then nothing is removed. A finished terminal that
+    hc does not remove cannot make the run live, so the folder is still
+    deleted, and the result gives each terminal with `removed` and the error.
+    """
     given = Path(args.run)
     folder = run_folder(args.run)
     blocked = []
@@ -2100,20 +2565,19 @@ def clean(args):
     if (
         root not in RUN_ROOTS
         or folder != root.parent.resolve() / "agents" / given.relative_to(root)
-        or not re.fullmatch(r"herd-[A-Za-z0-9._-]+\.[A-Za-z0-9]{6}", given.name)
+        or not RUN_NAME.fullmatch(given.name)
     ):
         blocked.append(
             f"expected the original scratch herd-<slug> path under /tmp/agents: {given}"
         )
-    ledger = folder / "logs/run.md"
-    if not ledger.is_file() or ledger.is_symlink() or ledger.parent.is_symlink():
+    if not has_ledger(folder):
         blocked.append("the run must have its own logs/run.md ledger")
     # hc ls gives no labels, and its label filter matches only the exact path.
+    of_run = [t for t in events_snapshot() if holds(folder, t["labels"].get("herd"))]
     blocked += [
-        f"{t.get('address')} has not confirmed it finished the run"
-        for t in events_snapshot()
-        if t.get("state") != "finished"
-        and holds(folder, t.get("labels", {}).get("herd"))
+        f"{t['address']} has not confirmed it finished the run"
+        for t in of_run
+        if t["state"] != "finished"
     ]
     result = {"run": folder.name, "folder": str(folder), "removed": not blocked}
     if blocked:
@@ -2121,9 +2585,17 @@ def clean(args):
             "Do not delete the folder by hand. Clear each blocker, then run"
             " herd.py clean again."
         )
-        return outcome(next_step, "none", **result, blockers=blocked), 1
+        return outcome(next_step, "none", **result, terminals=[], blockers=blocked), 1
+    # Each one is finished, of any coordinator: its briefs and reports go with the folder.
+    terminals = [stop_one(t) for t in of_run]
     shutil.rmtree(folder)
-    return outcome("Report the result of each worker.", "applied", **result), 0
+    next_step = "Report the result of each worker."
+    if any(not row["removed"] for row in terminals):
+        next_step += (
+            " hc did not remove each terminal with `removed: false`. It is"
+            " finished, and hc removes it itself in 24 hours: do not run clean again."
+        )
+    return outcome(next_step, "applied", **result, terminals=terminals), 0
 
 
 def main():
@@ -2146,6 +2618,12 @@ def main():
         "--handoff",
         action="store_true",
         help="give the worker to the user; only when the user asks",
+    )
+    start_cmd.add_argument(
+        "--owns",
+        action="append",
+        metavar="PATH",
+        help="a file or folder that the worker owns; refuse a path that a live worker owns",
     )
     start_cmd.set_defaults(run_command=start)
     slots_cmd = commands.add_parser("slots")
@@ -2202,6 +2680,9 @@ def main():
     args = parser.parse_args()
     try:
         result, code = args.run_command(args)
+    except SnapshotError as error:
+        # Also stop and clean read each snapshot before they change anything.
+        fail(str(error), BAD_RECORD, "none")
     except (OSError, ValueError) as error:
         effects = getattr(args, "error_effects", "none")
         uncertain = effects == "unknown" or isinstance(error, HcTimeout)

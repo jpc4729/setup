@@ -93,11 +93,13 @@ codex_requirements() {
 
 source "$repo/bin/codex-reserve"
 source "$repo/herdr-app/mods/accounts/agent-home.sh"
+source "$repo/codex-reserve-plugins.sh"
 
 # Only homes linked to the primary instructions or settings opt into updates.
 codex_homes=("$HOME/.codex-reserve")
 install_agent_homes() {
   local file home
+  _codex_login_safe "$HOME/.codex"
   for file in "$HOME"/.claude-?*/settings.json "$HOME"/.codex-?*/AGENTS.md; do
     home="${file%/*}"
     [[ -d "$home" && ! -L "$home" ]] || continue
@@ -212,9 +214,13 @@ confirm_replacement() {
 # merge <repo file> <home file>
 merge() (
   local source="$1" live="$2" parent="${2%/*}" stage expanded snapshot candidate base state="" settings_os
+  local merged_file
   local backup="$2.bak" candidate_state next_backup next_state previous="" previous_snapshot previous_state=""
   if [[ -n "$dry" ]]; then
     echo "merge $source into $live"
+    if [[ "$live" == "$HOME/.codex-reserve/config.toml" ]]; then
+      echo "sync Codex plugin packages and tool approvals from $HOME/.codex into $parent"
+    fi
     return
   fi
   settings_os="$(uname -s)"
@@ -231,7 +237,7 @@ merge() (
     # After backup publication, interruption can leave this as the last link.
     if [[ -n "$previous" && -f "$previous" && ! "$previous" -ef "$backup" ]]; then
       echo "install.sh: previous backup kept at $previous" >&2
-      rm -f "$expanded" "$snapshot" "$candidate" "$next_backup" "$previous_snapshot"
+      rm -f "$expanded" "$snapshot" "$candidate" "$next_backup" "$previous_snapshot" "$stage/merged" "$stage/reserve.json"
     else
       rm -rf "$stage"
     fi
@@ -265,9 +271,26 @@ merge() (
     base="$snapshot"
   fi
 
-  if ! merge_settings "$source" "$base" "$expanded" > "$candidate" || [[ ! -s "$candidate" ]]; then
+  # Publish the settings and mirrored approvals in the same replacement.
+  merged_file="$candidate"
+  if [[ "$live" == "$HOME/.codex-reserve/config.toml" ]]; then
+    if [[ ! -s "$HOME/.codex/config.toml" ]] || ! settings_readable "$source" "$HOME/.codex/config.toml"; then
+      echo "install.sh: unreadable primary Codex settings. Left $live alone." >&2
+      return 0
+    fi
+    merged_file="$stage/merged"
+  fi
+  if ! merge_settings "$source" "$base" "$expanded" > "$merged_file" || [[ ! -s "$merged_file" ]]; then
     settings_error 'could not merge settings' "$live"
     return 1
+  fi
+  if [[ "$merged_file" != "$candidate" ]]; then
+    copy_reserve_plugins || return 1
+    if ! mirror_reserve "$merged_file" "$stage/reserve.json" > "$candidate" ||
+      [[ ! -s "$candidate" ]] || ! settings_readable "$source" "$candidate"; then
+      settings_error 'could not mirror primary settings' "$live"
+      return 1
+    fi
   fi
   if [[ -z "$state" ]]; then
     if ! candidate_state="$(file_state "$candidate")" || [[ "$candidate_state" != *:"$EUID":*:600 ]] || ! without_acl "$candidate"; then
@@ -284,6 +307,18 @@ merge() (
   elif [[ "$?" != 1 ]]; then
     settings_error 'could not compare settings' "$live"
     return 1
+  elif [[ "$merged_file" != "$candidate" ]]; then
+    # Mirroring can move a whole TOML table without changing its values.
+    local before after
+    if ! before="$(yq -p toml -o json -I 0 'sort_keys(..)' "$snapshot")" ||
+      ! after="$(yq -p toml -o json -I 0 'sort_keys(..)' "$candidate")"; then
+      settings_error 'could not compare settings' "$live"
+      return 1
+    fi
+    if [[ "$before" == "$after" ]]; then
+      confirm_snapshot "$live" "$state" "$snapshot"
+      return
+    fi
   fi
 
   if ! chmod "${state##*:}" "$candidate" || ! candidate_state="$(file_state "$candidate")" ||
@@ -342,7 +377,7 @@ merge() (
 # Finish the build before replacing any installed file.
 cli="$repo/herdr-app/workbench-cli"
 release=""
-helpers=("$cli"/helpers/workbench-{agy,codex,limits}.py "$cli"/helpers/workbench-{accounts,data,discovery,keys,render,sessions,shell,usage}.zsh)
+helpers=("$cli"/helpers/workbench-{agy,codex,limits,recovery}.py "$cli"/helpers/workbench-{accounts,data,discovery,keys,render,sessions,shell,usage}.zsh)
 for helper in "${helpers[@]}"; do
   if [[ ! -f "$helper" || -L "$helper" ]]; then
     echo "install.sh: missing Workbench helper $helper" >&2
@@ -629,12 +664,35 @@ install_workbench() (
 HELPERS
 )
 
+install_herdr_login() (
+  local agents="$HOME/Library/LaunchAgents" name=com.jpc4729.herdr-login.plist stage
+  [[ ! -L "$HOME/Library" && ! -L "$agents" ]] || workbench_error "expected a separate directory at $agents"
+  [[ -f "$cli/$name" && ! -L "$cli/$name" ]] || workbench_error "missing login item at $cli/$name"
+  if [[ -e "$agents/$name" || -L "$agents/$name" ]]; then
+    if [[ -L "$agents/$name" || ! -f "$agents/$name" ]] || ! cmp -s "$cli/$name" "$agents/$name"; then
+      echo "install.sh: existing login item $agents/$name left alone" >&2
+    fi
+    return
+  fi
+  if [[ -n "$dry" ]]; then
+    echo "install $agents/$name"
+    return
+  fi
+  umask 022
+  mkdir -p "$agents"
+  stage="$(mktemp -d "$agents/.setup-login.XXXXXX")"
+  trap 'rm -rf "$stage"' EXIT
+  install -m 644 "$cli/$name" "$stage/$name"
+  link "$stage/$name" "$agents/$name"
+)
+
 # Every tool's rules run checks through quiet, so it must be on PATH.
 [[ -n "$dry" ]] || mkdir -p "$HOME/.local/bin"
 rsync -a ${dry:+"$dry"} --checksum --backup --suffix=.bak \
   "$repo"/bin/{quiet,scratch,agent-stats,codex-reserve,agent-browser} "$HOME/.local/bin/"
 install_workbench
 if [[ "$(uname -s)" == Darwin ]]; then
+  install_herdr_login
   [[ -n "$dry" ]] || mkdir -p "$HOME/Library/Fonts"
   rsync -a ${dry:+"$dry"} --checksum --backup --suffix=.bak "$cli/assets/HerdrTools.ttf" "$HOME/Library/Fonts/"
   ghostty="$HOME/Library/Application Support/com.mitchellh.ghostty/config"
@@ -757,11 +815,30 @@ known_skill() (
   [[ ! -L "$HOME/.agents" && ! -L "$HOME/.agents/skills" && ! -L "$HOME/.claude" && ! -L "$HOME/.claude/skills" ]] || return 1
   cd "$old" || return 1
   shopt -s dotglob nullglob
-  local files=(* agents/* scripts/*)
-  [[ ${#files[@]} == 5 && -f SKILL.md && -f agents/openai.yaml && -f scripts/herd.py ]] || return 1
+  local files=(* agents/* references/* scripts/*)
+  [[ -f SKILL.md && -f agents/openai.yaml && -f scripts/herd.py ]] || return 1
   for file in "${files[@]}"; do
     [[ ! -L "$file" ]] || return 1
   done
+  if [[ "$1" == workbench && ${#files[@]} == 12 ]]; then
+    # Workbench c865ba2 includes six references.
+    for file in references/*; do
+      [[ -f "$file" ]] || return 1
+    done
+    shasum -a 256 -c - > /dev/null 2>&1 << 'HASHES'
+605b8c338ad896100bbacf213e212ea673b063cf88cd7d3e7838205233301ba4  SKILL.md
+3ea119c1402a1e094ba209d689ddc075ba419ffc3d6f69ef082766c74d088909  agents/openai.yaml
+ca7c009204c6ad01ec073342308c5928710f191f9c89843a47c19b7d8e6cc469  references/depth-1.md
+89a97973e3c5554cc34a67263165e24a933461c51987123150987c277b8ea59f  references/handoff.md
+8caf70be5d69c72010c7d3d3b71a77315bbeda663ba08085acc66413973e0937  references/limits.md
+c20c2f1de67dcb5d952566afbe6e0018f6528f358613a6757fdb960cf471f3fb  references/recovery.md
+1d188752bdc2004f9f7416a7332c11446baa2469c98c4cf5d58af9e244aab326  references/send-mode.md
+432295c6b6d5c3f638cc6164f7d4edeee5b0c7d4b705219cbc6c0e79c87d90c0  references/start-options.md
+9bc7a18d5d31b17cde80ef51eebee2ab835225ecc60d661dd5bea090f8776cd5  scripts/herd.py
+HASHES
+    return
+  fi
+  [[ ${#files[@]} == 5 ]] || return 1
   if [[ $1 == herd ]]; then
     # 2e98a1b
     shasum -a 256 -c - > /dev/null 2>&1 << 'HASHES'

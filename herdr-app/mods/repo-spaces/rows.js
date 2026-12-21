@@ -3,15 +3,15 @@ import { div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, Button, Scrollbar } from "gpui-base";
 import { run } from "herdr";
 import { popupSize } from "./popup.js";
+import { ROW_HEIGHT } from "./layout.js";
 import { counts, placeName } from "./model.js";
 import { chromeIcon, countTip, spacesIcon } from "./menus.js";
-import { stateDetail, statusOrder, urgency } from "./live.js";
+import { stateDetail, statusOrder } from "./live.js";
 import { dot, logo, number, stateIcon, symbol, total } from "./status.js";
 
 /** @import { Context, Element } from "gpui-kit" */
-/** @import { SpaceInfo } from "herdr" */
 /** @import { Group, Kid, Place, Row, WaitingItem } from "./model.js" */
-/** @import { RowFocus } from "./focus.js" */
+/** @import { RowFocus, RowKeys } from "./focus.js" */
 /** @import { Palette } from "./menus.js" */
 /** @import { Git } from "./git-state.js" */
 /** @typedef {(cx: Context) => void} RowAction */
@@ -28,9 +28,15 @@ export function search(t, hint) {
     .when(Boolean(hint), (el) => el.child(div().flex_none().text_size(11).child(hint))));
 }
 
+// Native lazy lists forbid handlers. Leave one cheap keyboard target per
+// offscreen row so native Tab order and scroll_to_item indices never change.
+/** @param {RowFocus} focus @param {string} id @param {string} label @param {RowKeys} keys */
+export function offscreen(focus, id, label, keys) {
+  const row = div().id(id).h(ROW_HEIGHT).flex_none().role("button").accessibility_label(label);
+  return focus.tabStop(row, focus.handle(id), keys);
+}
+
 // A level's indent is a chevron and its gap, so a row's label starts under its parent's.
-// Every row of the list has one height.
-export const ROW_HEIGHT = 26;
 /** @param {number} depth */
 export const pad = (depth) => 6 + 17 * depth;
 
@@ -133,13 +139,15 @@ export function summaryDetail(row) {
   return [summaryTitle(row), states.join(" · ")].join("\n");
 }
 
-/** @param {Group | Place} row @param {string} tip @param {RowAction} activate @param {RowFocus} focus @param {Palette} t */
-export function summary(row, tip, activate, focus, t) {
-  const entries = "places" in row ? row.places.flatMap((x) => x.entries) : row.entries;
+/** @param {Group | Place} row @param {string} tip @param {RowAction} activate @param {RowFocus} focus @param {Palette} t @param {boolean} visible */
+export function summary(row, tip, activate, focus, t, visible) {
   const id = `summary-${row.id}`;
+  const label = `Show waiting in ${row.label}\n${tip}`;
+  if (!visible) return offscreen(focus, id, label, { activate });
+  const entries = "places" in row ? row.places.flatMap((x) => x.entries) : row.entries;
   // Stop the press inside the key target so releasing focus cannot cancel the click.
   const button = h_flex().id(id).flex_none().h(20).items_center().rounded(4).cursor_pointer()
-    .hover((s) => s.bg(t.selected)).role("button").tooltip(tip).accessibility_label(`Show waiting in ${row.label}\n${tip}`)
+    .hover((s) => s.bg(t.selected)).role("button").tooltip(tip).accessibility_label(label)
     .child(h_flex().id(`click-${id}`).h_full().gap(4).items_center()
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); activate(cx); })
@@ -242,36 +250,18 @@ export function waitingLine(n, collapsed, t, next) {
     .child(div().flex_1().min_w(0)).child(symbol("arrow-right").text_color(t.muted))];
 }
 
-// A kept child also contributes to the space with its own pane. It never
-// contributes twice to the folded session total.
-/** @param {string[]} order @param {Map<string,SpaceInfo>} byId @param {Row[]} rows @param {RowFocus} focus @param {Palette} t */
-export function compact(order, byId, rows, focus, t) {
-  /** @type {Map<string, Row[]>} */
-  const members = new Map();
-  for (const id of order) members.set(id, []);
-  /** @type {string[]} */
-  const path = [];
-  for (const row of rows) {
-    path.length = "depth" in row ? row.depth + 1 : 0;
-    path.push(row.space);
-    for (const id of new Set(path)) if (id) members.get(id)?.push(row);
-  }
-  return order.flatMap((id, n) => {
-    const s = byId.get(id);
-    if (!s) return [];
-    const entries = members.get(id);
-    const top = entries.reduce((a, b) => !a || urgency(b.status) > urgency(a.status) ? b : a, null);
-    const tip = `${n + 1}. ${s.name}\n${top?.detail ?? "Unreported"}`;
-    const activate = () => run("space.select", { id: s.id });
-    const key = `space-${s.id}`;
-    const row = h_flex().id(key).h(26).gap(2).rounded(6).justify_center().items_center()
-      .tooltip(tip).role("button").accessibility_label(tip)
-      .when(s.active, (el) => el.bg(t.selected))
-      .when(!s.active, (el) => el.hover((st) => st.bg(t.hover)))
-      .on_click(activate)
-      .child(stateIcon(top?.status, entries.length ? unreportedGroup(entries) : "panels-top-left"))
-      .child(div().min_w(12).text_center().text_size(12).text_color(s.active ? t.foreground : t.muted).child(String(n + 1)))
-      .child(dot(top?.status));
-    return [h_flex().flex_none().justify_center().child(focus.focusable(row, key, { activate }, t, tip))];
-  });
+/** @param {import("./outline.js").Rail} item @param {RowFocus} focus @param {Palette} t @param {boolean} visible */
+export function compact({ id, space, number, top, entries }, focus, t, visible) {
+  const tip = `${number}. ${space.name}\n${top?.detail ?? "Unreported"}`;
+  const activate = () => run("space.select", { id: space.id });
+  if (!visible) return offscreen(focus, id, tip, { activate });
+  const row = h_flex().id(id).h(ROW_HEIGHT).gap(2).rounded(6).justify_center().items_center()
+    .tooltip(tip).role("button").accessibility_label(tip)
+    .when(space.active, (el) => el.bg(t.selected))
+    .when(!space.active, (el) => el.hover((st) => st.bg(t.hover)))
+    .on_click(activate)
+    .child(stateIcon(top?.status, entries.length ? unreportedGroup(entries) : "panels-top-left"))
+    .child(div().min_w(12).text_center().text_size(12).text_color(space.active ? t.foreground : t.muted).child(String(number)))
+    .child(dot(top?.status));
+  return h_flex().flex_none().justify_center().child(focus.focusable(row, id, { activate }, t, tip));
 }

@@ -41,15 +41,18 @@ def account(used, saved):
     }
 
 
-def transcript(path, cwd, prompt):
+def transcript(path, cwd, prompt, *messages):
     path.parent.mkdir(parents=True, exist_ok=True)
+    lines = [
+        {"type": "user", "cwd": str(cwd), "message": {"role": "user", "content": text}}
+        for text in messages
+    ]
+    lines.append({"cwd": str(cwd), "lastPrompt": prompt})
     path.write_text(
-        json.dumps(
-            {"cwd": str(cwd), "lastPrompt": prompt},
-            ensure_ascii=False,
-            separators=(",", ":"),
-        )
-        + "\n",
+        "".join(
+            json.dumps(line, ensure_ascii=False, separators=(",", ":")) + "\n"
+            for line in lines
+        ),
         encoding="utf-8",
     )
 
@@ -102,6 +105,7 @@ def fake(tool, args):
                             "cwd": os.environ["WORKBENCH_TEST_CWD"],
                             "updatedAt": int(time.time()),
                             "name": title,
+                            "preview": os.environ.get("WORKBENCH_TEST_PREVIEW"),
                         }
                     ]
                 }
@@ -415,6 +419,52 @@ def test_list_repos(home, env, direct, installed, fake_tool):
         ["acme/api", "api", str(owner / "api/main"), "0"],
         ["acme/alpha", "alpha", str(owner / "alpha/feat2"), "0"],
     ]
+
+
+def test_worker_sessions(home, env, direct, case):
+    """The list and picker mark only coordinator assignments in the first message."""
+    folder = home / ".local/src/acme/api/main"
+    folder.mkdir(parents=True)
+    project = home / ".claude/projects" / re.sub(r"[^a-zA-Z0-9]", "-", str(folder))
+    task = "Read the brief.\n\nBrief: /tmp/b.md. Report: /tmp/r.md. Coordinator: t7t. Mode: send. Workbench depth: 1."
+    handoff = "Read the brief.\n\nBrief: /tmp/b.md. Workbench depth: 1. Model: default. Effort: default."
+    transcript(project / "worker.jsonl", folder, "Build the parser", task, "Go on")
+    transcript(project / "handoff.jsonl", folder, "Ship the parser", handoff)
+    transcript(
+        project / "quoted.jsonl", folder, "Plan the parser", "Split this work", task
+    )
+    transcript(project / "plain.jsonl", folder, "Fix the login")
+    transcript(
+        project / "asked.jsonl",
+        folder,
+        "Explain the row",
+        "Why Coordinator: t5. Mode: quiet. here?",
+    )
+    env = {
+        **env,
+        "HOME": str(home),
+        "WORKBENCH_TEST_CWD": str(folder),
+        "WORKBENCH_TEST_PREVIEW": task,
+    }
+    rows = direct("--list", "sessions", cwd=folder, env=env)
+    assert sorted((row[1], row[-1]) for row in rows) == sorted(
+        [
+            (str(project / "worker.jsonl"), "worker: Build the parser"),
+            (str(project / "handoff.jsonl"), "Ship the parser"),
+            (str(project / "quoted.jsonl"), "Plan the parser"),
+            (str(project / "plain.jsonl"), "Fix the login"),
+            (str(project / "asked.jsonl"), "Explain the row"),
+            (THREAD, "worker: Known Codex thread"),
+        ]
+    ), rows
+    case(
+        ["claude", str(folder), None, "--resume", "worker"], ("worker: Build",), env=env
+    )
+    case(
+        ["codex", str(folder), None, CODEX_APPROVAL, "resume", THREAD],
+        ("worker: Known",),
+        env=env,
+    )
 
 
 def test_startup(env):
@@ -781,6 +831,7 @@ def test(root):
     case(["shell", str(checkout), None], key=b"\x14")
 
     (bin_dir / "codex").symlink_to(fake_tool)
+    test_worker_sessions(root / "downloads/workers", env, direct, case)
     # A custom accept binding can end fzf while discovery is still running.
     slow = root / "scripts/slow"
     slow.mkdir()

@@ -92,6 +92,8 @@ DEFAULT = "template default"
 CHILD_RULE = "You may run one Workbench child at a time."
 LEAF_RULE = "You cannot start Workbench children; finish here."
 EFFECTS = ("none", "unknown", "applied")
+# The version covered by tests/herd-hc.py.
+HC_TESTED = "0.1.23"
 # The brief that Bench.start writes, and the first 8 characters of its SHA-256.
 BRIEF = "Do it.\n"
 BRIEF_HASH = hashlib.sha256(BRIEF.encode()).hexdigest()[:8]
@@ -157,6 +159,7 @@ class Bench:
         hc.chmod(0o755)
         self.can("exec", UNSET)
         self.can("events", {"terminals": []})
+        self.can("--version", f"hc {HC_TESTED}")
 
     def env(self, **changes):
         env = {
@@ -244,13 +247,30 @@ def parse(text):
         return text
 
 
-def coordinator(app, program=None):
-    return {
-        "address": COORDINATOR,
+def record(address, **more):
+    """A live terminal without labels, with each field that herd.py reads from hc events."""
+    base = {
+        "address": address,
+        "name": None,
+        "parent": None,
+        "labels": {},
         "state": "live",
-        "status": {"app": app, "state": "working"} if app else None,
-        "foreground": {"argv": [program or "/bin/zsh"], "name": "x"},
+        "status": None,
+        "status_ms": None,
+        "created_ms": NOW_MS,
+        "turn": 0,
+        "exit_code": None,
+        "reason": None,
     }
+    return {**base, **more}
+
+
+def coordinator(app, program=None):
+    return record(
+        COORDINATOR,
+        status={"app": app, "state": "working"} if app else None,
+        foreground={"argv": [program or "/bin/zsh"], "name": "x"},
+    )
 
 
 def launch(calls):
@@ -1031,6 +1051,11 @@ def test_worker_text(bench):
         "B3 only herd.py gives the child rules",
         "herd.py start" not in text and CHILD_RULE not in text,
     )
+    check(
+        "A worker changes only the files of its `Owns:` part",
+        "If the task has an `Owns:` part, change only the files in those paths."
+        in text,
+    )
 
 
 # Each rule that the worker text shares with the skill, in the same words, and the skill files that state it.
@@ -1168,7 +1193,7 @@ def test_start_limits(bench):
     others = [
         terminal("t5", "nested", run, parent="t2"),
         terminal("t6", "foreign", run, parent="t99"),
-        {"address": "t7", "parent": COORDINATOR, "state": "live", "labels": {}},
+        record("t7", parent=COORDINATOR),
     ]
     bench.can("events", {"terminals": [idle, blocked, unknown, *others]})
     refused("fourth worker", bench.start("next", "grok-reviewer"), "limit of 3")
@@ -1247,7 +1272,7 @@ def test_parent_labels(bench):
     A main session under a terminal without Workbench labels gets depth 1.
     """
     bench.can("run", {"address": "t5"})
-    bench.can("get", {**coordinator("claude-code"), "parent": "t0", "labels": {}})
+    bench.can("get", {**coordinator("claude-code"), "parent": "t0"})
     lead = terminal("t0", "lead", "/outer", parent="t00", labels={"depth": "1"})
     bench.can("events", {"terminals": [lead]})
     refused(
@@ -1255,7 +1280,7 @@ def test_parent_labels(bench):
         bench.start("sub", "grok-worker"),
         "cannot start workers",
     )
-    shell = {"address": "t0", "state": "live", "labels": {"where": "setup / 1"}}
+    shell = record("t0", labels={"where": "setup / 1"})
     bench.can("events", {"terminals": [shell]})
     code, _, err, calls = bench.start("sub", "grok-worker")
     check(
@@ -1277,8 +1302,8 @@ def test_ancestor_labels(bench):
     Review 2: a removed ancestor ends the walk, as its children ended with it.
     """
     bench.can("run", {"address": "t5"})
-    bench.can("get", {**coordinator("claude-code"), "parent": "t0", "labels": {}})
-    shell = {"address": "t0", "parent": "t00", "state": "live", "labels": {}}
+    bench.can("get", {**coordinator("claude-code"), "parent": "t0"})
+    shell = record("t0", parent="t00")
     lead = terminal("t00", "lead", "/outer", parent="t000", labels={"depth": "1"})
     bench.can("events", {"terminals": [shell, lead]})
     refused(
@@ -1302,7 +1327,7 @@ def test_ancestor_labels(bench):
     )
     bench.can("events", {"terminals": [{**shell, "parent": "t0"}]})
     refused("a parent chain with a loop", bench.start("deep", "grok-worker"), "loop")
-    root = {"address": "t00", "state": "live", "labels": {}}
+    root = record("t00")
     bench.can("events", {"terminals": [shell, root]})
     code, _, err, calls = bench.start("deep", "grok-worker")
     check(
@@ -1385,13 +1410,17 @@ def test_slots(bench):
     """
     run = str(bench.run_folder)
     done = {"app": "claude-code", "state": "done"}
-    caller = {**coordinator("claude-code"), "labels": {}}
+    caller = coordinator("claude-code")
     holders = [
         terminal("t2", "busy", "/other"),
         terminal("t3", "built", run, status=done),
         terminal("t4", "old", run, state="finished", status=None),
     ]
     bench.report("built").write_text("Done: built it.\n")
+    # slots compares no work state, so it never reads the acked state of the paths.
+    owns_file(bench, "built").write_text(json.dumps({"paths": [str(bench.root)]}))
+    acked = bench.logs / "acked-work.json"
+    acked.write_text("not JSON")
     bench.can("events", {"terminals": [caller, *holders]})
     lock = os.open(bench.script.parent, os.O_RDONLY)
     try:
@@ -1428,6 +1457,19 @@ def test_slots(bench):
         and (out["limit"], out["used"], out["free"]) == (1, 2, 0)
         and out["holders"][0]["next"] in out["next"],
         err or out,
+    )
+    acked.unlink()
+    owns_file(bench, "built").unlink()
+
+    bad = terminal("t5", "odd", run, labels={"attempt": "one"})
+    bench.can("events", {"terminals": [caller, *holders, bad]})
+    result = bench.herd("slots")
+    refused("slots with an invalid attempt label", result, "invalid attempt label")
+    check(
+        "slots with a bad record says to tell the user and has no effects",
+        "Tell the user that hc gave an unexpected record" in result[2]["next"]
+        and result[2]["effects"] == "none",
+        result[2],
     )
     bench.can("events", {"terminals": []})
 
@@ -1765,6 +1807,314 @@ def test_stalled(bench):
     bench.can("events", {"terminals": []})
 
 
+def test_last_stall_once(bench):
+    """The last stall notice shows once for each stall, in status or in wait."""
+    run = str(bench.run_folder)
+    env = {"HERD_NOW_MS": str(NOW_MS)}
+
+    def stall(minutes):
+        worker = terminal("t5", "mute", run, status_ms=NOW_MS - minutes * MINUTE_MS)
+        bench.can("events", {"terminals": [worker]})
+
+    stall(121)
+    first = status_rows(bench, **env)["mute"]
+    check(
+        "the first status after 2 hours gives the last stall notice",
+        first.get("last_stall_notice") is True and "last stall notice" in first["next"],
+        first,
+    )
+    again = status_rows(bench, **env)["mute"]
+    check(
+        "the next status does not give the last stall notice again",
+        again["stalled"] is True
+        and again.get("last_stall_notice") is False
+        and "tell the user" not in again["next"]
+        and "herd.py wait" in again["next"]
+        and "Do not stop" in again["next"],
+        again,
+    )
+    stall(125)
+    bench.can("wait", {"reason": "timeout", "children": []})
+    code, out, err, _ = bench.herd("wait", "--run", run, "--timeout", "1", **env)
+    row = out["status"]["workers"][0]
+    check(
+        "a wait gives the last notice of a new stall",
+        code == 0 and row["last_stall_notice"] is True,
+        out or err,
+    )
+    row = status_rows(bench, **env)["mute"]
+    check(
+        "a status after that wait does not give it again",
+        row["last_stall_notice"] is False,
+        row,
+    )
+
+    # A status that fails after the row of the stall gave no notice, so the next one gives it.
+    def stall_beside_error(minutes):
+        worker = terminal("t5", "mute", run, status_ms=NOW_MS - minutes * MINUTE_MS)
+        bench.can("events", {"terminals": [worker, terminal("t6", "broken", run)]})
+
+    broken = owns_file(bench, "broken")
+    broken.write_text(json.dumps({"paths": "src"}))
+    stall_beside_error(130)
+    refused(
+        "a status with an invalid owns file",
+        bench.herd("status", "--run", run, **env),
+        "owns file",
+    )
+    broken.unlink()
+    row = status_rows(bench, **env)["mute"]
+    check(
+        "a status that failed did not use up the last stall notice",
+        row["last_stall_notice"] is True,
+        row,
+    )
+    broken.write_text(json.dumps({"paths": "src"}))
+    stall_beside_error(135)
+    code, out, err, _ = bench.herd("wait", "--run", run, "--timeout", "1", **env)
+    check(
+        "a wait whose status fails gives the news and no status",
+        code == 1 and out["status"] is None,
+        out or err,
+    )
+    broken.unlink()
+    row = status_rows(bench, **env)["mute"]
+    check(
+        "a wait whose status failed did not use up the last stall notice",
+        row["last_stall_notice"] is True,
+        row,
+    )
+    bench.can("events", {"terminals": []})
+
+
+def test_waiting_idle(bench):
+    """A live worker that waits with no change for 30 minutes needs a look."""
+    run = str(bench.run_folder)
+    done = {"app": "claude-code", "state": "done"}
+
+    def ended(address, name, minutes, **more):
+        age = NOW_MS - minutes * MINUTE_MS
+        return terminal(address, name, run, status=done, status_ms=age, **more)
+
+    terminals = [
+        ended("t5", "w-recent", 30),
+        ended("t6", "w-long", 31),
+        ended("t7", "w-parent", 31, labels={"depth": "1"}),
+        terminal("t8", "w-busy", run, status_ms=NOW_MS - 31 * MINUTE_MS),
+        ended("t9", "w-done", 31),
+        terminal("t10", "child", "/child-run", parent="t7"),
+    ]
+    for worker in terminals[:4]:
+        bench.report(worker["labels"]["name"]).write_text("Waiting: a build.\n")
+    bench.report("w-done").write_text("Done: built.\n")
+    bench.can("events", {"terminals": terminals})
+    rows = status_rows(bench, HERD_NOW_MS=str(NOW_MS))
+    check(
+        "only an ended turn that waits over 30 minutes without a live child is idle",
+        {name: row.get("waiting_idle") for name, row in rows.items()}
+        == {
+            "w-recent": False,
+            "w-long": True,
+            "w-parent": False,
+            "w-busy": False,
+            "w-done": False,
+        },
+        rows,
+    )
+    step = rows["w-long"]["next"]
+    check(
+        "a worker that waits idle gets a screen read, then a wait or the report request",
+        all(
+            text in step
+            for text in (
+                "hc read t6",
+                "herd.py wait",
+                "Write your report",
+                "usage limit",
+            )
+        ),
+        step,
+    )
+    check(
+        "a recent wait keeps waiting",
+        rows["w-recent"]["next"].startswith("Wait for news"),
+        rows["w-recent"],
+    )
+    bench.can("events", {"terminals": []})
+
+
+def test_usage_limit_step(bench):
+    """The step for a missing report sends nothing to a worker at a usage limit."""
+    run = str(bench.run_folder)
+    silent = terminal(
+        "t5", "limited", run, status={"app": "claude-code", "state": "done"}
+    )
+    bench.can("events", {"terminals": [silent]})
+    step = status_rows(bench)["limited"]["next"]
+    check(
+        "a missing report reads the screen and does not send at a usage limit",
+        "hc read t5" in step
+        and "usage limit, do not send" in step
+        and step.index("usage limit") < step.index("Write your report"),
+        step,
+    )
+    bench.can("events", {"terminals": []})
+
+
+def test_uncertain_send(bench):
+    """After a send that hc did not confirm, status names the message to send again."""
+    run = str(bench.run_folder)
+    done = {"app": "claude-code", "state": "done"}
+    bench.can("events", {"terminals": [terminal("t5", "unsure", run, status=done)]})
+    bench.report("unsure").write_text("Blocked: which port?\n")
+    bench.can("send", '{"started":')
+    refused(
+        "a cut send reply",
+        bench.herd("send", "--run", run, "unsure", "Use 8080."),
+        "before retrying",
+        ["send"],
+    )
+    message = bench.logs / "unsure.msg.1.md"
+    row = status_rows(bench)["unsure"]
+    step = row["next"]
+    check(
+        "status names the unconfirmed message",
+        row.get("unconfirmed_message") == str(message),
+        row,
+    )
+    check(
+        "the step sends the unconfirmed message again before it asks for a report",
+        "hc read t5" in step
+        and "--text-file" in step
+        and str(message) in step
+        and step.index("--text-file") < step.index("Write your report"),
+        step,
+    )
+    # A long turn can scroll the line off the screen, so the screen proves nothing then.
+    bench.can(
+        "events", {"terminals": [terminal("t5", "unsure", run, status=done, turn=2)]}
+    )
+    row = status_rows(bench)["unsure"]
+    check(
+        "after a new turn of the worker, status asks only for the report",
+        row["unconfirmed_message"] is None
+        and "--text-file" not in row["next"]
+        and "Write your report" in row["next"],
+        row,
+    )
+    bench.can("events", {"terminals": [terminal("t5", "unsure", run, status=done)]})
+    check(
+        "while the turn is unchanged, status still names the message",
+        status_rows(bench)["unsure"]["unconfirmed_message"] == str(message),
+    )
+    bench.can("send", {"started": True, "turn": 2})
+    code, out, err, _ = bench.herd(
+        "send", "--run", run, "unsure", "--text-file", str(message)
+    )
+    check(
+        "the message goes again in a new round",
+        code == 0 and out["report"] == str(bench.report("unsure", 1, 3)),
+        out or err,
+    )
+    row = status_rows(bench)["unsure"]
+    check(
+        "a confirmed send leaves no unconfirmed message",
+        row["unconfirmed_message"] is None and "--text-file" not in row["next"],
+        row,
+    )
+    bench.can("events", {"terminals": [terminal("t6", "cut", run, turn=0)]})
+    bench.can("interrupt", {"outcome": "stopped"})
+    bench.can("send", '{"started":')
+    refused(
+        "a cut reply after interrupt",
+        bench.herd("send", "--run", run, "cut", "Stop.", "--interrupt"),
+        "before retrying",
+        ["send"],
+    )
+    bench.can(
+        "events", {"terminals": [terminal("t6", "cut", run, status=done, turn=1)]}
+    )
+    row = status_rows(bench)["cut"]
+    check(
+        "the interrupted turn cannot confirm delivery",
+        row["unconfirmed_message"] == str(bench.logs / "cut.msg.1.md"),
+        row,
+    )
+    bench.can("events", {"terminals": []})
+
+
+def test_snapshot_fields(bench):
+    """A terminal without a field that herd.py reads gives an error, not an empty value."""
+    run = str(bench.run_folder)
+    fields = (
+        "address",
+        "labels",
+        "state",
+        "parent",
+        "turn",
+        "status",
+        "status_ms",
+        "created_ms",
+        "exit_code",
+        "reason",
+    )
+    for field in fields:
+        worker = terminal("t5", "build", run)
+        del worker[field]
+        bench.can("events", {"terminals": [worker]})
+        result = bench.herd("status", "--run", run)
+        refused(f"status without {field}", result, f"`{field}`")
+        check(
+            f"status without {field} has no effects",
+            result[2]["effects"] == "none",
+            result,
+        )
+    # The snapshot comes before a stop changes a terminal.
+    result = bench.herd("stop", "--run", run)
+    refused("stop with an invalid hc record", result, "`reason`")
+    check(
+        "stop with an invalid hc record changed nothing and tells the user",
+        result[2]["effects"] == "none"
+        and "Tell the user" in result[2]["next"]
+        and "Do not retry" not in result[2]["next"],
+        result[2],
+    )
+    invalid = (
+        ("labels", None),
+        ("labels", {"herd": {"path": run}}),
+        ("turn", None),
+        ("created_ms", "soon"),
+        ("state", None),
+        ("turn", True),
+        ("status_ms", False),
+        ("status", {}),
+        ("status", {"state": 1}),
+    )
+    for field, value in invalid:
+        bench.can(
+            "events", {"terminals": [{**terminal("t5", "build", run), field: value}]}
+        )
+        refused(
+            f"status with an invalid {field}",
+            bench.herd("status", "--run", run),
+            f"`{field}`",
+        )
+
+    # Without labels the three workers would not count toward the limit.
+    workers = [terminal(f"t{number}", f"w{number}", "/other") for number in (2, 3, 4)]
+    for worker in workers:
+        del worker["labels"]
+    bench.can("events", {"terminals": workers})
+    bench.can("get", coordinator("claude-code"))
+    bench.can("run", {"address": "t8"})
+    refused(
+        "a start when hc gives no labels",
+        bench.start("unlabeled", "claude-worker"),
+        "`labels`",
+    )
+    bench.can("events", {"terminals": []})
+
+
 def test_exit_without_report(bench):
     """D6: a finished worker without its current report file shows its exit code."""
     run = str(bench.run_folder)
@@ -1956,16 +2306,14 @@ def terminal(address, name, run, **more):
         "role": "worker",
         "attempt": "1",
     }
-    base = {
-        "address": address,
-        "name": f"{name}-0a1b2c",
-        "parent": COORDINATOR,
-        "labels": {**labels, **more.pop("labels", {})},
-        "state": "live",
-        "status": {"app": "claude-code", "state": "working"},
-        "turn": 1,
-        "exit_code": None,
-    }
+    base = record(
+        address,
+        name=f"{name}-0a1b2c",
+        parent=COORDINATOR,
+        labels={**labels, **more.pop("labels", {})},
+        status={"app": "claude-code", "state": "working"},
+        turn=1,
+    )
     return {**base, **more}
 
 
@@ -1979,7 +2327,7 @@ def snapshot(bench):
             terminal("t7", "tests", run),
             terminal("t8", "old", run, state="finished", status=None, exit_code=3),
             terminal("t9", "other", "herd-other", status=done),
-            {"address": "t10", "name": "plain", "labels": {}, "state": "live"},
+            record("t10", name="plain"),
             # A run folder of the same name, under another coordinator.
             terminal("t12", "twin", run, status=done, parent="t99"),
         ],
@@ -2069,7 +2417,7 @@ def test_waiting_parent(bench):
         terminal("t7", "busy", run, labels={"depth": "1"}),
         terminal("t8", "leaf", run, labels={"depth": "2"}, status="done"),
         terminal("t9", "other", "/another", parent="t7"),
-        {"address": "t10", "parent": "t5", "state": "live", "labels": {}},
+        record("t10", parent="t5"),
     ]
     events = {"terminals": [parent, child, *others]}
     bench.can("events", events)
@@ -2205,6 +2553,13 @@ def test_wait(bench):
         and out.get("status") is None
         and "snapshot" in out["error"],
         out or err,
+    )
+    check(
+        "a wait whose status read got a bad record says to tell the user and not to wait again",
+        "Tell the user that hc gave an unexpected record" in out["next"]
+        and "Do not wait again" in out["next"]
+        and out["effects"] == "none",
+        out,
     )
     bench.can("events", snapshot(bench))
     bench.can("wait", {"error": "disconnected"}, code=1)
@@ -2642,7 +2997,7 @@ def test_runs(bench):
         terminal("t6", "docs", run, state="finished", status=None),
         terminal("t7", "old", gone, state="finished", status=None),
         terminal("t8", "foreign", "/elsewhere", parent="t99"),
-        {"address": "t9", "parent": COORDINATOR, "state": "live", "labels": {}},
+        record("t9", parent=COORDINATOR),
     ]
     bench.can("events", {"terminals": terminals})
     code, out, err, calls = bench.herd("runs")
@@ -2679,6 +3034,550 @@ def test_runs(bench):
         calls and all(c[0] == "events" for c in calls),
         calls,
     )
+    bench.can("events", {"terminals": []})
+
+
+def test_get_fields(bench):
+    """A caller without a field that the depth check reads cannot start workers."""
+    run = str(bench.run_folder)
+    bench.can("run", {"address": "t8"})
+    # A depth 1 worker with one live child, which is its limit.
+    worker = terminal(COORDINATOR, "lead", "/outer", parent="t0", labels={"depth": "1"})
+    bench.can("events", {"terminals": [terminal("t5", "child", "/other")]})
+    for field in ("labels", "parent", "state", "address", "status"):
+        caller = dict(worker)
+        del caller[field]
+        bench.can("get", caller)
+        result = bench.start("no-field", "grok-worker")
+        refused(f"a start when hc get gives no {field}", result, f"`{field}`")
+        check(
+            f"a start without {field} has no effects",
+            result[2]["effects"] == "none",
+            result,
+        )
+    bench.can("get", {**worker, "labels": None})
+    refused(
+        "a start when hc get gives invalid labels",
+        bench.start("no-field", "grok-worker"),
+        "`labels`",
+    )
+    bench.can(
+        "events",
+        {
+            "terminals": [
+                exited(
+                    bench,
+                    "t5",
+                    "no-field",
+                    "claude",
+                    session="56565656-80cd-469f-b8b1-8b2f455c8582",
+                )
+            ]
+        },
+    )
+    caller = dict(worker)
+    del caller["labels"]
+    bench.can("get", caller)
+    result = bench.herd("resume", "--run", run, "no-field", "Go on.")
+    refused("a resume when hc get gives no labels", result, "`labels`")
+    bench.can("events", {"terminals": []})
+
+
+def test_hc_version(bench):
+    """A start names an hc version that the contract check did not run on."""
+    bench.can("get", coordinator("claude-code"))
+    bench.can("run", {"address": "t8"})
+    code, out, err, _ = bench.start("tested", "grok-worker")
+    check("a start on the tested hc", code == 0, err)
+    check("the tested hc gives no hc_untested", "hc_untested" not in out, out)
+    check("the tested hc adds no step", "was tested" not in out["next"], out)
+    for said, version in (("hc 0.1.24", "0.1.24"), ("", "unknown")):
+        bench.can("--version", said)
+        code, out, err, calls = bench.start("untested", "grok-worker")
+        check(f"a start on hc {version}", code == 0 and launch(calls), err)
+        check(f"hc {version} gives hc_untested", out.get("hc_untested") == version, out)
+        check(
+            f"the step names hc {version} and the tested one",
+            f"hc {version}" in out["next"] and f"hc {HC_TESTED}" in out["next"],
+            out,
+        )
+    bench.can("--version", f"hc {HC_TESTED}")
+
+
+def owns_file(bench, name, attempt=1):
+    return bench.logs / f"{name}.a{attempt}.owns.json"
+
+
+def test_owns(bench):
+    """Start --owns refuses a path that a live worker of any coordinator owns."""
+    run = str(bench.run_folder)
+    repo = bench.root / "repo"
+    (repo / "src").mkdir(parents=True)
+    src = str(repo / "src")
+    doc = str(repo / "docs/a.md")
+    bench.can("get", coordinator("claude-code"))
+    bench.can("run", {"address": "t8"})
+    bench.can("events", {"terminals": []})
+
+    def start(name, *owned, more=()):
+        options = [option for path in owned for option in ("--owns", path)]
+        return bench.start(name, "grok-worker", "--cwd", str(repo), *options, *more)
+
+    code, out, err, calls = start("own-a", "src", doc)
+    check(
+        "start --owns gives the real paths, from the worker's cwd",
+        code == 0
+        and out["owns"] == [doc, src]
+        and out["unguarded"] == []
+        and out["effects"] == "applied",
+        err or out,
+    )
+    check(
+        "start --owns writes the paths before hc run",
+        json.loads(owns_file(bench, "own-a").read_text()) == {"paths": [doc, src]},
+    )
+    message = launch(calls)[2][-1]
+    check(
+        "the first message gives the owned paths",
+        message.endswith(f" Owns: {doc}, {src}."),
+        message,
+    )
+    check("an owns start reads every terminal", ["events", "--json"] in calls, calls)
+
+    # Another coordinator's worker owns the paths. A finished worker and a worker without paths own nothing.
+    holder = terminal("t8", "own-a", run, parent="t99")
+    plain = terminal("t9", "plain", "/other", parent="t99")
+    owns_file(bench, "own-old").write_text(json.dumps({"paths": [src]}))
+    old = terminal("t7", "own-old", run, state="finished", status=None)
+    bench.can("events", {"terminals": [holder, plain, old]})
+    cases = (
+        ("the same path", "src", [src]),
+        ("a path inside", "src/x.py", [src]),
+        ("a folder that holds the paths", str(repo), [doc, src]),
+    )
+    for name, path, shared in cases:
+        result = start("own-b", path)
+        refused(f"a start that owns {name}", result, "own-a")
+        error = result[2]
+        check(
+            f"a start that owns {name} gives the code, the holders and no effects",
+            error.get("code") == "owns_overlap"
+            and error["effects"] == "none"
+            and [
+                (h["name"], h["terminal"], h["run"], h["paths"])
+                for h in error["holders"]
+            ]
+            == [("own-a", "t8", run, shared)],
+            error,
+        )
+        check(
+            f"a refused start that owns {name} leaves no owns file",
+            not owns_file(bench, "own-b").exists(),
+        )
+    # APFS and HFS+ are case-insensitive by default.
+    if (repo / "SRC").exists():
+        for name, path in (
+            ("the same folder in other case", "SRC"),
+            ("a new file in a folder in other case", "SRC/x.py"),
+        ):
+            result = start("own-b", path)
+            refused(f"a start that owns {name}", result, "own-a")
+            check(
+                f"a start that owns {name} gives the code",
+                result[2].get("code") == "owns_overlap",
+                result[2],
+            )
+        owns_file(bench, "own-a").write_text(
+            json.dumps({"paths": [str(repo / "src/new/file")]})
+        )
+        refused(
+            "the same new path under an existing folder",
+            start("own-b", "SRC/new/file"),
+            "own-a",
+        )
+        owns_file(bench, "own-a").write_text(json.dumps({"paths": [doc, src]}))
+    kept = {**holder, "labels": {**holder["labels"], "keep": "1"}}
+    bench.can("events", {"terminals": [kept]})
+    refused(
+        "a start on the paths of a worker of the user", start("own-b", "src"), "own-a"
+    )
+    refused(
+        "a dry run on owned paths", start("own-b", "src", more=("--dry-run",)), "own-a"
+    )
+    bench.can("events", {"terminals": [holder, plain, old]})
+
+    code, out, err, calls = start("own-b", "srcx", more=("--dry-run",))
+    check(
+        "a dry run with free paths starts nothing and writes no owns file",
+        code == 0
+        and out["owns"] == [str(repo / "srcx")]
+        and not owns_file(bench, "own-b").exists(),
+        err or out,
+    )
+    code, out, err, calls = start("own-b", "srcx")
+    check(
+        "a path beside an owned folder is free, and the result lists the workers without owned paths",
+        code == 0
+        and [(w["name"], w["terminal"], w["run"]) for w in out["unguarded"]]
+        == [("plain", "t9", "/other")]
+        and "unguarded" in out["next"],
+        err or out,
+    )
+    code, out, err, calls = start("own-c")
+    check(
+        "a start without --owns is not checked and gives no owns fields",
+        code == 0
+        and "owns" not in out
+        and "unguarded" not in out
+        and ["events", "--json"] not in calls,
+        err or out,
+    )
+    check(
+        "a start without --owns writes no owns file and no Owns part",
+        not owns_file(bench, "own-c").exists() and "Owns:" not in launch(calls)[2][-1],
+    )
+
+    bench.can("run", "refused", code=1)
+    result = start("own-d", "other")
+    refused("an owns start that hc refuses", result, "hc run failed", changes=["run"])
+    check(
+        "a start that hc refused leaves no owns file",
+        not owns_file(bench, "own-d").exists(),
+    )
+    bench.can("run", {"address": "t8"})
+    refused("an empty --owns path", start("own-d", ""), "--owns")
+    owns_file(bench, "own-a").write_text(json.dumps({"paths": "src"}))
+    refused("a holder with an invalid owns file", start("own-d", "other"), "owns file")
+
+    # Two starts at the same time: the second one waits for the lock and sees the first one's worker.
+    bench.can("events", {"terminals": []})
+    bench.can("after-run", {"terminals": [terminal("t8", "race-a", run, parent="t99")]})
+    bench.pause("run", 1)
+    starts = []
+    for name in ("race-a", "race-b"):
+        (bench.logs / f"{name}.brief.md").write_text(BRIEF)
+        command = [
+            sys.executable,
+            "-I",
+            "-B",
+            str(bench.script),
+            "start",
+            "--run",
+            run,
+            "--name",
+            name,
+            "--template",
+            "grok-worker",
+            "--cwd",
+            str(repo),
+            "--owns",
+            "shared",
+        ]
+        starts.append(
+            sp.Popen(
+                command, env=bench.env(), stdout=sp.PIPE, stderr=sp.PIPE, text=True
+            )
+        )
+        time.sleep(0.4)
+    results = [started.communicate(timeout=60) for started in starts]
+    bench.pause("run")
+    bench.can("after-run")
+    check(
+        "only the first of two simultaneous starts gets the paths",
+        [started.returncode for started in starts] == [0, 1]
+        and "owns_overlap" in results[1][1],
+        results,
+    )
+    bench.can("events", {"terminals": []})
+
+
+def test_owns_parent(bench):
+    """The paths of a depth 2 child lie inside the paths of its parent."""
+    repo = bench.root / "repo"
+    repo.mkdir(exist_ok=True)
+    src = str(repo / "src")
+    outer = bench.root / "outer-run"
+    (outer / "logs").mkdir(parents=True)
+    guard = outer / "logs/lead.a1.owns.json"
+    guard.write_text(json.dumps({"paths": [src]}))
+    lead = terminal(COORDINATOR, "lead", str(outer), parent="t0", labels={"depth": "1"})
+    bench.can("get", lead)
+    bench.can("run", {"address": "t8"})
+    bench.can("events", {"terminals": [lead]})
+
+    def start(path):
+        return bench.start("kid", "grok-worker", "--cwd", str(repo), "--owns", path)
+
+    code, out, err, _ = start("src/a.py")
+    check(
+        "a child can own a path inside its parent's paths",
+        code == 0 and out["owns"] == [f"{src}/a.py"] and out["unguarded"] == [],
+        err or out,
+    )
+    result = start("docs")
+    refused("a child path outside the parent's paths", result, "outside")
+    check(
+        "a child path outside the parent's paths gives the code and the paths",
+        result[2].get("code") == "owns_outside_parent"
+        and result[2]["paths"] == [str(repo / "docs")]
+        and result[2]["effects"] == "none",
+        result[2],
+    )
+    check(
+        "a refused child leaves no owns file", not owns_file(bench, "kid", 2).exists()
+    )
+    (repo / "src").mkdir(exist_ok=True)
+    if (repo / "SRC").exists():
+        code, out, err, _ = start("SRC/b.py")
+        check(
+            "a child can own a path inside its parent's paths in other case",
+            code == 0,
+            err or out,
+        )
+    guard.unlink()
+    code, out, err, _ = start("docs")
+    check(
+        "a parent without owned paths limits no child and is not in its child's unguarded workers",
+        code == 0 and out["unguarded"] == [],
+        err or out,
+    )
+    bench.can("events", {"terminals": []})
+
+
+def test_owns_resume(bench):
+    """A resume checks the paths of its attempt again."""
+    run = str(bench.run_folder)
+    resume_ready(bench)
+    src = str(bench.root / "repo/src")
+    session = "78787878-80cd-469f-b8b1-8b2f455c8582"
+    owns_file(bench, "own-back").write_text(json.dumps({"paths": [src]}))
+    owns_file(bench, "own-taker").write_text(json.dumps({"paths": [f"{src}/x.py"]}))
+    old = exited(bench, "t5", "own-back", "claude", session=session)
+    taker = terminal("t6", "own-taker", run, parent="t99")
+    bench.can("events", {"terminals": [old, taker]})
+    result = bench.herd("resume", "--run", run, "own-back", "Go on.")
+    refused("a resume on paths that another worker took", result, "own-taker")
+    check(
+        "a refused resume gives the code and keeps its paths",
+        result[2].get("code") == "owns_overlap"
+        and owns_file(bench, "own-back").exists(),
+        result[2],
+    )
+    bench.can("events", {"terminals": [old]})
+    code, out, err, _ = bench.herd("resume", "--run", run, "own-back", "Go on.")
+    check(
+        "a refused resume does not use up the resume, and a resume gives its paths",
+        code == 0 and out["owns"] == [src],
+        err or out,
+    )
+    bench.can("events", {"terminals": []})
+
+
+def test_work_changed(bench):
+    """Status shows when the owned files changed after the ack of the report."""
+    run = str(bench.run_folder)
+    work = bench.root / "work"
+    (work / "pkg/.git").mkdir(parents=True)
+    code_file = work / "pkg/a.py"
+    code_file.write_text("one\n")
+    done = {"app": "claude-code", "state": "done"}
+    owns_file(bench, "wc-own").write_text(
+        json.dumps({"paths": [str(work / "pkg"), str(work / "new.md")]})
+    )
+    for name in ("wc-own", "wc-plain"):
+        bench.report(name).write_text("Done: it works.\n")
+    bench.can(
+        "events",
+        {
+            "terminals": [
+                terminal("t5", "wc-own", run, status=done),
+                terminal("t6", "wc-plain", run, status=done),
+            ]
+        },
+    )
+    rows = status_rows(bench)
+    check(
+        "only a worker with owned paths shows work_changed",
+        rows["wc-own"]["work_changed"] is False
+        and "work_changed" not in rows["wc-plain"],
+        rows,
+    )
+    check(
+        "status shows the owned paths",
+        rows["wc-own"]["owns"] == [str(work / "pkg"), str(work / "new.md")],
+        rows,
+    )
+    blocked = bench.logs / "acked-work.json.tmp"
+    blocked.mkdir()
+    refused(
+        "a failed write of owned paths",
+        bench.herd("ack", "--run", run, "wc-own"),
+        "acked-work.json",
+    )
+    blocked.rmdir()
+    check(
+        "a failed ack leaves the report unhandled",
+        status_rows(bench)["wc-own"]["unhandled"],
+    )
+    for name in ("wc-own", "wc-plain"):
+        code, _, err, _ = bench.herd("ack", "--run", run, name)
+        check(f"ack of {name} exits 0", code == 0, err)
+    check(
+        "work is unchanged after the ack",
+        status_rows(bench)["wc-own"]["work_changed"] is False,
+    )
+    (work / "pkg/.git/index").write_text("x")
+    check(
+        "a change in a .git folder is not a change of the work",
+        status_rows(bench)["wc-own"]["work_changed"] is False,
+    )
+    link = work / "pkg/link"
+    link.symlink_to(work / "pkg/.git")
+    check(
+        "a new directory link is a change of the work",
+        status_rows(bench)["wc-own"]["work_changed"] is True,
+    )
+    link.unlink()
+    code_file.write_text("two, longer\n")
+    row = status_rows(bench)["wc-own"]
+    check(
+        "an owned file that changed after the ack shows work_changed",
+        row["work_changed"] is True,
+    )
+    check(
+        "the step for changed work reads the diff and checks the work before a new ack",
+        "diff" in row["next"]
+        and str(work / "pkg") in row["next"]
+        and "herd.py ack --run" in row["next"]
+        and "stop" not in row["next"],
+        row["next"],
+    )
+    # A worker in a turn changes its files, and no ack waits for them.
+    bench.can(
+        "events",
+        {
+            "terminals": [
+                terminal("t5", "wc-own", run),
+                terminal("t6", "wc-plain", run, status=done),
+            ]
+        },
+    )
+    row = status_rows(bench)["wc-own"]
+    check(
+        "status compares the owned files only of a worker that it could stop",
+        row["work_changed"] is False and "diff" not in row["next"],
+        row,
+    )
+    bench.can(
+        "events",
+        {
+            "terminals": [
+                terminal("t5", "wc-own", run, status=done),
+                terminal("t6", "wc-plain", run, status=done),
+            ]
+        },
+    )
+    code, _, err, _ = bench.herd("ack", "--run", run, "wc-own")
+    row = status_rows(bench)["wc-own"]
+    check(
+        "a new ack stores the new state",
+        code == 0 and row["work_changed"] is False and "diff" not in row["next"],
+        err or row,
+    )
+    (work / "new.md").write_text("new\n")
+    check(
+        "an owned file that appears after the ack shows work_changed",
+        status_rows(bench)["wc-own"]["work_changed"] is True,
+    )
+    bench.can("events", {"terminals": []})
+
+
+def test_idle_folders(bench):
+    """runs lists the run folders under /tmp/agents that no live worker uses."""
+    agents = Path("/tmp/agents")
+    agents.mkdir(exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="herd-test.", dir=agents) as scratch:
+        repo = Path(scratch) / "repo"
+        names = {
+            name: repo / f"{name}.A1b2c3"
+            for name in ("herd-idle", "herd-busy", "herd-outer", "herd-bare", "plain")
+        }
+        for folder in names.values():
+            (folder / "logs").mkdir(parents=True)
+        for name in ("herd-idle", "herd-busy", "herd-outer"):
+            (names[name] / "logs/run.md").write_text("Run\n")
+        (names["herd-bare"] / "logs/run.md").symlink_to(
+            names["herd-idle"] / "logs/run.md"
+        )
+        (names["herd-outer"] / "inner/logs").mkdir(parents=True)
+        (repo / "herd-link.A1b2c3").symlink_to(names["herd-idle"])
+        terminals = [
+            # Another coordinator's live worker, and a live run inside a run folder.
+            terminal("t5", "build", str(names["herd-busy"].resolve()), parent="t99"),
+            terminal(
+                "t6",
+                "deep",
+                str((names["herd-outer"] / "inner").resolve()),
+                status="idle",
+            ),
+            terminal(
+                "t7",
+                "old",
+                str(names["herd-idle"].resolve()),
+                state="finished",
+                status=None,
+            ),
+            terminal(
+                "t8",
+                "linked",
+                str(names["herd-bare"].resolve()),
+                state="finished",
+                status=None,
+            ),
+        ]
+        bench.can("events", {"terminals": terminals})
+        code, out, err, calls = bench.herd("runs")
+        check(
+            "runs exits 0",
+            code == 0 and out["effects"] == "none" and "idle_folders" in out["next"],
+            err or out,
+        )
+        rows = {
+            row["run"]: row
+            for row in out["idle_folders"]
+            if row["run"].startswith(str(repo))
+        }
+        check(
+            "runs lists only the herd folders without a live worker",
+            set(rows) == {str(names["herd-idle"]), str(names["herd-bare"])},
+            rows,
+        )
+        idle, bare = rows[str(names["herd-idle"])], rows[str(names["herd-bare"])]
+        check(
+            "an idle folder with a ledger gives its clean step and its age",
+            idle["ledger"] is True
+            and idle["next"] == f"herd.py clean --run {names['herd-idle']}"
+            and isinstance(idle["age_s"], int),
+            idle,
+        )
+        check(
+            "an idle folder without a ledger gives no clean step",
+            bare["ledger"] is False and "--run" not in bare["next"],
+            bare,
+        )
+        check(
+            "a linked ledger is not the run's own",
+            not next(
+                r for r in out["runs"] if r["run"] == str(names["herd-bare"].resolve())
+            )["ledger"],
+        )
+        check(
+            "runs with idle folders asks only hc events",
+            calls and all(c[0] == "events" for c in calls),
+            calls,
+        )
+        bench.can("events", "hc is down", code=1)
+        refused("runs without hc", bench.herd("runs"), "down")
     bench.can("events", {"terminals": []})
 
 
@@ -2755,7 +3654,7 @@ def test_handoff(bench):
         and any(c[0] == "wait" and value(c, "--timeout") == "1" for c in calls),
         err or out,
     )
-    bench.can("events", {"terminals": [{**coordinator("codex"), "labels": {}}, solo]})
+    bench.can("events", {"terminals": [coordinator("codex"), solo]})
     code, out, err, _ = bench.herd("slots")
     check(
         "a handoff worker takes no slot",
@@ -3459,9 +4358,7 @@ def test_user_turns(bench):
         and "ask the user" not in rows["typed"]["next"].lower(),
         rows["typed"],
     )
-    bench.can(
-        "events", {"terminals": [{**coordinator("claude-code"), "labels": {}}, typed]}
-    )
+    bench.can("events", {"terminals": [coordinator("claude-code"), typed]})
     code, out, err, _ = bench.herd("slots")
     check(
         "a worker with user turns is a reclaimable slot holder",
@@ -3521,9 +4418,7 @@ def test_user_turns(bench):
     )
     rows = status_rows(bench)
     check("status skips a kept worker", rows == {}, rows)
-    bench.can(
-        "events", {"terminals": [{**coordinator("claude-code"), "labels": {}}, kept]}
-    )
+    bench.can("events", {"terminals": [coordinator("claude-code"), kept]})
     code, out, err, _ = bench.herd("slots")
     check("a kept worker frees its slot", code == 0 and out["used"] == 0, err or out)
     bench.can("events", {"terminals": [{**typed, "state": "finished"}]})
@@ -3752,10 +4647,16 @@ def clean_cases(bench, scratch):
     )
 
     bench.can("events", "hc is down", code=1)
-    refused("clean without hc", bench.herd("clean", "--run", str(folder)), "down")
+    result = bench.herd("clean", "--run", str(folder))
+    refused("clean without hc", result, "down")
+    check(
+        "clean without a snapshot changed nothing",
+        result[2]["effects"] == "none" and "Tell the user" in result[2]["next"],
+        result[2],
+    )
     check("clean keeps the folder when hc fails", folder.is_dir())
 
-    unknown = terminal("t9", "maybe", str(real), state=None)
+    unknown = terminal("t9", "maybe", str(real), state="unknown")
     bench.can("events", {"terminals": [unknown]})
     code, removed, blocked = blockers(bench.herd("clean", "--run", str(folder)))
     check(
@@ -3764,9 +4665,60 @@ def clean_cases(bench, scratch):
         blocked,
     )
 
-    ended = terminal("t8", "old", str(real), state="finished", status=None)
-    bench.can("events", {"terminals": [ended]})
-    code, out, err, _ = bench.herd("clean", "--run", str(folder))
+    # Without labels a live worker would not block the cleanup.
+    unlabeled = terminal("t9", "maybe", str(real))
+    del unlabeled["labels"]
+    bench.can("events", {"terminals": [unlabeled]})
+    refused(
+        "clean when hc gives no labels",
+        bench.herd("clean", "--run", str(folder)),
+        "`labels`",
+    )
+    check("clean keeps the run when hc gives no labels", folder.is_dir())
+
+    # A label that is no string would hide the run of a live worker.
+    odd = terminal("t9", "maybe", str(real), labels={"herd": {"path": str(real)}})
+    bench.can("events", {"terminals": [odd]})
+    result = bench.herd("clean", "--run", str(folder))
+    check("clean keeps the run when a label is not a string", folder.is_dir(), result)
+    refused("clean when a label is not a string", result, "`labels`")
+    check(
+        "clean after an invalid hc record changed nothing and tells the user",
+        result[2]["effects"] == "none"
+        and "Tell the user" in result[2]["next"]
+        and "Do not retry" not in result[2]["next"],
+        result[2],
+    )
+
+    # The finished terminals of the run, of any coordinator, and of a run inside it.
+    ended = [
+        terminal("t8", "old", str(real), state="finished", status=None),
+        terminal(
+            "t10",
+            "kept",
+            str(real),
+            state="finished",
+            status=None,
+            parent="t99",
+            labels={"keep": "1"},
+        ),
+        terminal("t11", "deep", str(real / "inner"), state="finished", status=None),
+        terminal("t12", "else", str(bench.run_folder), state="finished", status=None),
+    ]
+    busy = terminal("t13", "busy", str(real), status="idle")
+    bench.can("events", {"terminals": [*ended, busy]})
+    code, out, err, calls = bench.herd("clean", "--run", str(folder))
+    check(
+        "clean removes no terminal while a worker of the run is not finished",
+        code == 1
+        and out.get("removed") is False
+        and out.get("terminals") == []
+        and not [c for c in calls if c[0] == "rm"]
+        and folder.is_dir(),
+        out or err,
+    )
+    bench.can("events", {"terminals": ended})
+    code, out, err, calls = bench.herd("clean", "--run", str(folder))
     check(
         "clean deletes an idle run folder",
         code == 0
@@ -3774,6 +4726,35 @@ def clean_cases(bench, scratch):
         and out.get("removed") is True
         and out.get("folder") == str(real)
         and not folder.exists(),
+        out or err,
+    )
+    check(
+        "clean removes only the finished terminals of the run and reports each one",
+        [c for c in calls if c[0] == "rm"]
+        == [["rm", address, "--json"] for address in ("t8", "t10", "t11")]
+        and [(t["name"], t["terminal"], t["removed"]) for t in out["terminals"]]
+        == [("old", "t8", True), ("kept", "t10", True), ("deep", "t11", True)],
+        (calls, out),
+    )
+
+    # A terminal that hc does not remove changes nothing for the folder: no worker of the run is live.
+    (folder / "logs").mkdir(parents=True)
+    (folder / "logs/run.md").write_text("Build\n", encoding="utf-8")
+    bench.can("rm", "no such terminal", code=1)
+    code, out, err, calls = bench.herd("clean", "--run", str(folder))
+    bench.can("rm")
+    check(
+        "clean deletes the folder and reports each terminal that hc did not remove",
+        code == 0
+        and out.get("removed") is True
+        and out.get("effects") == "applied"
+        and not folder.exists()
+        and [
+            (t["terminal"], t["removed"], "no such terminal" in t.get("error", ""))
+            for t in out["terminals"]
+        ]
+        == [(address, False, True) for address in ("t8", "t10", "t11")]
+        and "removed: false" in out["next"],
         out or err,
     )
 
@@ -3815,6 +4796,11 @@ def main():
         test_dry_run(bench)
         test_start_unconfirmed(bench)
         test_stalled(bench)
+        test_last_stall_once(bench)
+        test_waiting_idle(bench)
+        test_usage_limit_step(bench)
+        test_uncertain_send(bench)
+        test_snapshot_fields(bench)
         test_exit_without_report(bench)
         test_exit_waiting(bench)
         test_progress(bench)
@@ -3838,6 +4824,13 @@ def main():
         test_wait_lock_folder(bench)
         test_stop_children(bench)
         test_runs(bench)
+        test_idle_folders(bench)
+        test_get_fields(bench)
+        test_hc_version(bench)
+        test_owns(bench)
+        test_owns_parent(bench)
+        test_owns_resume(bench)
+        test_work_changed(bench)
         test_handoff(bench)
         test_handoff_finished(bench)
         test_keep_finished(bench)

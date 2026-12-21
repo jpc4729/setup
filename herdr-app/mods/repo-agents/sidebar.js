@@ -1,5 +1,5 @@
 import { layout, layoutOptions, run, setShared, shared, window } from "herdr";
-import { railed } from "./model.js";
+import { findNode, railed } from "./layout.js";
 
 export const SIDEBAR = { id: "sidebar" };
 export const DEFAULT_SIDEBAR_WIDTH = 268;
@@ -31,24 +31,12 @@ export function rememberWidth(root, sidebar) {
   if (inherited !== undefined) setShared(key, inherited);
 }
 
-/** @param {unknown} node @param {string} id @returns {{ id: unknown, hidden?: boolean, size?: { px?: number } } | null} */
-export function findNode(node, id) {
-  if (!node || typeof node !== "object") return null;
-  if ("id" in node && node.id === id) return node;
-  if (!("children" in node) || !Array.isArray(node.children)) return null;
-  for (const child of node.children) {
-    const found = findNode(child, id);
-    if (found) return found;
-  }
-  return null;
-}
-
-export function toggleSidebar() {
+export function toggleSidebar({ expandOnly = false } = {}) {
   const root = layout();
   const sidebar = findNode(root, SIDEBAR.id);
   if (!sidebar) return;
   const width = sidebar.size?.px ?? DEFAULT_SIDEBAR_WIDTH;
-  if (sidebar.hidden || !expanded(width)) {
+  if (expandOnly || sidebar.hidden || !expanded(width)) {
     rememberWidth(root, sidebar);
     const remembered = shared(sidebarWidthKey());
     resizeSidebar(expanded(width) ? width : expanded(remembered) ? remembered : DEFAULT_SIDEBAR_WIDTH);

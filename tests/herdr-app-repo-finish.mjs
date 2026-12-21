@@ -14,10 +14,12 @@ const host = `
       if (key === "children") row.push(...arg);
       if (key === "id") row.name = arg;
       if (key === "overflow_y_scrollbar") row.scrolls = true;
+      if (key === "h") row.height = arg;
       if (key === "min_h") row.minHeight = arg;
       if (key === "p") row.padding = arg;
       if (key === "track_scroll") row.scroll = arg;
       if (key === "tooltip") row.tip = arg;
+      if (key === "text_color") row.color = arg;
       if (key === "disabled") row.off = arg;
       if (key === "checked") row.selected = arg;
       if (key === "on_click") row.click = arg;
@@ -30,12 +32,15 @@ const host = `
   export const h_flex = div, v_flex = div, svg = div, Button = { new: (id) => div().id(id) };
   export const Radio = Button, RadioGroup = Button;
   export const ScrollHandle = { new: () => ({ scroll_to_item(index) { this.at = index; } }) };
+  export const v_virtual_list = (id, count, sizes, key, draw) => Object.assign(div().id(id), { count, sizes, key, draw });
+  export const Scrollbar = { vertical: (id) => Object.assign(div(), { forList: id }) };
   export const InputState = { new: () => ({
     text: "", value() { return this.text; }, on(event, fn) { this[event] = fn; },
     edit(text, cx) { this.text = text; this.change({}, cx); },
   }) };
   export const Input = { new: (state) => div().child(state) };
-  export const theme = () => ({}), props = () => app.props, checking = () => !app.viewport, settings = () => ({ zoom: 3 });
+  export const theme = () => ({ dim: "dim", foreground: "foreground" });
+  export const props = () => app.props, checking = () => !app.viewport, settings = () => ({ zoom: 3 });
   export const closeOverlay = (id) => app.closed.push(id);
   export const setShared = (key, value) => { app.shared[key] = value; };
   export const run = (name) => app.runs.push(name);
@@ -75,6 +80,10 @@ test("the smallest review still leaves room for a field and the action buttons",
     assert.equal(find(root, "esc"), undefined);
     assert.ok(find(root, "cancel"));
     assert.ok(find(root, "confirm"));
+    const paths = find(root, "paths");
+    assert.equal(paths.height, 49);
+    assert.equal(paths.minHeight, 49);
+    assert.ok(paths.some((child) => child.forList === "finish-files"));
     app.viewport.height = 660;
     assert.equal(render().padding, 4, "the open dialog stays short when the window grows");
   } finally {
@@ -87,7 +96,7 @@ test("a short review scrolls the files and fields while keeping the buttons outs
   const { control, inputs, select } = dialog();
   const form = control("review-form");
   assert.ok(form?.scrolls);
-  assert.ok(find(form, "paths").minHeight >= 29);
+  assert.ok(find(form, "finish-files"));
   assert.equal(find(form, "confirm"), undefined);
   assert.equal(find(form, "cancel"), undefined);
   inputs()[0].focus({}, cx);
@@ -100,10 +109,33 @@ test("a short review scrolls the files and fields while keeping the buttons outs
   assert.equal(form.scroll.at, 3);
 });
 
+test("editing a review reads only the file rows Herdr asks to draw", () => {
+  const reads = [];
+  const entries = Array.from({ length: 1000 }, (_, i) => ({
+    get path() { reads.push(i); return `src/line\n${i}`; },
+    staged: i === 997, untracked: i === 999,
+  }));
+  const { control, inputs, select } = dialog({ entries, files: entries.length });
+  select("staged");
+  inputs()[0].edit("fix: search", cx);
+  const list = control("finish-files");
+  assert.equal(reads.length, 0);
+  assert.equal(list.count, 1000);
+  assert.equal(list.sizes, 20);
+  const rows = list.draw({ start: 997, end: 1000 });
+  assert.deepEqual(reads, [997, 998, 999]);
+  assert.equal(list.key(997), "src/line\n997");
+  assert.deepEqual(rows.map(text), ["src/line\\n997 Staged", "src/line\\n998 Unstaged", "src/line\\n999 Untracked"]);
+  assert.equal(rows[2].tip, "src/line\\n999");
+  assert.deepEqual(rows.map((row) => row[0].color), ["foreground", "dim", "dim"]);
+  select("push");
+  assert.equal(control("finish-files").draw({ start: 998, end: 999 })[0][0].color, "foreground");
+});
+
 test("only a named action with a message can confirm, once", () => {
   const { control, inputs, render, select } = dialog();
   assert.match(text(render()), /Commit changes.*main.*2 files.*1 staged.*1 untracked/);
-  assert.match(text(render()), /src\/search.ts.*Staged.*test\/new.ts.*Untracked/);
+  assert.match(text(control("finish-files").draw({ start: 0, end: 2 })), /src\/search.ts.*Staged.*test\/new.ts.*Untracked/);
   assert.ok(["staged", "push", "pr"].every((id) => !control(id).selected));
   assert.ok(control("confirm").off);
   select("push");

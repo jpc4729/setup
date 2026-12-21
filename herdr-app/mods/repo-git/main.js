@@ -11,10 +11,10 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Button, Radio, RadioGroup, Switch, Tabs, Tab, TextView } from "gpui-base";
-import { exec, run, props, closeOverlay, theme, home, focused, checking, setShared, readTextFile, window } from "herdr";
+import { exec, run, props, closeOverlay, theme, home, focused, checking, shared, setShared, readTextFile, window } from "herdr";
 import {
   TABS, tabAfter, INTERVALS, gitArgs, readArgs, globalFileArgs, writeArgs, writeFailed, fieldWrites, parseConfig, parseNames, settings, otherStrategy,
-  originLabel, repoLabel, checkoutCount, logPath, logEntries, shownEntries, commandLine, duration, ago, outputMarkdown,
+  configChange, originLabel, repoLabel, checkoutCount, logPath, logEntries, shownEntries, commandLine, duration, ago, outputMarkdown,
 } from "./model.js";
 import { overlaySize } from "./popup.js";
 
@@ -145,7 +145,7 @@ export default class RepoGit extends View {
         }
       }
       await this.reload();
-      setShared("repo-git.changed", Date.now());
+      setShared("repo-git.changed", configChange(scope, this.commonDir, shared("repo-git.changed"), Date.now()));
       return error;
     });
     this.saving = saved;

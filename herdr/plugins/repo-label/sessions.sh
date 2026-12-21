@@ -33,27 +33,32 @@ lists=$({
 } | jq -cs '{workspaces: (.[0].result.workspaces // []), panes: (.[1].result.panes // [])}')
 
 # One line per report: its herdr arguments, joined by the unit separator,
-# which a title cannot hold after clean.
+# which the script replaces with a space in titles.
 printf '%s\n' "$lists" | jq -r --arg us "$us" --arg source "$source" --arg seq "$seq" '
-  def clean: gsub("[\u0000-\u001f]"; " ");
-  def title: (.terminal_title_stripped // "" | clean);
+  def title:
+    if (.agent // "") == "" or (.terminal_title_stripped // "") == "" then null
+    else .terminal_title_stripped | gsub("[\u0000-\u001f]"; " ") end;
   {blocked: "×", working: "◐", done: "✓", idle: "○"} as $icon
-  | .panes as $panes
+  | (reduce .panes[] as $p ({titles: {}, reports: []};
+      ($p | title) as $title
+      | if ($p.agent // "") != "" and $p.workspace_id != null then
+          .titles[$p.workspace_id] += ["\($icon[$p.agent_status] // "·") \($title // $p.agent)"]
+        else . end
+      | (if ($p.label // "") != "" then null else $title end) as $want
+      | if $want == $p.title then . else
+          .reports += [["pane", "report-metadata", $p.pane_id, "--source", $source, "--seq", $seq]
+            + if $want then ["--agent", $p.agent, "--title", $want] else ["--clear-title"] end]
+        end)) as $sessions
   | (.workspaces[]
       | .workspace_id as $id
       | (.tokens // {}) as $now
-      | [$panes[] | select(.workspace_id == $id and (.agent // "") != "")
-          | "\($icon[.agent_status] // "·") \(if title == "" then .agent else title end)"]
+      | $sessions.titles[$id] // []
       | (if length > 4 then .[:3] + ["+\(length - 3) more"] else . end) as $titles
       | [range(4) | {key: "session_\(. + 1)", value: $titles[.]}]
       | select(any(.[]; .value != $now[.key]))
       | ["workspace", "report-metadata", $id, "--source", $source, "--seq", $seq]
         + [.[] | if .value then "--token", "\(.key)=\(.value)" else "--clear-token", .key end]),
-    ($panes[]
-      | (if (.label // "") != "" or (.agent // "") == "" or title == "" then null else title end) as $want
-      | select($want != .title)
-      | ["pane", "report-metadata", .pane_id, "--source", $source, "--seq", $seq]
-        + if $want then ["--agent", .agent, "--title", $want] else ["--clear-title"] end)
+    $sessions.reports[]
   | join($us)' |
   while IFS= read -r line; do
     set -f

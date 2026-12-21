@@ -6,7 +6,7 @@
 // in model.js), so spaces that share a name, such as `.dotfiles` or `main`, no
 // longer repeat their header; this file keeps only the agents part and that
 // popup. It keeps the shared `agents.sort` value `grouped`, so the choice holds
-// across layouts. Rows follow repo-spaces' lanes (row, subRow and glyph in
+// across layouts. Rows follow repo-spaces' lanes (row and subRow in
 // agents.js, rowText in model.js) and are tab stops that pane.go reaches, as the
 // mod is "focusable" (focus.js); the sort button
 // has a 14 px icon, the button role and its mode in its label, and sits where
@@ -18,6 +18,7 @@ import { h_flex, v_flex } from "gpui-base";
 import { agents, checking, closeOverlay, layout, nextCommand, openOverlay, props, setShared, shared, theme } from "herdr";
 import { AgentList, groupedByCheckout } from "./agents.js";
 import { railed, HEADER_RIGHT } from "./model.js";
+import { number, total } from "./status.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, findNode, toggleSidebar } from "./sidebar.js";
 
 /** @import { Context, Element } from "gpui-kit" */
@@ -45,7 +46,7 @@ export default class RepoAgents extends View {
       for (;;) {
         if (await nextCommand() !== "focus") continue;
         const shown = agents().find(a => a.focused);
-        this.agents.focus.focusCommand(shown && `agent-${shown.address}`);
+        this.agents.focus.focusCommand(shown && this.agents.agentRows.get(shown.address));
         cx.notify();
       }
     });
@@ -63,10 +64,10 @@ export default class RepoAgents extends View {
   // "Needs you" group says how many need you, so the heading does.
   /** @param {Palette} t */
   agentsTitle(t) {
-    const list = agents();
-    const needs = groupedByCheckout() ? list.filter(a => a.status === "blocked").length : 0;
+    const { count, totals } = this.agents.summary;
+    const needs = groupedByCheckout() ? totals.blocked : 0;
     return h_flex().gap(6).items_center().child("Agents")
-      .when(list.length > 0, el => el.child(div().text_color(t.dim).opacity(0.8).child(String(list.length))))
+      .when(count > 0, el => el.child(div().id("agent-total").tooltip(total(count, "session")).accessibility_label(total(count, "session")).child(number(count))))
       .when(needs > 0, el => el.child(div().text_color(t.blocked).child(`${needs} ${needs === 1 ? "needs" : "need"} you`)));
   }
 
@@ -78,6 +79,7 @@ export default class RepoAgents extends View {
 
   /** @param {Palette} t @param {boolean} narrow */
   agentList(t, narrow) {
+    const rows = this.agents.rows(t, narrow);
     const grouped = groupedByCheckout();
     const sort = this.button(t, "sheet-agent-sort", grouped ? "layers" : "clock",
       `Sort agents: ${grouped ? "Grouped by checkout" : "Priority"}`,
@@ -88,11 +90,11 @@ export default class RepoAgents extends View {
     return v_flex().size_full().min_h(0).text_size(13)
       .on_key_down((e, cx) => this.agents.focus.keyMoved(e, cx))
       .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t)).pl(16).pr(HEADER_RIGHT).mt(6).child(sort)))
-      .when(!narrow && agents().length === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
+      .when(!narrow && !this.agents.summary.count, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
         .tooltip("Older versions and agents inside tmux may not report it.")
         .child("Agents show up here once they report their status.")))
       .child(v_flex().id("sheet-agents").flex_1().min_h(0).px(narrow ? 0 : 8)
-        .overflow_y_scrollbar().mode("hover").children(this.agents.rows(t, narrow)))
+        .overflow_y_scrollbar().mode("hover").children(rows))
       .when(narrow, el => el.child(h_flex().h(28).flex_none().items_center().justify_center()
         .child(div().id("sheet-agents-expand").text_color(t.dim).hover(s => s.text_color(t.foreground)).tooltip("Expand sidebar")
           .on_click(toggleSidebar).child("»"))));

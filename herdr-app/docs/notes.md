@@ -1,0 +1,20 @@
+# Notes and Stickies
+
+Open Notes or Stickies and use its header menu to choose where to save text. The two choices are independent. Both tools save plain text locally outside Git and stay hidden in remote spaces.
+
+- Choose “General” to share one note or stack across all local repositories, even with no active pane.
+- Outside Git, choose the folder name to save text for that folder.
+
+## Notes
+
+Choose the repository name in Notes. The shared “Repository note” sits above the worktree notes. The current worktree starts open. Click any worktree name to edit or fold its note without switching checkouts. Select the repository again to refresh the list after adding or removing a worktree.
+
+## Stickies
+
+The stack scrolls over the top right of the terminal. By default, each worktree has its own stack. Choose the repository name to share a stack across its worktrees.
+
+Click `+`, type a title and press Enter to write the body. Use the chevron to fold a sticky or “…” to delete it.
+
+## Recover edits
+
+If two windows save conflicting edits, Notes keeps a numbered draft and Stickies creates a separate “Copy”. If you see “Not saved”, click Retry before you quit.

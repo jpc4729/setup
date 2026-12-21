@@ -3,13 +3,14 @@ import { agents, checking, exec, home, machines, notify, run, terminals } from "
 import { liveSessionKey, resumeArgs, savedDeadline, savedDue, savedSessions } from "./model.js";
 import {
   liveSessions, trackSessions, toolTerminals, sessionIds, SESSION_IDS, closedRow, closedRecord, keptClosed,
-  addClosed, dropLive,
+  addClosed, dropLive, closedIn,
 } from "./closed.js";
 import { errorText, withWarningIcon } from "./menus.js";
 
 /** @import { Context } from "gpui-kit" */
 /** @import { Closed, Tracked } from "./closed.js" */
 /** @import { Item, Place, Resume, SavedState, Terminal } from "./model.js" */
+/** @typedef {Parameters<typeof closedIn>[1]} HistoryScope */
 
 // Herdr exposes core terminal records without declaring their hc fields.
 export const terminalList = () => /** @type {Terminal[]} */ (terminals());
@@ -89,8 +90,8 @@ export class SessionHistory {
     /** @type {Map<string, Tracked>} */
     this.tracked = null; // the live sessions by terminal, as trackSessions gives them, null before the first render
     this.resolving = false; // whether a lookup of their session IDs runs
-    /** @type {Closed[]} */
-    this.closed = []; // the recently closed sessions not marked as resumed, as keptClosed gives them at the last render
+    /** @type {{scope: HistoryScope, records: Closed[]}} */
+    this.history = null; // only a repo or checkout menu shows recently closed sessions
     /** @type {Set<string>} */
     this.missing = new Set(); // the folders of the open menu's closed sessions that are gone
   }
@@ -98,9 +99,37 @@ export class SessionHistory {
   /** @param {Item[]} items @param {Context} cx */
   refresh(items, cx) {
     this.followClosed(items, cx);
-    const now = Date.now();
-    this.closed = keptClosed(closedStore(), now).filter((r) => !reopening(r, now));
+    if (this.history) this.showHistory(this.history.scope, cx);
     this.staleAt = Infinity;
+  }
+
+  // Replace the records on each open or redraw so a click keeps the snapshot
+  // its row showed. Reuse the folder check while the menu and folders match.
+  /** @param {HistoryScope | null} scope @param {Context | null} cx */
+  showHistory(scope, cx) {
+    if (!scope) {
+      this.history = null;
+      return;
+    }
+    const now = Date.now();
+    const records = closedIn(keptClosed(closedStore(), now).filter((r) => !reopening(r, now)), scope);
+    const last = this.history;
+    if (last?.scope === scope && last.records.length === records.length && records.every((r, i) => r.folder === last.records[i].folder)) {
+      last.records = records;
+      return;
+    }
+    const history = { scope, records };
+    this.history = history;
+    this.missing = new Set();
+    if (!records.length) return;
+    cx.spawn(async (cx) => {
+      // If the check fails, leave the items on. Resume reports the error.
+      let missing;
+      try { missing = await missingOf(records.map((r) => r.folder)); } catch { return; }
+      if (this.history !== history) return;
+      this.missing = missing;
+      cx.notify();
+    });
   }
 
   // Starts a load of the saved sessions of the place `x` when savedDue says so,
@@ -189,17 +218,6 @@ export class SessionHistory {
         saveClosed(addClosed(closedStore(), closedRecord(row, snap, now), now));
         return cx.notify();
       }
-    });
-  }
-
-  // Finds which of `folders`, those of the closed sessions in a menu, are
-  // gone. A check that cannot run leaves them on: their resume says what failed.
-  /** @param {string[]} folders @param {Context} cx */
-  checkFolders(folders, cx) {
-    this.missing = new Set();
-    cx.spawn(async (cx) => {
-      try { this.missing = await missingOf(folders); } catch { return; }
-      cx.notify();
     });
   }
 

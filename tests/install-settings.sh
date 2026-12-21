@@ -21,8 +21,7 @@ mkdir -p "$tmp/logs" "$fake_bin" "$fixture_home"
 mkdir -p "$fixture"/{bin,claude,codex,grok,src,worktrunk,herdr/plugins/repo-label,skills/{vendored,my-skills}/fixture} "$fixture_cli"
 cp "$repo/install.sh" "$fixture/"
 cp -R "$repo/skills/my-skills/workbench" "$fixture/skills/my-skills/"
-mkdir -p "$fixture/herdr-app/mods/accounts"
-cp "$repo/herdr-app/mods/accounts/agent-home.sh" "$fixture/herdr-app/mods/accounts/"
+cp -R "$repo/herdr-app"/{AGENTS.local.md,README.md,docs,mods} "$fixture/herdr-app/"
 cp -R "$repo/ghostty" "$fixture/"
 cp -R "$repo/guard" "$fixture/"
 cp "$repo"/bin/{quiet,scratch,agent-stats,codex-reserve,agent-browser} "$fixture/bin/"
@@ -152,6 +151,18 @@ state() {
   if [[ "$(uname -s)" == Darwin ]]; then stat -f '%i:%Lp' "$1"; else stat -c '%i:%a' "$1"; fi
 }
 
+check_desktop() {
+  local app="$1/.config/herdr-app" file
+  for file in README.md docs workbench-cli; do
+    [[ ! -e "$app/$file" && ! -L "$app/$file" ]] || fail "installed repository-only $file"
+  done
+  for file in AGENTS.local.md mods/repo-notes/stickies.js mods/repo-spaces/icons/activity.svg \
+    mods/repo-agents/{focus,live,place,status}.js mods/repo-finish/branch-name.js mods/repo-start/{branch-name,github,submodules}.js; do
+    [[ -f "$app/$file" && ! -L "$app/$file" && ! -e "$app/$file.bak" ]] || fail "missing, linked or replaced $file"
+    cmp "$fixture/herdr-app/$file" "$app/$file" || fail "unexpected contents of $file"
+  done
+}
+
 ghostty="$fixture_home/Library/Application Support/com.mitchellh.ghostty/config"
 mkdir -p "${ghostty%/*}"
 printf 'font-family = Menlo' > "$ghostty"
@@ -216,7 +227,12 @@ ln -s "$cli" "$fixture_cli"
 fresh="$tmp/downloads/fresh"
 mkdir -p "$fresh/.local"
 cp -R "$fixture_home/.local/share" "$fresh/.local/"
+ln -s "$fixture/install.sh" "$fixture/herdr-app/mods/repo-start/outside.js"
+if fixture_home="$fresh" state="" cache="" apply normal -n; then fail 'accepted an external mod link'; fi
+grep -Fq 'invalid shared module' "$log" || fail 'missing shared module error'
+unlink "$fixture/herdr-app/mods/repo-start/outside.js"
 fixture_home="$fresh" state="" cache="" apply normal || fail 'fresh install failed'
+check_desktop "$fresh"
 [[ ! -e "$fresh/.local/state/workbench" && ! -e "$fresh/.cache/workbench-limits" &&
   ! -e "$fresh/.local/bin/workbench.bak" && -x "$fresh/.local/bin/workbench-render" ]] ||
   fail 'fresh install created migration data or missed the renderer'
@@ -233,8 +249,7 @@ apply normal || fail 'initial install failed'
 if [[ "$(uname -s)" == Darwin ]]; then
   cmp "$cli/assets/HerdrTools.ttf" "$fixture_home/Library/Fonts/HerdrTools.ttf" || fail 'tool logos were not installed'
 fi
-[[ ! -e "$fixture_home/.config/herdr-app/workbench-cli" && ! -L "$fixture_home/.config/herdr-app/workbench-cli" ]] ||
-  fail 'installer copied the CLI source or build directory'
+check_desktop "$fixture_home"
 cmp "$cli/target/release/workbench-render" "$installed_bin/workbench-render" || fail 'release renderer was not installed'
 [[ -x "$installed_bin/workbench-render" && ! -L "$installed_bin/workbench-render" &&
   "$(< "$installed_bin/workbench-render.bak")" == 'old renderer' ]] || fail 'missing executable or backup'
@@ -292,6 +307,7 @@ ln -s "$fixture_home/.claude/settings.json" "$team/settings.json"
 ln -s ../custom "$fixture_home/.codex-local/AGENTS.md"
 printf 'private\n' > "$work/auth.json"
 apply normal || fail 'first rerun failed'
+check_desktop "$fixture_home"
 [[ "$(readlink "$team/agents")" == "$fixture_home/.claude/agents" &&
   "$(readlink "$work/AGENTS.md")" == ../.codex/AGENTS.md && "$(readlink "$work/rules")" == "$primary/rules" &&
   "$(< "$work/auth.json")" == private && -s "$work/config.toml" && ! "$work/config.toml" -ef "$live" &&
@@ -429,7 +445,8 @@ cat > "$tmp/logs/main.json" << 'JSON'
         {"id":"files","type":"block","content":{"mod":"files","props":{"bare":true}}},
         {"id":"changes","type":"block","content":{"mod":"changes","props":{"bare":true}}}
       ]}
-    ]}
+    ]},
+    {"id":"main","type":"block","content":{"tab":"active"},"floating":[{"id":"existing"}]}
   ]
 }
 JSON
@@ -445,16 +462,21 @@ jq -e '
   (.children[1] | .hidden and .size.px == 368 and .min == 280 and .max == 900 and
     (.children[0] | .active == "files" and
       [.children[] | [.id, .content.mod, .content.props.bare]] ==
-        [["files","files",true], ["changes","changes",true], ["notes","repo-notes",null]]))
+        [["files","files",true], ["changes","changes",true], ["notes","repo-notes",null]])) and
+  .children[2].floating == [{"id":"existing"}, {"id":"stickies","edge":"right","align":"start","content":{"mod":"repo-notes","props":{"part":"stickies"}}}]
 ' "$layouts/workbench.json" > /dev/null ||
   fail "unexpected Workbench layout: $(< "$layouts/workbench.json")"
 [[ "$(state "$work/config.toml")" == "$named_config" ]] || fail 'repeat install replaced the named config'
 cp "$layouts/workbench.json" "$tmp/logs/workbench.json"
+installed_layout="$(state "$layouts/workbench.json")"
 apply normal || fail 'install with an existing workbench layout failed'
 cmp "$layouts/workbench.json" "$tmp/logs/workbench.json" || fail 'repeat install changed the workbench layout'
+[[ "$(state "$layouts/workbench.json")" == "$installed_layout" ]] || fail 'repeat install replaced the workbench layout'
 for change in '.panels[0].content.mod = "spaces"' 'del(.panels[1])' '.panels += [.panels[1]]' '.panels[1].content.mod = "agents"' \
   'del(.panels[3])' '.children[0].content.mod = "tabs"' '.children += [.children[0]]' \
-  '.children[1].children[0].type = "row"' 'del(.children[1].children[0].children[1])' '.children += [{"id":"notes"}]'; do
+  '.children[1].children[0].type = "row"' 'del(.children[1].children[0].children[1])' '.children += [{"id":"notes"}]' \
+  'del(.children[2])' '.children[2].content.tab = "inactive"' '.children += [.children[2]]' \
+  '.children[2].floating += [{"id":"stickies"}]' '.children += [{"id":"vitals"}]' '., .'; do
   jq "$change" "$tmp/logs/main.json" > "$layouts/main.json"
   if apply normal; then fail "the layout rendered after $change"; fi
 done
@@ -747,6 +769,7 @@ cat > "$fixture_home/.claude/settings.json" << 'JSON'
   "permissions": {"allow":["old"], "ask":["old"], "deny":["old"], "defaultMode":"acceptEdits", "additionalDirectories":["local"]},
   "hooks": {
     "SessionStart":[{"hooks":[{"command":"restore"}]}],
+    "PermissionRequest":[{"matcher":"Bash","hooks":[{"command":"local-check"}]}],
     "PreToolUse":[{"matcher":"Bash","hooks":[{"command":"~/.claude/hooks/bash-reads.sh"},{"command":"~/own/bash-reads.sh"}]}],
     "Stop":[{"hooks":[{"command":"~/.claude/hooks/review-gate.sh"}]}],
     "SubagentStop":[{"hooks":[{"command":"~/.claude/hooks/worker-report.sh"}]}]
@@ -768,10 +791,12 @@ printf '%s\n' 'model = "old"' 'review_model = "old"' 'model_reasoning_effort = "
   '[plugins."paper-desktop@paper"]' 'enabled = false' '[projects.personal]' 'trust_level = "trusted"' > "$live"
 printf '%s\n' '[projects.reserve]' 'trust_level = "untrusted"' '[[skills.config]]' 'name = "local"' 'enabled = true' > "$reserve/config.toml"
 apply normal || fail 'agent upgrade failed'
-jq -e '
+jq -e --slurpfile src "$repo/claude/settings.json" '
   .permissions == {defaultMode:"bypassPermissions",additionalDirectories:["local"]} and
   .skipDangerousModePermissionPrompt and .statusLine.command == "~/.claude/statusline-command.sh" and
-  .hooks == {SessionStart:[{hooks:[{command:"restore"}]}],PreToolUse:[{matcher:"Bash",hooks:[{command:"~/own/bash-reads.sh"}]}]}
+  ($src[0].hooks.PermissionRequest | length == 1) and
+  .hooks == {SessionStart:[{hooks:[{command:"restore"}]}],PreToolUse:[{matcher:"Bash",hooks:[{command:"~/own/bash-reads.sh"}]}],
+    PermissionRequest:([{matcher:"Bash",hooks:[{command:"local-check"}]}] + $src[0].hooks.PermissionRequest)}
 ' "$fixture_home/.claude/settings.json" > /dev/null || fail 'Claude kept old gates or lost local settings'
 grep -Fq 'the merge drops Claude permission rules' "$log" || fail 'no notice after removing Claude permission rules'
 yq -p toml -o json '.' "$fixture_home/.grok/config.toml" | jq -e '
@@ -850,10 +875,14 @@ apply normal --gaurd || rc=$?
 [[ "$rc" == 2 ]] || fail "unknown option exited $rc, not 2"
 apply normal -n --guard || fail 'guard dry run failed'
 [[ ! -e "$guard_file" && ! -e "$guard_rules" ]] || fail 'guard dry run wrote files'
+# A user can add a command to the installed Bash registration.
+jq '.hooks.PermissionRequest |= (.[0].hooks += .[1].hooks | .[:1])' "$claude_settings" > "$tmp/logs/shared.json"
+cp "$tmp/logs/shared.json" "$claude_settings"
 for args in --guard ''; do
   apply normal ${args:+"$args"} || fail "guard install failed with '$args'"
   jq -e --slurpfile guard "$repo/guard/claude.json" '
-    .permissions == ($guard[0].permissions + {defaultMode:"bypassPermissions",additionalDirectories:["local"]})
+    .permissions == ($guard[0].permissions + {defaultMode:"bypassPermissions",additionalDirectories:["local"]}) and
+    .hooks.PermissionRequest == [{matcher:"Bash",hooks:[{command:"local-check"}]}]
   ' "$claude_settings" > /dev/null || fail "Claude did not keep the guard rules with '$args'"
   cmp "$repo/guard/codex/guard.rules" "$guard_rules" || fail "Codex did not keep the guard rules with '$args'"
   ! grep -Fq "$notice" "$log" || fail "notice shown for guard rules with '$args'"
@@ -871,8 +900,10 @@ jq -e '.permissions.ask | index("Bash(mine *)") == null' "$claude_settings" > /d
 apply normal -n --no-guard || fail 'guard removal dry run failed'
 [[ -e "$guard_file" && -e "$guard_rules" ]] || fail 'guard removal dry run deleted files'
 apply normal --no-guard || fail 'guard removal failed'
-jq -e '.permissions == {defaultMode:"bypassPermissions",additionalDirectories:["local"]}' "$claude_settings" > /dev/null ||
-  fail 'Claude kept guard rules after --no-guard'
+jq -e --slurpfile src "$repo/claude/settings.json" '
+  .permissions == {defaultMode:"bypassPermissions",additionalDirectories:["local"]} and
+  .hooks.PermissionRequest == ([{matcher:"Bash",hooks:[{command:"local-check"}]}] + $src[0].hooks.PermissionRequest)
+' "$claude_settings" > /dev/null || fail 'Claude did not restore the unguarded settings'
 [[ ! -e "$guard_file" && ! -e "$guard_rules" ]] || fail 'guard files survived --no-guard'
 ! grep -Fq "$notice" "$log" || fail 'notice shown when --no-guard removed only guard rules'
 mv "$rules" "$tmp/logs/guard-linked-rules"

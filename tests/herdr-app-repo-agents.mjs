@@ -1,10 +1,9 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readlinkSync } from "node:fs";
 import { registerHooks } from "node:module";
-import { checkoutGroups, checkoutsOf, withoutPlace, rowText, enteredAt, icon, tone, railed, HEADER_RIGHT } from "../herdr-app/mods/repo-agents/model.js";
-// Mods cannot import each other, but this test may: repo-agents copies repo-spaces' place,
-// title and state glyph rules, and takes the rail width of repo-spaces and vitals.
+import { agentTree, checkoutGroups, checkoutsOf, withoutPlace, rowText, railed, HEADER_RIGHT } from "../herdr-app/mods/repo-agents/model.js";
+// Herdr isolates mods. The tests can import them together to compare sidebar behavior.
 import * as spaces from "../herdr-app/mods/repo-spaces/model.js";
 import * as menus from "../herdr-app/mods/repo-spaces/menus.js";
 import * as vitals from "../herdr-app/mods/vitals/model.js";
@@ -97,6 +96,15 @@ test("each agent goes under the checkout key where repo-spaces places its sessio
   }
 });
 
+test("checkout groups distinguish detached worktrees and branch folders from plain folders", () => {
+  const groups = groupsOf([
+    session("worktree", "main", `${src}/jpc/atlas/main`, { branch: null }),
+    session("repo", "repo", `${home}/repo`),
+    session("folder", "notes", `${home}/notes`, { branch: null }),
+  ]);
+  assert.deepEqual(groups.map((g) => g.isCheckout), [true, true, false]);
+});
+
 test("other folders head as their root folder and branch, as in repo-spaces", () => {
   assert.deepEqual(grouped([
     session("s1", ".dotfiles", `${home}/.dotfiles/dot_config`),
@@ -165,7 +173,7 @@ const text = (over = {}) => rowText({ label: "Analyze paper design | feat-paper-
 test("a row names its agent first, with its checkout after it in Priority and Pinned only", () => {
   assert.deepEqual([text().title, text().secondary], ["Analyze paper design", "atlas › feat/paper-designs-match"]);
   assert.deepEqual([text({ grouped: true }).title, text({ grouped: true }).secondary], ["Analyze paper design", null]);
-  assert.equal(text({ status: "working", ageText: "22m" }).tip, "Analyze paper design | feat-paper-designs-match · atlas › feat/paper-designs-match · Working for 22m");
+  assert.equal(text({ status: "working", ageText: "22m" }).tip, "Analyze paper design | feat-paper-designs-match · Claude Code · atlas › feat/paper-designs-match · Working for 22m");
 });
 
 test("a title that is only a number shows the program's name", () => {
@@ -173,22 +181,11 @@ test("a title that is only a number shows the program's name", () => {
   assert.equal(text({ label: "1", programName: undefined }).title, "1");
 });
 
-test("a row's screen reader label says its name, checkout, state and time in it", () => {
-  assert.equal(text().said, "Analyze paper design, atlas › feat/paper-designs-match, needs you for 36m");
-  assert.equal(text({ status: "working", ageText: "22m", pinned: true }).said, "Analyze paper design, atlas › feat/paper-designs-match, working for 22m, pinned");
+test("unknown ages are omitted and Done is unread", () => {
+  assert.ok(text({ ageText: null, status: "done" }).tip.endsWith("Done, unread"));
 });
 
-test("the age counts from the app's state change, else from when the list saw it", () => {
-  assert.equal(enteredAt(1000, 500), 1000);
-  assert.equal(enteredAt(null, 500), 500);
-});
-
-test("the state glyphs, colors and header button match repo-spaces'", () => {
-  const t = { blocked: "#b", done: "#d", working: "#w", idle: "#i", unknown: "#u" };
-  for (const s of ["blocked", "done", "working", "idle", null, "other"]) {
-    assert.equal(icon(s), menus.icon(s), s);
-    assert.equal(tone(t, s), menus.tone(t, s), s);
-  }
+test("the header button matches repo-spaces'", () => {
   assert.equal(HEADER_RIGHT, menus.HEADER_RIGHT);
 });
 
@@ -206,25 +203,34 @@ const app = { sessions: [], sort: "grouped", order: null, focused: null, runs: [
 globalThis.repoAgentsApp = app;
 const host = `
   const app = globalThis.repoAgentsApp;
-  export const agents = () => app.sessions.map((s) => s.agent);
+  export const agents = () => app.sessions.map((s) => s.agent).filter(Boolean);
+  export const machines = () => app.machines ?? [];
   export const panes = () => app.sessions.map((s) => s.pane);
   export const spaces = () => [...new Map(app.sessions.map((s) => [s.space.id, s.space])).values()];
-  export const terminals = () => [], focused = () => app.focused, home = () => ${JSON.stringify(home)}, checking = () => true;
-  export const shared = (key) => (key === "agents.sort" ? app.sort : app.shared?.get(key)), layoutOptions = () => ({});
+  export const terminals = () => app.terminals ?? [], focused = () => app.focused, home = () => ${JSON.stringify(home)}, checking = () => app.checking ?? true;
+  export const shared = (key) => (key === "agents.sort" ? app.sort : app.shared?.get(key)), layoutOptions = () => app.layoutOptions?.() ?? {};
   export const setShared = (key, value) => app.shared.set(key, value);
   export const layout = () => ({ children: [{ id: "sidebar", size: { px: app.width } }] });
-  export const props = () => ({}), theme = () => ({}), closeOverlay = () => {}, openOverlay = () => {}, nextCommand = () => {};
+  export const props = () => ({}), theme = () => ({}), closeOverlay = () => {}, openOverlay = () => {}, nextCommand = () => app.nextCommand();
   export const setAgentOrder = (addresses) => { app.order = addresses; return null; };
   export const hc = async () => ({ code: 0 }), window = () => null;
   export const run = (...command) => { app.runs.push(command); return null; };
   export class View {}
-  export const div = () => new Proxy({}, { get: (row, key, self) => (arg, fn) => {
+  export const div = () => new Proxy({ parts: [] }, { get: (row, key, self) => key in row ? row[key] : (arg, fn) => {
     if (key === "id") row.id = arg;
+    if (key === "child") row.parts.push(arg);
+    if (key === "children") row.parts.push(...arg);
+    if (key === "tooltip") row.tip = arg;
+    if (key === "content") row.popup = arg;
+    if (key === "on_click") row.click = arg;
+    if (key === "on_hover") row.hovered = arg;
+    if (key === "accessibility_label") row.said = arg;
     if (key === "when" && arg) fn(self);
     if (key === "on_click" && row.id === "sheet-agents-expand") app.expand = arg;
     return self;
   } });
-  export const image = div, svg = div, h_flex = div, v_flex = div;
+  export const image = (file) => Object.assign(div(), { file }), svg = image, h_flex = div, v_flex = div;
+  export const Popup = { new: (id, trigger) => div().id(id).child(trigger) };
 `;
 const storage = new Map();
 globalThis.localStorage = { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, String(value)) };
@@ -250,9 +256,39 @@ test("Expand opens every narrow rail even when the remembered width is also narr
   }
 });
 
-test("the Agents and Spaces rows share one focus.js, byte for byte", () => {
-  const [agentsFocus, spacesFocus] = ["repo-agents", "repo-spaces"].map((mod) => readFileSync(new URL(`../herdr-app/mods/${mod}/focus.js`, import.meta.url)));
-  assert.ok(agentsFocus.equals(spacesFocus));
+test("Agents links to the Spaces modules for row focus, live status and grouping", () => {
+  for (const file of ["focus.js", "live.js", "place.js", "status.js"]) {
+    const link = new URL(`../herdr-app/mods/repo-agents/${file}`, import.meta.url);
+    assert.equal(readlinkSync(link), `../repo-spaces/${file}`);
+  }
+});
+
+test("both lists count the same raw reports and kept descendants, including on the rail", () => {
+  const path = `${src}/jpc/atlas/main`;
+  const kept = session("kept", "main", path);
+  kept.agent.pinned = true;
+  kept.agent.status = kept.pane.status = "done";
+  const sessions = [kept, session("lead", "main", path), session("other", "main", path)];
+  const panes = sessions.map((s) => s.pane);
+  const agents = sessions.map((s) => s.agent);
+  const terminals = [
+    { address: "kept-t", parent: "one", state: "live", status: "working" },
+    { address: "two", parent: "kept-t", state: "live", status: "error" },
+    { address: "one", parent: "lead-t", state: "live", status: "done" },
+    { address: "unknown", parent: "lead-t", state: "live", status: "unknown" },
+    { address: "old", parent: "lead-t", state: "exited", status: "error" },
+  ];
+  const { items, rows } = spaces.build(spacesOf(sessions), panes, terminals, home);
+  const { count, subagents, status, totals } = items[0].group;
+  assert.deepEqual(totals, { blocked: 1, done: 1, working: 0, idle: 3, unreported: 1 });
+  for (const rail of [false, true]) {
+    const tree = agentTree(agents, panes, terminals, rail);
+    assert.deepEqual(tree.summary, { count, subagents, status, totals });
+    const root = tree.items.find((e) => e.agent.address === "lead-t");
+    assert.deepEqual([root.agent.status, root.state], ["idle", "blocked"]);
+    assert.deepEqual(root.kids.map((k) => [k.terminal.address, k.status, k.lines]),
+      rows[0].kids.map((k) => [k.terminal, k.status, k.lines]));
+  }
 });
 
 // A row that keeps its mouse-down and key handlers, a focus handle, and a cx whose timers run at once.
@@ -308,6 +344,43 @@ test("only Tab or an arrow shows the ring, and pane.go gives the keyboard to the
   assert.equal(focus.handles.get("agent-a").moved, 1);
 });
 
+test("moving between sidebars or back to a terminal removes stale details without a live data change", () => {
+  const path = `${src}/jpc/atlas/main`;
+  app.sessions = [session("a", "main", path), session("b", "main", path)];
+  const list = new AgentList(null, false);
+  list.focus.keyboard = true;
+  const first = handleStandIn(true), second = handleStandIn(false);
+  const tasks = [];
+  let redraws = 0;
+  const ui = { notify() { redraws++; }, timer: { after(ms, fn) { tasks.push(fn); } } };
+  const render = () => {
+    const rows = list.rows({}, false);
+    list.focus.sync(ui);
+    return rows.filter((x) => x.parts.some((part) => part.parts?.some((p) => Object.hasOwn(p, "popup")))).map((x) => x.id);
+  };
+  for (const row of list.rows({}, false)) list.focus.handles.set(row.id, handleStandIn(false));
+  list.focus.handles.set("agent-a-t", first);
+  list.focus.handles.set("agent-b-t", second);
+  app.checking = false;
+  assert.deepEqual(render(), ["agent-a-t"]);
+  assert.equal(tasks.length, 1);
+  tasks.shift()(ui);
+  assert.equal(redraws, 0, "no redraw with unchanged focus");
+  list.focus.keyMoved({ keystroke: "tab" }, ui);
+  first.focused = false;
+  second.focused = true;
+  tasks.shift()(ui);
+  assert.ok(redraws);
+  assert.deepEqual(render(), ["agent-b-t"]);
+  redraws = 0;
+  second.focused = false;
+  tasks.shift()(ui);
+  assert.equal(redraws, 1);
+  assert.deepEqual(render(), []);
+  assert.equal(tasks.length, 0);
+  app.checking = true;
+});
+
 test("after its popup closes, the list takes the keyboard back only if a row had it when it opened", () => {
   const focus = new RowFocus();
   const row = handleStandIn(false);
@@ -352,6 +425,217 @@ test("agent.next and agent.prev follow the rows as grouped by checkout", () => {
     new AgentList(null, false).rows({}, false);
     assert.deepEqual(app.order, order, sort);
   }
+});
+
+const content = (row) => typeof row === "string" ? [row] : typeof row.file === "string" ? [row.file.split("/").at(-1).slice(0, -4)] : row.parts.flatMap(content);
+
+test("a row's screen reader label says its name, checkout, state and time in it", () => {
+  const s = paper();
+  s.pane.title = "Analyze paper design | feat-paper-designs-match";
+  s.agent.program.name = "Claude Code";
+  app.sessions = [s];
+  for (const [status, minutes, pinned, detail] of [["blocked", 36, false, "Needs you for 36m"], ["working", 22, true, "Working for 22m · pinned"]]) {
+    Object.assign(s.agent, { status, since: Date.now() - minutes * 60000, pinned });
+    const row = new AgentList(null, false).rows({}, false).find((r) => r.id === "agent-p1-t");
+    assert.equal(row.said.split("\n")[0], `Analyze paper design | feat-paper-designs-match · Claude Code · atlas › feat/paper-designs-match · ${detail}`);
+    assert.equal(row.said, row.tip);
+  }
+});
+
+function keptWorker() {
+  const path = `${src}/jpc/atlas/main`;
+  const lead = session("lead", "main", path);
+  const worker = agentIn(lead, "worker", path);
+  lead.pane.title = lead.agent.title = "Lead";
+  worker.pane.title = worker.agent.title = "Worker";
+  worker.agent.pinned = true;
+  worker.agent.focused = true;
+  app.focused = { agent: "worker-t" };
+  app.sessions = [worker, lead, session("other", "main", path)];
+  app.terminals = [{ address: "worker-t", name: "Worker", parent: "lead-t", state: "live" }];
+  app.sort = "grouped";
+}
+
+test("helper folds read the choices and layout once per list and keep another window's click", () => {
+  app.sort = "grouped";
+  app.sessions = [dotfiles(), paper()];
+  app.terminals = [
+    { address: "one", parent: "d1-t", state: "live", status: "working" },
+    { address: "two", parent: "p1-t", state: "live", status: "working" },
+  ];
+  const list = new AgentList({ timer: { every() {} } }, true);
+  const { getItem } = localStorage;
+  let choices = 0, layouts = 0, helpers = "folded";
+  localStorage.getItem = (key) => { if (key === "helpers.folded") choices++; return getItem(key); };
+  app.layoutOptions = () => { layouts++; return { helpers }; };
+  storage.set("helpers.folded", JSON.stringify({ expired: true }));
+  try {
+    const rows = list.rows({}, false);
+    assert.deepEqual([choices, layouts, storage.get("helpers.folded")], [1, 1, "{}"], "tracking prunes expired choices");
+    assert.ok(!rows.some((row) => row.id.startsWith("helper-")));
+    storage.set("helpers.folded", JSON.stringify({ "p1-t": true }));
+    const lead = rows.find((row) => row.id === "agent-d1-t");
+    lead.parts.find((part) => part.id === "helper-fold-d1-t").click(null, cx);
+    assert.deepEqual(JSON.parse(storage.get("helpers.folded")), { "p1-t": true, "d1-t": false });
+    choices = layouts = 0;
+    const shown = () => list.rows({}, false).map((row) => row.id).filter((id) => id.startsWith("helper-"));
+    assert.deepEqual(shown(), ["helper-d1-t-one"]);
+    assert.deepEqual([choices, layouts], [1, 0], "both agents have an explicit choice");
+    storage.delete("helpers.folded");
+    helpers = "open";
+    assert.deepEqual(shown(), ["helper-d1-t-one", "helper-p1-t-two"]);
+    assert.deepEqual([choices, layouts], [2, 1]);
+    list.rows({}, true);
+    app.terminals = [];
+    assert.deepEqual(shown(), []);
+    assert.deepEqual([choices, layouts], [2, 1], "the rail and agents without helpers need no fold settings");
+  } finally {
+    localStorage.getItem = getItem;
+    delete app.layoutOptions;
+    storage.clear();
+  }
+});
+
+test("a kept worker before its parent in an unnamed tab does not supply the parent's title", () => {
+  keptWorker();
+  const parent = new AgentList(null, false).rows({}, false).find((row) => row.id === "agent-lead-t");
+  assert.deepEqual([content(parent)[1], parent.tip.split(" · ")[0], parent.said.split(" · ")[0]], ["Lead", "Lead", "Lead"]);
+});
+
+test("an unavailable worker in the same tab cannot supply the local agent's title", () => {
+  keptWorker();
+  app.machines = [{ name: "dev", layout: "unavailable" }];
+  app.sessions[0].pane.terminal = app.sessions[0].agent.address = "dev/worker-t";
+  const row = new AgentList(null, false).rows({}, false).find((r) => r.id === "agent-lead-t");
+  assert.equal(content(row)[1], "Lead");
+  app.machines = [];
+});
+
+// Run the real command loop for one pane.go into a list with live handles.
+async function focusFromPane(width) {
+  keptWorker();
+  const view = new RepoAgents();
+  let loop;
+  const ui = { notify() {}, spawn(fn) { loop = fn; }, timer: { every() {}, after(_ms, fn) { fn(ui); } }, focus_handle: () => handleStandIn(false) };
+  app.width = width;
+  app.checking = false;
+  const stop = new Error("end of command stream");
+  app.nextCommand = () => { app.nextCommand = () => { throw stop; }; return "focus"; };
+  try {
+    view.init({}, ui);
+    view.render(ui);
+    await assert.rejects(loop(ui), (error) => error === stop);
+    return [...view.agents.focus.handles].filter(([, handle]) => handle.moved).map(([id]) => id);
+  } finally {
+    app.checking = true;
+    app.nextCommand = null;
+  }
+}
+
+const focusedRows = [await focusFromPane(268), await focusFromPane(44)];
+test("pane.go focuses the kept worker's subrow in the list and its own row on the rail", () => {
+  assert.deepEqual(focusedRows, [["helper-lead-t-worker-t"], ["agent-worker-t"]]);
+});
+
+test("Agents counts a pinned grandchild once and keeps the parent in the child's priority group until it is read", () => {
+  const path = `${src}/jpc/atlas/main`;
+  const lead = session("lead", "main", path);
+  const worker = session("worker", "main", path);
+  const other = session("other", "main", path);
+  worker.agent.pinned = true;
+  other.agent.status = other.pane.status = "working";
+  app.sessions = [worker, lead, other];
+  app.terminals = [
+    { address: "worker-t", parent: "middle", state: "live", status: "error" },
+    { address: "middle", parent: "lead-t", state: "live", status: "done" },
+    { address: "old", parent: "lead-t", state: "finished", status: "error" },
+  ];
+  app.runs = [];
+  const view = new AgentList(null, false);
+  const key = `checkout-${checkouts(app.sessions).get("lead-t").key}`;
+  for (const [status, priority, glyph, dot] of [["blocked", "blocked", "message-square-warning", "blocked"], ["done", "done", "circle-check", "done"], ["idle", "idle", "activity", "working"]]) {
+    worker.agent.status = worker.pane.status = status;
+    const original = structuredClone([app.sessions, app.terminals]);
+    app.sort = "priority";
+    const rows = view.rows({}, false);
+    const section = rows.findIndex((row) => row.id === `agent-section-status-${priority}`);
+    assert.ok(section >= 0, priority);
+    if (status !== "idle") assert.equal(rows[section + 1].id, "agent-lead-t");
+    assert.deepEqual(app.order, status === "idle" ? ["other-t", "lead-t", "worker-t"] : ["lead-t", "worker-t", "other-t"]);
+    app.sort = "grouped";
+    view.folded.add(key);
+    const [header] = view.rows({}, false);
+    assert.deepEqual(content(header), ["chevron-right", "git-branch", "atlas › main", glyph, "2", `dot-${dot}`]);
+    view.folded.delete(key);
+    const expanded = view.rows({}, false);
+    assert.deepEqual(app.order, ["lead-t", "worker-t", "other-t"]);
+    assert.deepEqual(expanded.map((r) => r.id), [
+      `agent-section-${key}`, "agent-lead-t", "helper-lead-t-middle", "helper-lead-t-worker-t", "agent-other-t",
+    ]);
+    expanded[3].hovered(true, { notify() {} });
+    assert.ok(view.rows({}, false)[3].parts.some((part) => part.id === "pin-worker-t"), "the nested row keeps Unpin");
+    view.rows({}, true);
+    assert.deepEqual(app.order, ["worker-t", "lead-t", "other-t"], "the rail has one row per agent pane");
+    assert.deepEqual([app.sessions, app.terminals], original);
+    assert.deepEqual(app.runs, []);
+  }
+});
+
+test("an unreported pane overrides a raw error and still focuses its pane", () => {
+  const kept = session("kept", "main", `${src}/jpc/atlas/main`);
+  kept.agent = null;
+  kept.pane.status = null;
+  kept.pane.program = { key: "antigravity", name: "Antigravity", icon: "icons/antigravity.svg", agent: true };
+  app.sessions = [kept, session("lead", "main", `${src}/jpc/atlas/main`)];
+  app.terminals = [{ address: "kept-t", parent: "lead-t", state: "live", status: "error" }];
+  app.sort = "grouped";
+  app.runs = [];
+  const row = new AgentList(null, false).rows({}, false).find((r) => r.id === "helper-lead-t-kept-t");
+  assert.deepEqual(content(row), ["circle-help", "antigravity", "kept-t", "dot-unreported"]);
+  assert.match(row.said, /Unreported/);
+  assert.doesNotMatch(row.said, /Error/);
+  kept.pane.title = "Review changes";
+  const titled = new AgentList(null, false).rows({}, false).find((r) => r.id === "helper-lead-t-kept-t");
+  assert.ok(content(titled).includes("Review changes"));
+  row.click();
+  assert.deepEqual(app.runs, [["pane.focus", { terminal: "kept-t" }]]);
+});
+
+test("a parent keeps its own dot beside its child chip, even when pinned or focused", () => {
+  const lead = session("lead", "atlas", `${src}/jpc/atlas/main`);
+  lead.agent.since = null;
+  lead.agent.program.name = "Claude Code";
+  lead.agent.program.icon = "icons/claude.svg";
+  lead.pane.title = "Investigate settings | main";
+  app.sessions = [lead, session("dev/a", "deploy", "/remote", { machine: "dev" })];
+  app.machines = [{ name: "dev", layout: "unavailable" }];
+  app.terminals = [{ address: "worker", state: "live", parent: "lead-t", status: "blocked", program: { name: "Codex", icon: "icons/codex.svg" }, report: { state: "blocked", kind: "permission", app: "Codex" } }];
+  const view = new AgentList(null, false);
+  view.focus.keyboard = true;
+  view.focus.handles.set("agent-lead-t", handleStandIn(true));
+  for (const pinned of [false, true]) {
+    lead.agent.pinned = pinned;
+    const rows = view.rows({}, false);
+    const agent = rows.find((row) => row.id === "agent-lead-t");
+    const child = rows.find((row) => row.id === "helper-lead-t-worker");
+    assert.ok(agent.tip.includes("Investigate settings | main") && agent.said.includes("Claude Code") && agent.tip.includes("Idle"));
+    assert.doesNotMatch(agent.tip, /<1m| for \d/);
+    assert.match(child.said, /Codex.*Permission needed/);
+    assert.deepEqual(content(child), ["message-square-warning", "codex", "Codex", "dot-blocked"]);
+    assert.equal(view.summary.count, 1);
+    assert.match(rows.find((row) => row.id === "machine-dev").said, /dev.*Unavailable/);
+    for (const hover of [false, true]) {
+      agent.hovered(hover, cx);
+      const parts = content(view.rows({}, false).find((r) => r.id === agent.id));
+      assert.deepEqual(parts.slice(0, 3), ["moon", "claude", "Investigate settings"]);
+      for (const name of ["message-square-warning", "1", "dot-idle"]) assert.ok(parts.includes(name), name);
+    }
+  }
+  const [rail] = view.rows({}, true);
+  assert.deepEqual(content(rail), ["message-square-warning", "claude", "dot-blocked"]);
+  app.machines[0].layout = "ready";
+  view.rows({}, false);
+  assert.equal(view.summary.count, 2);
 });
 
 console.log(`herdr-app repo-agents: ${cases} cases passed`);

@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { registerHooks } from "node:module";
 import { tmpdir } from "node:os";
@@ -25,10 +25,9 @@ import {
   withClosed, CLOSED_HEADER,
 } from "../herdr-app/mods/repo-spaces/closed.js";
 import {
-  worktreeList, worktreeRequestError, worktreeLabel, seenChanged, submoduleNames, removeArgs, deleteRemoteArgs, prArgs, remoteDeleteBlock,
+  worktreeList, worktreeRequestError, worktreeLabel, seenChanged, removeArgs, deleteRemoteArgs, prArgs, remoteDeleteBlock,
   removeOutcome, removedToast, wtError, needsApproval, spacesIn, cleanupRemovals, cleanupToast,
 } from "../herdr-app/mods/repo-spaces/worktree.js";
-import { submoduleNames as startSubmoduleNames } from "../herdr-app/mods/repo-start/branches.js";
 
 const home = "/Users/me";
 const src = `${home}/.local/src/`;
@@ -77,9 +76,11 @@ test("the windowed Mac sidebar shows the palette shortcut outside the rail", () 
   assert.equal(paletteHint({ ...win, fullscreen: true }, 400), null);
 });
 
-test("Start and Spaces use identical GitHub destination rules", () => {
-  const source = (mod) => readFileSync(new URL(`../herdr-app/mods/${mod}/github.js`, import.meta.url), "utf8");
-  assert.equal(source("repo-start"), source("repo-spaces"));
+test("Start and Finish link to the Git rules in Spaces", () => {
+  for (const file of ["repo-start/github.js", "repo-start/branch-name.js", "repo-start/submodules.js", "repo-finish/branch-name.js"]) {
+    const link = new URL(`../herdr-app/mods/${file}`, import.meta.url);
+    assert.equal(readlinkSync(link), "../repo-spaces/" + file.split("/")[1]);
+  }
 });
 
 test("the sidebar is the rail below 200 px and shows inline actions from 300 px", () => {
@@ -112,13 +113,12 @@ test("each row kind shows its inline actions only on hover from 300 px, and \"�
   assert.deepEqual(show("space", { inline: wide, hovered: true }), { actions: [], more: false }, "a place without a folder has nothing to start or copy");
 });
 
-test("the status lane reads alert, counts, changes, summary, sub-agents, and only the alert stays under inline actions", () => {
-  const parts = ["herd", "summary", "changes", "counts", "alert"];
-  assert.deepEqual(rowLanes("checkout", { inline: true, parts }).status, ["alert", "counts", "changes", "summary", "herd"]);
+test("inline actions replace only the Git counts and pencil", () => {
+  const parts = ["changes", "counts", "alert"];
+  assert.deepEqual(rowLanes("checkout", { inline: true, parts }).status, ["alert", "counts", "changes"]);
   assert.deepEqual(rowLanes("checkout", { inline: true, hovered: true, parts }).status, ["alert"]);
-  assert.deepEqual(rowLanes("checkout", { inline: false, hovered: true, parts }).status, ["alert", "counts", "changes", "summary", "herd"]);
+  assert.deepEqual(rowLanes("checkout", { inline: false, hovered: true, parts }).status, ["alert", "counts", "changes"]);
   assert.deepEqual(rowLanes("session", { inline: true, hovered: true, parts: ["herd"] }).status, ["herd"], "a row with no inline actions keeps its status");
-  assert.deepEqual(rowLanes("repo", { inline: true, parts: ["summary"] }).status, ["summary"]);
 });
 
 test("counts read ↑n ↓m in the chip, its tooltip, the screen reader label and the menu caption", () => {
@@ -132,6 +132,11 @@ test("counts read ↑n ↓m in the chip, its tooltip, the screen reader label an
 });
 
 const labels = (items) => items.map((item) => item?.[1] ?? "|");
+
+function assertSpacesIcon(path) {
+  assert.match(path, /^mods\/repo-spaces\/icons\/[^/]+\.svg$/);
+  assert.ok(existsSync(new URL(`../herdr-app/${path}`, import.meta.url)), path);
+}
 
 test("each row kind's menu has its items in order", () => {
   assert.equal(MENU_WIDTH, 260);
@@ -151,9 +156,12 @@ test("each row kind's menu has its items in order", () => {
     assert.equal(items.some((item) => item?.[1].startsWith("Remove")), false, "a folder outside git or the primary checkout has no Remove worktree…");
   }
   const linked = checkoutMenu({ conflict: null, gitDir: "/r/.git/worktrees/feat-x", common: "/r/.git" });
-  assert.deepEqual(linked.slice(-2), [null, ["remove", "Remove worktree…", "mods/repo-spaces/trash-2.svg"]], "a linked worktree's menu ends with Remove worktree…");
-  for (const items of [repoMenu({ pinned: false }), sessionMenu({ kids: 1, herdOpen: true }), savedMenu({ claude: true }), linked]) {
-    for (const item of items.filter(Boolean)) assert.match(item[2], /^mods\/.+\.svg$/, `${item[1]} has an icon`);
+  assert.deepEqual(linked.slice(-2), [null, ["remove", "Remove worktree…", "mods/repo-spaces/icons/trash-2.svg"]], "a linked worktree's menu ends with Remove worktree…");
+  for (const items of [repoMenu({ pinned: false }), sessionMenu({ kids: 1, herdOpen: true }), kidMenu({ kept: true }), savedMenu({ claude: true }), linked]) {
+    for (const [, label, icon] of items.filter(Boolean)) {
+      assert.match(icon, /^mods\/.+\.svg$/, `${label} has an icon`);
+      if (!icon.startsWith("mods/workspace-chrome/")) assertSpacesIcon(icon);
+    }
   }
 });
 
@@ -234,12 +242,6 @@ test("the palette names each action as the menu does, after its area", () => {
 test("pane navigation can give the sidebar the keyboard", () => {
   const mod = JSON.parse(readFileSync(new URL("../herdr-app/mods/repo-spaces/mod.json", import.meta.url), "utf8"));
   assert.equal(mod.focusable, true);
-});
-
-test("both mods read the same submodule names from git config's records, names with spaces and dots too", () => {
-  const outs = ["", "submodule.lib.path\nlib\0", "submodule.my lib.path\nvendor/my lib\0submodule.a.b.path\nx\0"];
-  for (const out of outs) assert.deepEqual(submoduleNames(out), startSubmoduleNames(out), JSON.stringify(out));
-  assert.deepEqual(submoduleNames(outs[2]), ["my lib", "a.b"]);
 });
 
 test("only a linked worktree is one, and a repo row's key is owner/repo under src", () => {
@@ -397,12 +399,12 @@ test("a remove closes the spaces whose terminals are all in the worktree, and no
   assert.deepEqual(spacesIn(sp, [...ps, { tab: "s1-t", terminal: "t5", cwd: "/r" }], "/r-x"), { close: [], blocker: { space: "Fix", cwd: "/r" } });
 });
 
-test("a checkout with changes to tracked files shows the changes dot after its counts, and says so", () => {
+test("a checkout with changes to tracked files shows the pencil after its counts, and says so", () => {
   const git = { branch: "main", upstream: "origin/main", gone: false, behind: 3, ahead: 1, dirty: true };
   assert.deepEqual(checkoutParts(git, false), ["counts", "changes"]);
-  assert.deepEqual(checkoutParts(git, true), ["alert", "changes"], "an alert takes the counts' place, not the dot's");
+  assert.deepEqual(checkoutParts(git, true), ["alert", "counts", "changes"]);
   assert.deepEqual(checkoutParts({ ...git, dirty: false }, false), ["counts"]);
-  assert.deepEqual(checkoutParts({ ...git, ahead: 0, behind: 0, dirty: null }, false), [], "no dot while the read failed");
+  assert.deepEqual(checkoutParts({ ...git, ahead: 0, behind: 0, dirty: null }, false), [], "no pencil while the read failed");
   assert.deepEqual(rowLanes("checkout", { inline: true, parts: ["herd", ...checkoutParts(git, false)] }).status, ["counts", "changes", "herd"]);
   assert.equal(placeLabel("main", "main", git), "main, 1 to push, 3 to pull, uncommitted changes");
 });
@@ -633,7 +635,7 @@ test("a checkout's and a repo's menu show their recently closed sessions after t
     CLOSED_HEADER, ["closed:m", "Fix login", "1h", 3], null,
     ["copy-path", "Copy path", "", 4], ["copy-name", "Copy name", "", 5],
   ]);
-  assert.equal(checkout[5].icon, "mods/repo-spaces/history.svg");
+  assert.equal(checkout[5].icon, "mods/repo-spaces/icons/history.svg");
   const repo = withClosed(withActions(repoMenu({ pinned: false })), closedItems(closedIn(list, { repo: "demo/atlas" }).slice(0, 2), { now, repo: true, missing: new Set([feat]) }));
   assert.deepEqual(repo.slice(0, 8).map((item) => (typeof item === "string" ? item : item?.[1] ?? "|")), ["New session in a checkout…", "New worktree…", "Clean up merged…", "|", "Recently closed", "Fix login", "Feat 0", "|"]);
   const [fix, removed] = menuRows(repo).filter((row) => row?.key?.startsWith("closed:"));
@@ -773,14 +775,14 @@ test("a collapsed herd opens only for its selected or peeked worker until its ch
   const [session] = lead.rows;
   const shut = new Set([session.id]);
   assert.equal(herdOpen(session, new Set(), null, null), true, "open by default");
-  assert.equal(herdOpen(session, shut, revealTarget(lead.shown, null), null), false, "a blocked worker does not open it");
+  assert.equal(herdOpen(session, shut, revealTarget(lead.shown, null, lead.rows), null), false, "a blocked worker does not open it");
   const jump = nextWaiting(lead).jump;
-  assert.equal(revealTarget(lead.shown, jump), "peek");
+  assert.equal(revealTarget(lead.shown, jump, lead.rows), "peek");
   assert.equal(herdOpen(session, shut, "peek", null), true, "the peeked worker opens it");
   assert.equal(herdOpen(session, shut, "peek", "peek"), false, "its chip shut it on this target");
   const worker = view(true);
-  assert.equal(revealTarget(worker.shown, jump), "paned", "the selected worker wins, and a stale jump is ignored");
-  assert.equal(revealTarget(lead.shown, { ...jump, shown: "L-t9" }), null);
+  assert.equal(revealTarget(worker.shown, jump, worker.rows), "paned", "the selected worker wins, and a stale jump is ignored");
+  assert.equal(revealTarget(lead.shown, { ...jump, shown: "L-t9" }, lead.rows), null);
   assert.equal(herdOpen(worker.rows[0], shut, "paned", "peek"), true);
   assert.equal(herdOpen(session, shut, "elsewhere", null), false);
 });
@@ -792,14 +794,14 @@ test("a chip click keeps a herd shut only for its reveal: a later jump to the sa
   const [session] = view.rows;
   const shut = new Set([session.id]);
   const jump = nextWaiting(view).jump;
-  const target = revealTarget(view.shown, jump);
+  const target = revealTarget(view.shown, jump, view.rows);
   assert.equal(target, "peek");
   let keepShut = target; // the chip click during this reveal
   keepShut = keepShutAfter(keepShut, target);
   assert.equal(herdOpen(session, shut, target, keepShut), false, "the same reveal stays shut");
   keepShut = keepShutAfter(keepShut, null); // the user shows another session
   const again = nextWaiting(view).jump;
-  keepShut = keepShutAfter(keepShut, revealTarget(view.shown, again));
+  keepShut = keepShutAfter(keepShut, revealTarget(view.shown, again, view.rows));
   assert.equal(herdOpen(session, shut, "peek", keepShut), true, "a later jump to the worker shows it");
 });
 
@@ -823,6 +825,7 @@ test("a kept worker follows its parent in space order and uses its pane's status
   assert.deepEqual(order, ["Lead", "Worker", "Other"]);
   assert.deepEqual(titles(items), [["atlas", "main", ["Lead"]], ["setup", "main", ["Other"]]]);
   assert.deepEqual([shown.space, shown.pane, shown.status], ["Worker", "Worker-p0", "done"]);
+  assert.equal(shown.title, "Worker");
 });
 
 test("dragging a repo keeps a remote worker nested without moving its space", () => {
@@ -1473,10 +1476,11 @@ test("in scratch repos, the operations' argv pull, push, stash, pop and leave a 
 // below with their own HOME and git config, files are real files, a folder
 // watch fails at once, as one that the app drops, and notify and openOverlay
 // only record what they get.
-const warningIcon = "mods/repo-spaces/toast-warning.svg";
+const warningIcon = "mods/repo-spaces/icons/toast-warning.svg";
 // A sidebar row at `path` with one working agent, whose live folder is `cwd`.
 const working = (path, cwd = path) => ({ place: { path, machine: "", label: "main", entries: [{ status: "working", title: "Fix", kids: [], cwd }] } });
 const app = { env: null, home: null, notes: [], overlays: [], runs: [], starts: [], requests: {} };
+globalThis.window = { viewport_size: () => app.viewport ?? { width: 1200, height: 900 } };
 globalThis.herdrStandIn = {
   exec: (command, args = [], { cwd, timeout } = {}) => new Promise((resolve, reject) => {
     execFile(command, args, { cwd, env: app.env, timeout, encoding: "utf8", maxBuffer: 1 << 24 }, (e, stdout, stderr) => {
@@ -1507,9 +1511,9 @@ globalThis.herdrStandIn = {
   home: () => app.home,
   checking: () => false,
   window: () => ({ active: true, visible: true }),
+  settings: () => ({ zoom: app.zoom ?? 1 }),
   shared: (key) => app.requests?.[key],
   setShared: (key, value) => { app.requests[key] = value; },
-  settings: () => ({}),
   spaces: () => [],
   machines: () => [],
   agents: () => [],
@@ -1519,8 +1523,7 @@ const standIn = Object.keys(globalThis.herdrStandIn).map((name) => `export const
 const host = `
   ${standIn}
   export class View {}
-  export const image = null, ScrollHandle = { new: () => ({ scroll_to_item(index) { this.at = index; } }) };
-  export const InputState = null, Input = null, v_virtual_list = null, VirtualListScrollHandle = null, Scrollbar = null;
+  export const ScrollHandle = { new: () => ({ scroll_to_item(index) { this.at = index; }, release() { this.released = true; } }) };
   export const div = () => new Proxy([], {
     get: (row, key, self) => key in row ? row[key] : (arg, handler) => {
       if (key === "when" && arg) return handler(self);
@@ -1530,17 +1533,35 @@ const host = `
       if (key === "tooltip") row.tip = arg;
       if (key === "accessibility_label") row.label = arg;
       if (key === "on_key_down") row.keyDown = arg;
+      if (key === "track_focus") row.focusHandle = arg;
+      if (key === "aria_active_descendant") row.highlight = true;
       if (key === "focus") row.ring = arg;
       if (key === "text_color") row.color = arg;
-      if (key === "children") row.kids = arg;
+      if (key === "children") { row.kids = arg; row.push(...arg); }
+      if (key === "content") row.popup = arg;
+      if (key === "size") row.pxSize = arg;
+      if (key === "h") row.height = arg;
+      if (key === "w") row.width = arg;
+      if (key === "max_h") row.maxHeight = arg;
+      if (key === "max_w") row.maxWidth = arg;
+      if (key === "text_ellipsis_middle") row.ellipsis = "middle";
+      if (key === "mode") row.scrollMode = arg;
+      if (key === "overflow_y_scroll" || key === "overflow_y_scrollbar") row.overflow = key;
+      if (key === "track_scroll") row.scroll = arg;
+      if (key === "flex_initial" || key === "flex_1" || key === "flex_none") row.flexRule = key;
+      if (key === "bg") row.fillColor = arg;
       if (key === "on_mouse_up") row.releases = { ...row.releases, [arg]: [...(row.releases?.[arg] ?? []), handler] };
       if (key === "on_mouse_move") row.moves = [...(row.moves ?? []), arg];
       if (key === "on_mouse_down") row.presses = { ...row.presses, [arg]: [...(row.presses?.[arg] ?? []), handler] };
       return self;
     },
   });
-  export const h_flex = div, v_flex = div, svg = (src) => Object.assign(div(), { src }), Button = { new: div }, Popup = { new: div };
-  export const theme = null, layout = null, nextCommand = null, keys = null, knownAgents = null;
+  export const h_flex = div, v_flex = div, image = (file) => Object.assign(div(), { file }), svg = image;
+  export const Button = { new: (id) => div().id(id) }, Popup = { new: (id, trigger) => div().id(id).child(trigger) };
+  export const theme = () => ({ selected: "selected", working: "gray", idle: "gray" });
+  export const layout = () => ({ id: "sidebar", size: { px: globalThis.sidebarWidth } }), keys = () => [], nextCommand = null, knownAgents = null;
+  export const Scrollbar = { vertical: (id) => div().id("bar-" + id) };
+  export const InputState = null, Input = null, v_virtual_list = null, VirtualListScrollHandle = null;
 `;
 // The view's localStorage, which Node has only behind a flag.
 const storage = new Map();
@@ -1624,9 +1645,9 @@ test("Spaces shows a matching branch once and keeps full titles for live and sav
     [".dotfiles", "main"], ["Identify uncommitted changes"], ["Compare | MAIN"],
     ["feat-responsive-web-app", "feat/responsive-web-app"], ["Remote | feat-responsive-web-app"],
   ]);
-  assert.equal(out[2].tip, "Debug the displayed issue | main");
+  assert.equal(out[2].tip, `Debug the displayed issue | main · Claude Code · ${main} · main · Unreported`);
   assert.equal(out[5].tip, `${branch}\n${path}\nHold to copy path`);
-  assert.equal(out[6].label, "Review | feature | feat-responsive-web-app");
+  assert.equal(out[6].label, `Review | feature | feat-responsive-web-app · Claude Code · ${path} · ${branch} · Unreported`);
   assert.equal(out[9].tip, "Resume “Saved work | feat-responsive-web-app”");
   assert.equal(out[9].label, out[9].tip);
   assert.equal(checkout.entries[1].title, "Fix login | feat/responsive-web-app");
@@ -1644,18 +1665,11 @@ test("an idle pin opens the checkout picker from its row or inline actions, and 
   assert.equal(activeAt, -1);
   assert.equal(out.length, 1);
   const [row] = out;
-  assert.equal(row[0].src, "mods/workspace-chrome/pin.svg");
+  assert.equal(row[0].file, "mods/workspace-chrome/pin.svg");
   assert.deepEqual(row.flat(Infinity).filter(Boolean), ["atlas"]);
   assert.equal(row.tip, "Choose a checkout of demo/atlas");
   // The hovered row's inline actions, by their tooltips.
-  const buttons = [];
-  const visit = (el) => {
-    if (!Array.isArray(el)) return;
-    if (Object.hasOwn(el, "tip") && Object.hasOwn(el, "click") && el !== row) buttons.push(el);
-    for (const kid of [...el, ...(Object.hasOwn(el, "kids") ? el.kids : [])]) visit(kid);
-  };
-  visit(row);
-  const byTip = (tip) => buttons.find((button) => button.tip === tip);
+  const byTip = (tip) => [...nodes(row)].find((button) => button.tip === tip && Object.hasOwn(button, "click"));
   const cx = { stop_propagation() {} };
   for (const target of [row, byTip("New session in a checkout…"), byTip("New worktree…")]) target.click(null, cx);
   const props = { repo: "demo/atlas", path: main };
@@ -1779,6 +1793,480 @@ function panelOf(copyId = "c1") {
   panel.sessions = new SessionHistory(copyId);
   return panel;
 }
+
+function* nodes(row) {
+  if (!Array.isArray(row)) return;
+  yield row;
+  for (const child of row) yield* nodes(child);
+  if (row.popup) yield* nodes(row.popup);
+}
+const getRow = (tree, id) => [...nodes(tree)].find((r) => r.id === id);
+const images = (row) => [...nodes(row)].filter((x) => typeof x.file === "string").map((x) => x.file.split("/").at(-1).slice(0, -4));
+const drawPanel = () => Object.assign(panelOf(), {
+  pins: [], folded: new Set(), herds: new Set(), eyes: new Set(), refreshPins() {},
+  scroll: { scroll_to_item() {} }, engine: { git: new Map(), refreshDue() {}, followConfigChange() {} },
+});
+
+test("the seven session states use Lucide, a fixed dot and the same folded state at each level", () => {
+  for (const [s, glyph, dot, color] of [
+    [agent("Review", main, { status: "blocked" }), "message-square-warning", "blocked", "#F14C4C"],
+    [agent("Review", main, { status: "done" }), "circle-check", "done", "#23D18B"],
+    [agent("Review", main, { status: "working" }), "activity", "working", "#BD93F9"],
+    [agent("Review", main, { status: "idle" }), "moon", "idle", "#A6A7AA"],
+    [agent("Review", main), "circle-help", "unreported", "#A6A7AA"],
+    [space("Shell", [[{ cwd: main }]]), "square-terminal", "unreported", "#A6A7AA"],
+    [space("Space", [], { folder: main }), "panels-top-left", "unreported", "#A6A7AA"],
+  ]) {
+    const panel = drawPanel();
+    const [{ group }] = run([s]);
+    const [place] = group.places;
+    const session = panel.sessionRow(place.entries[0], place, 2, true, null, {});
+    assert.deepEqual(images(session), [glyph, `dot-${dot}`]);
+    assert.deepEqual(images(panel.repoRow(group, false, {})), ["chevron-down", "folder", "ellipsis"]);
+    panel.folded = new Set([group.key, place.key]);
+    for (const row of [session, panel.repoRow(group, false, {}), panel.placeRow(place, 1, group.key, false, {})]) {
+      const [icon, point] = [...nodes(row)].filter((x) => typeof x.file === "string" && images(x).some((n) => n === glyph || n === `dot-${dot}`));
+      assert.deepEqual([row.height, icon.pxSize, point.pxSize, icon.color], [26, 12, 12, color]);
+      for (const x of [icon, point]) assertSpacesIcon(x.file);
+      assert.equal(row.tip.includes("Done, unread"), dot === "done");
+    }
+  }
+  const [{ group }] = run([space("Shell", [[{ cwd: main }]]), space("Space", [], { folder: main })]);
+  const panel = drawPanel();
+  panel.folded.add(group.key);
+  assert.ok(images(panel.repoRow(group, false, {})).includes("circle-help"));
+  const idle = sidebar([], [], [], [setupPin]).items[0].group;
+  assert.ok(!images(panel.repoRow(idle, false, {})).some((name) => name.startsWith("dot-")));
+});
+
+test("a shell keeps its terminal icon beside the status of its children", () => {
+  const shell = space("Shell", [[{ cwd: main }]]);
+  const child = { address: "worker", parent: "Shell-t0", state: "live", status: "working" };
+  const [{ group }] = run([shell], [child]);
+  const [place] = group.places;
+  const panel = drawPanel();
+  const session = panel.sessionRow(place.entries[0], place, 2, true, null, {});
+  assert.deepEqual(images(session), ["square-terminal", "activity", "chevron-down", "dot-unreported"]);
+  const [mixed] = run([shell], [{ ...child, status: null }]);
+  panel.folded.add(mixed.group.key);
+  assert.ok(images(panel.repoRow(mixed.group, false, {})).includes("circle-help"));
+});
+
+test("long titles, deep children, the focused menu and Git controls keep the state slots at every width", () => {
+  const title = "Restore the last filter for each workspace | main";
+  const workers = Array.from({ length: 100 }, (_, n) => ({
+    address: `k${n}`, parent: n ? `k${n - 1}` : `${title}-t0`, name: "Review", state: "live", status: n === 99 ? "error" : "idle",
+  }));
+  const lead = agent(title, main, { status: "working" });
+  lead.ps[0].program.icon = "icons/claude.svg";
+  workers.at(-1).program = { name: "Antigravity", icon: "icons/antigravity.svg" };
+  const [{ group }] = run([lead, ...Array.from({ length: 99 }, (_, i) => agent(`s${i}`, main))], workers);
+  const [place] = group.places;
+  const [e] = place.entries;
+  const panel = drawPanel();
+  panel.engine.git.set(main, { branch: "main", upstream: "origin/main", ahead: 3, behind: 2, dirty: true });
+  Object.assign(panel.engine, { prOf: () => null, actionsOf: () => ({ pull: {}, push: {}, fetch: {}, sync: {} }), busy: new Set() });
+  panel.alertTip = () => "Fetch failed";
+  panel.folded.add(place.key);
+  panel.focus.handles.set(e.id, { is_focused: () => true });
+  panel.focus.keyboard = true;
+  for (const width of [200, 268, 299, 300, 320, 400]) {
+    globalThis.sidebarWidth = width;
+    panel.render({ timer: { after() {} } });
+    panel.hovered = place.id;
+    const row = panel.placeRow(place, 1, group.key, sidebarLayout(width).inline, {});
+    for (const name of ["git-branch", "message-square-warning", "triangle-alert", "dot-blocked"]) assert.ok(images(row).includes(name), name);
+    assert.deepEqual(images(row).slice(-2), ["dot-blocked", "ellipsis"]);
+    assert.equal(images(row).includes("plus"), width >= 300);
+    assert.equal(images(row).includes("square-pen"), width < 300);
+    assert.equal(row.flat(Infinity).includes("↑3"), width < 300);
+    assert.ok(row.flat(Infinity).includes("99+") && row.tip.includes("100 sessions") && row.label.includes("100 sub-agents"));
+    const session = panel.sessionRow(e, place, 2, true, null, {});
+    assert.deepEqual(images(session), ["activity", "claude", "message-square-warning", "chevron-down", "dot-working", "ellipsis"]);
+    assert.ok(session.tip.includes(title) && session.label.includes("100 sub-agents"));
+    assert.ok([...nodes(session)].some((el) => Array.isArray(el.popup) && el.popup.flat(Infinity).includes(session.tip)), "the keyboard shows the full detail too");
+    assert.ok(!Object.hasOwn(session, "fillColor"), "focus does not select");
+    const deep = panel.kidRow(e.kids.at(-1), 2, false, {});
+    assert.ok(deep.tip.includes("Error") && deep.tip.includes(main));
+    assert.ok([...nodes(deep)].length < 24, "only the last few tree lines fit");
+    assert.deepEqual(images(deep), ["message-square-warning", "antigravity", "dot-blocked"]);
+  }
+});
+
+await testAsync("an offline machine keeps its space number while local drag order reaches Herdr", async () => {
+  const list = [agent("First", main), agent("Second", setup), agent("stale", "/r", { machine: "dev" }), agent("Last", "/r", { machine: "box" })];
+  const panel = drawPanel();
+  panel.sessions.refresh = () => {};
+  globalThis.sidebarWidth = 199;
+  storage.set("repos.order", JSON.stringify(["repo-demo/setup", "repo-demo/atlas"]));
+  app.runs = [];
+  await withStandIn("home", () => home, () => withStandIn("machines", () => [{ name: "dev", layout: "unavailable" }], () =>
+    withStandIn("spaces", () => list.map((x) => x.s), () => withStandIn("panes", () => list.flatMap((x) => x.ps), () => {
+      const tree = panel.render({ timer: { after() {} } });
+      assert.deepEqual(app.runs, [["space.move", { id: "Second", index: 1 }]]);
+      assert.match(getRow(tree, "space-Second").tip, /^1\. Second/);
+      assert.equal(getRow(tree, "space-stale"), undefined);
+      assert.match(getRow(tree, "space-Last").tip, /^4\. Last/);
+    }))));
+  storage.delete("repos.order");
+});
+
+await testAsync("rail and list use the reports on ready machines and never infer reasons from prose", async () => {
+  const local = agent("Install", main, { status: "blocked" });
+  const remote = agent("dev/t", "/r", { machine: "dev", status: "done" });
+  const slots = [{ name: null, layout: "ready" }, { name: "dev", layout: "loading" }];
+  const raw = { address: "Install-t0", state: "live", report: { state: "blocked", kind: "auth", message: "Rate limit. Retry in 10s" } };
+  const jobs = [raw, { address: "dev/helper", parent: raw.address, status: "error", state: "live" }];
+  const report = { address: raw.address, since: Date.now() - 47 * 60000, status: "blocked" };
+  const panel = drawPanel();
+  panel.sessions.refresh = () => {};
+  const draw = (w) => { globalThis.sidebarWidth = w; return panel.render({ timer: { after() {} } }); };
+  await withStandIn("machines", () => slots, () => withStandIn("agents", () => [report], () =>
+    withStandIn("spaces", () => [local.s, remote.s], () => withStandIn("panes", () => [...local.ps, ...remote.ps], () =>
+      withStandIn("terminals", () => jobs, () => {
+        for (const [kind, expected] of [["auth", "Sign-in required"], ["permission", "Permission needed"], ["question", "Question"], ["retry", ""]]) {
+          raw.report.kind = kind;
+          const row = getRow(draw(268), "session-Install-p0");
+          assert.ok(row.tip.includes(expected) && row.label.includes("47m"));
+          assert.doesNotMatch(row.tip, /Rate limit|Retry/);
+        }
+        report.since = null;
+        for (const layout of ["loading", "unavailable", "ready"]) {
+          slots[1].layout = layout;
+          for (const width of [199, 200]) {
+            const tree = draw(width);
+            const rail = width === 199;
+            const row = getRow(tree, rail ? "space-Install" : "session-Install-p0");
+            assert.doesNotMatch(row.label, /47m|<1m/);
+            if (rail) assert.ok(row.flat(Infinity).includes("1") && images(row).includes("dot-blocked"));
+            const machine = getRow(tree, "machine-dev");
+            assert.equal(Boolean(machine), layout !== "ready");
+            if (machine) assert.match(machine.label, layout === "loading" ? /dev.*Loading/ : /dev.*Unavailable/);
+            assert.equal(Boolean(getRow(tree, rail ? "space-dev/t" : "session-dev/t-p0")), layout === "ready");
+            assert.ok(getRow(tree, "waiting").tip.includes(layout === "ready" ? "2 blocked" : "1 blocked"));
+          }
+        }
+        local.ps[0].status = "working";
+        raw.report.kind = "question";
+        const rail = draw(199);
+        assert.deepEqual(images(getRow(rail, "space-Install")), ["message-square-warning", "dot-blocked"], "live child overrides working on its space");
+        const full = draw(300);
+        assert.doesNotMatch(getRow(full, "session-Install-p0").label, /Question/);
+        assert.deepEqual(images(getRow(full, "waiting")), ["dot-blocked", "dot-done", "arrow-right"]);
+        assert.ok(images(full).includes("layers"));
+      })))));
+});
+
+test("R2 keeps four sessions and three sub-agents at every fold, even with history open", () => {
+  const branch = "feat/saved-filters";
+  const checkout = `${atlas}/feat-saved-filters`;
+  const review = agent("Review settings", main, { status: "done" });
+  const sessions = [
+    agent("Restore search", main, { status: "working" }), review,
+    agent("Fix keyboard focus", checkout, { branch, status: "idle" }),
+    agent("Add pinned filters", checkout, { branch, status: "working" }),
+  ];
+  const request = { address: "migration", parent: "fixtures", state: "live", name: "Approve migration", status: "error" };
+  const workers = [
+    request,
+    { address: "fixtures", parent: "Restore search-t0", state: "live", name: "Check fixtures", status: "working" },
+    { address: "types", parent: "Restore search-t0", state: "live", name: "Check type names", status: "done" },
+    { address: "old", parent: "fixtures", state: "exited", status: "error" },
+  ];
+  app.runs = [];
+  for (const [raw, read, winner, blocked, done, working, idle] of [
+    ["error", "done", "blocked", 1, 1, 3, 2],
+    ["working", "done", "done", 0, 1, 4, 2],
+    ["working", "idle", "working", 0, 0, 4, 3],
+  ]) {
+    request.status = raw;
+    review.ps[0].status = read;
+    const original = structuredClone([sessions, workers]);
+    const { items, siblings, waiting } = sidebar(sessions, workers);
+    const { group } = items[0];
+    const [primary, other] = group.places;
+    const lead = primary.entries[0];
+    assert.deepEqual(lead.kids.map((k) => [k.title, k.depth]), [["Check fixtures", 0], ["Approve migration", 1], ["Check type names", 0]]);
+    assert.deepEqual([lead.status, lead.kidStatus], ["working", raw === "error" ? "blocked" : "working"]);
+    const panel = Object.assign(panelOf(), { agents: [], engine: { git: new Map() }, eyes: new Set([primary.key]) });
+    const list = savedSessions(`x\t0194\tcodex\tcodex\t5m\t${main}\tHistory`);
+    panel.sessions.saved.set(primary.key, { list, at: Date.now(), live: liveSessionKey(primary.entries) });
+    for (const [folded, hidden, length] of [[[], [], 11], [[], [lead.id], 8], [[primary.key, other.key], [], 3], [[group.key], [], 1]]) {
+      panel.folded = new Set(folded);
+      panel.herds = new Set(hidden);
+      const { out } = panel.rows(items, siblings, null, false, context(), {});
+      assert.equal(out.length, length);
+      assert.deepEqual([group.count, group.subagents, group.status], [4, 3, winner]);
+      assert.deepEqual(group.places.map((p) => [p.count, p.subagents, p.status]), [[2, 3, winner], [2, 0, "working"]]);
+      assert.deepEqual(group.totals, { blocked, done, working, idle, unreported: 0 });
+      assert.deepEqual(waiting, [["blocked", blocked], ["done", done]].filter(([, n]) => n));
+    }
+    assert.deepEqual([sessions, workers], original);
+    assert.deepEqual(app.runs, [], "drawing the summary never visits a result");
+  }
+});
+
+test("a kept descendant counts once, even before its parent, with a missing pane report and duplicate live records", () => {
+  const sessions = [agent("Kept", main), agent("A", main), agent("B", main)];
+  const kept = { address: "Kept-t0", parent: "child", state: "live", status: "error" };
+  const workers = [kept, { address: "child", parent: "A-t0", state: "live" }, kept];
+  const { items, rows } = sidebar(sessions, workers, ["session-B-p0", "session-A-p0"], [setupPin]);
+  const [{ group }, { group: empty }] = items;
+  assert.deepEqual(rows.map((r) => [r.terminal, r.status]), [["B-t0", null], ["A-t0", null], ["child", null], ["Kept-t0", null]]);
+  assert.deepEqual([group.count, group.subagents, group.status, group.totals.unreported], [2, 2, null, 4]);
+  assert.deepEqual([empty.count, empty.subagents, empty.status, empty.totals.unreported], [0, 0, null, 0]);
+});
+
+// Render from mutable Herdr reports so an event can land before or after a redraw.
+async function waitingPanel(list, workers, check) {
+  const cx = pressContext(), panel = drawPanel();
+  const { group } = run(list, workers)[0];
+  const id = `summary-${group.id}`;
+  const [primary, other] = group.places;
+  panel.sessions.refresh = () => {};
+  panel.folded = new Set([group.key, ...group.places.map((x) => x.key)]);
+  panel.herds.add(primary.entries[0].id);
+  storage.clear();
+  storage.set("repos.folded", JSON.stringify([...panel.folded]));
+  app.runs = [];
+  let focused = id;
+  const handle = (name) => ({ is_focused: () => focused === name, focus: () => { focused = name; } });
+  panel.focus.handles.set(id, handle(id));
+  panel.focus.menuFocus = handle("menu");
+  panel.focus.keyboard = true;
+  panel.scroll.scroll_to_item = (at) => { panel.scroll.at = at; };
+  globalThis.sidebarWidth = 268;
+  const draw = () => panel.render(cx);
+  const menu = () => getRow(draw(), "waiting-anchor");
+  const key = (row, key) => row.keyDown({ key, keystroke: key }, cx);
+  const open = () => key(getRow(draw(), id), "enter");
+  await withStandIn("home", () => home, () => withStandIn("spaces", () => list.map((x) => x.s), () =>
+    withStandIn("panes", () => list.flatMap((x) => x.ps), () => withStandIn("terminals", () => workers, () =>
+      check({ panel, cx, group, primary, other, id, draw, menu, key, open, focused: () => focused })))));
+  storage.clear();
+}
+
+await testAsync("R6 shows the folded count's totals, paths and priority order, then Escape returns to the count without a visit", () => waitingPanel([
+  agent("Check workspace data", main, { status: "working", active: true }),
+  agent("Earlier result", main, { status: "done" }),
+  agent("Review saved filters", `${atlas}/feat-saved-filters`, { branch: "feat/saved-filters", status: "done" }),
+  agent("Fix filter", `${atlas}/feat-saved-filters`, { branch: "feat/saved-filters", status: "blocked" }),
+  agent("Outside", setup, { status: "blocked" }),
+], [
+  { address: "migration", parent: "Check workspace data-t0", state: "live", name: "Approve migration", status: "blocked", program: { name: "Codex", icon: "icons/codex.svg" } },
+  { address: "helper", parent: "Check workspace data-t0", state: "live", status: "done" },
+], ({ panel, cx, group, primary, id, draw, menu, key, open, focused }) => {
+  const before = [...storage], count = getRow(draw(), id);
+  assert.deepEqual(panel.focus.listed.slice(0, 2), [group.id, id]);
+  const totals = "2 worktrees · 4 sessions · 2 sub-agents";
+  assert.ok(count.tip.includes(totals) && count.label.includes("Needs you 2 · Done, unread 2 · Working 1 · Idle 1"));
+  assert.ok([...nodes(count)].some((el) => Array.isArray(el.popup) && el.popup.flat(Infinity).includes(count.tip)));
+  open();
+  const anchor = menu();
+  assert.equal(anchor?.focusHandle, panel.focus.menuFocus, "only the sidebar anchor can hold focus in Herdr");
+  const popup = getRow(anchor, "waiting-popup").popup;
+  assert.equal(Object.hasOwn(popup, "focusHandle") || Object.hasOwn(popup, "keyDown"), false);
+  assert.equal(focused(), "menu");
+  assert.deepEqual([popup.width, getRow(popup, "waiting-header").height, getRow(popup, "waiting-footer").height], [312, 60, 37]);
+  const rows = getRow(popup, "waiting-list").kids;
+  assert.deepEqual(images(rows[0]), ["message-square-warning", "codex", "dot-blocked", "git-branch", "chevron-right"]);
+  assert.deepEqual([...nodes(rows[0])].filter((el) => typeof el.file === "string").map((el) => el.pxSize), [12, 13, 12, 12, 12]);
+  assert.ok(rows.every((row) => row.height === 60));
+  assert.deepEqual(rows.map((row) => row.flat(Infinity)), [
+    ["Approve migration", "Needs you", "main / Check workspace data"], ["Fix filter", "Needs you", "feat/saved-filters"],
+    ["Earlier result", "Unread", "main"], ["Review saved filters", "Unread", "feat/saved-filters"],
+  ]);
+  assert.ok([totals, "1 working", "1 idle", "Esc to close"].every((text) => popup.flat(Infinity).includes(text)));
+  key(anchor, "up");
+  assert.equal(getRow(menu(), "waiting-list").kids.at(-1).highlight, true);
+  const scroll = getRow(menu(), "waiting-list").scroll;
+  assert.equal(scroll.at, 3);
+  const beforeRedraw = menu();
+  key(beforeRedraw, "down");
+  key(beforeRedraw, "down");
+  assert.equal(getRow(menu(), "waiting-list").kids[1].highlight, true);
+  key(menu(), "escape");
+  assert.equal(focused(), id);
+  assert.equal(menu(), undefined);
+  assert.deepEqual([app.runs, [...storage], panel.jump, panel.folded.has(group.key)], [[], before, undefined, true]);
+  assert.equal(getRow(draw(), group.id).fillColor, "selected");
+  getRow(draw(), group.id).click(null, cx);
+  const chip = getRow(draw(), `summary-${primary.id}`);
+  const target = getRow(chip, `click-summary-${primary.id}`);
+  assert.ok(target, "a press must reach the count before the row releases keyboard focus");
+  let stopped = 0;
+  const pointer = { ...cx, stop_propagation() { stopped++; } };
+  target.presses.left[0](null, pointer);
+  target.click(null, pointer);
+  assert.equal(stopped, 2);
+  assert.ok(panel.folded.has(primary.key));
+  assert.deepEqual(getRow(menu(), "waiting-list").kids.map((row) => row.flat(Infinity)[0]), ["Approve migration", "Earlier result"]);
+  assert.equal(getRow(menu(), "waiting-list").scroll, scroll);
+  assert.equal(scroll.at, 0);
+  getRow(menu(), "waiting-list").kids[1].click(null, cx);
+  assert.deepEqual(app.runs, [["pane.focus", { pane: "Earlier result-p0" }]]);
+}));
+
+await testAsync("a waiting jump reveals and scrolls to the exact hidden grandchild, then Next waiting advances globally", () => waitingPanel([
+  agent("Lead", main, { status: "working", active: true }), agent("Other", feat), agent("Outside", setup, { status: "blocked" }),
+], [
+  { address: "a", parent: "Lead-t0", state: "live", status: "working", name: "Prepare" },
+  { address: "b", parent: "a", state: "live", status: "blocked", name: "Choose" },
+  { address: "c", parent: "a", state: "live", status: "blocked", name: "Approve" },
+], ({ panel, primary, other, draw, menu, key, open }) => {
+  panel.keepShut = "b";
+  open();
+  assert.ok(getRow(menu(), "waiting-list").flat(Infinity).includes("main / Lead / Prepare"));
+  key(menu(), "enter");
+  const tree = draw();
+  assert.equal(menu(), undefined);
+  assert.deepEqual([...panel.folded], [other.key]);
+  assert.ok(panel.herds.has(primary.entries[0].id), "the stored session fold is unchanged");
+  assert.ok(getRow(tree, "sub-b"));
+  assert.equal(panel.scroll.at, 4);
+  panel.showNextWaiting();
+  draw();
+  assert.equal(panel.scroll.at, 5);
+  panel.showNextWaiting();
+  assert.deepEqual(app.runs, [
+    ["terminal.peek", { terminal: "b" }], ["terminal.peek", { terminal: "c" }], ["pane.focus", { pane: "Outside-p0" }],
+  ]);
+}));
+
+await testAsync("waiting children use their own checkout without borrowing a branch from the parent", () => waitingPanel([
+  agent("Lead", main), agent("Kept", feat, { status: "done", branch: null }),
+], [
+  { address: "worker", parent: "Lead-t0", state: "live", status: "blocked", cwd: feat },
+  { address: "Kept-t0", parent: "Lead-t0", state: "live" },
+], ({ open, menu }) => {
+  open();
+  const rows = getRow(menu(), "waiting-list").kids;
+  for (const row of rows) {
+    assert.doesNotMatch(row.tip, / · main · /);
+    assert.match(row.flat(Infinity).at(-1), /feat-x.*Lead/);
+  }
+  assert.equal(rows[1].flat(Infinity)[0], "Kept");
+}));
+
+await testAsync("a preview that exits stops hiding the selected child of another folded session", () => {
+  const preview = { address: "preview", parent: "Other-t0", state: "live", status: "blocked" };
+  return waitingPanel([agent("Lead", main), agent("Kept", main, { active: true }), agent("Other", main)], [
+    { address: "Kept-t0", parent: "Lead-t0", state: "live" }, preview,
+  ], ({ open, menu, key, draw }) => {
+    open();
+    key(menu(), "enter");
+    assert.ok(getRow(draw(), "sub-preview"));
+    preview.state = "exited";
+    assert.ok(getRow(draw(), "sub-Kept-t0"));
+  });
+});
+
+await testAsync("a stale waiting choice never opens a replacement, even if it moves inside the same repository before Enter", async () => {
+  for (const change of ["exit", "read", "reparent", "checkout", "pane", "tab", "terminal"]) {
+    const lead = agent("Lead", main, { status: "working", active: true });
+    const other = agent("Other", main, { status: "blocked" });
+    const kept = agent("Kept", main, { status: "done" });
+    const worker = { address: "Kept-t0", parent: "Lead-t0", state: "live", name: "Result" };
+    const list = [lead, kept, other];
+    await waitingPanel(list, [worker], ({ cx, menu, key, open }) => {
+      open();
+      key(menu(), "down");
+      const stale = menu(), result = getRow(stale, "waiting-list").kids[1];
+      assert.equal(result.highlight, true);
+      if (change === "exit") { worker.state = "exited"; list.splice(1, 1); }
+      if (change === "read") kept.ps[0].status = "idle";
+      if (change === "reparent") { worker.parent = "Other-t0"; list.splice(1, 2, other, kept); }
+      if (change === "checkout") lead.ps[0].cwd = feat;
+      if (change === "pane") kept.ps[0].pane = "different";
+      if (change === "tab") {
+        kept.s.tabs.push({ id: "new-tab" });
+        kept.ps[0].tab = "new-tab";
+      }
+      if (change === "terminal") kept.ps[0].terminal = "different";
+      result.click(null, cx);
+      key(stale, "enter");
+      assert.deepEqual(app.runs, [], change);
+      const fresh = menu();
+      assert.ok(!getRow(fresh, "waiting-list").kids.some((row) => row.highlight === true), change);
+      key(fresh, "enter");
+      assert.deepEqual(app.runs, [], change);
+      key(fresh, "down");
+      key(menu(), "enter");
+      assert.deepEqual(app.runs, [["pane.focus", { pane: "Other-p0" }]], change);
+    });
+  }
+});
+
+await testAsync("the waiting list fits a short zoomed window and scrolls between its header and footer", () =>
+  waitingPanel([agent("Lead", main, { status: "blocked" }), agent("Other", main, { status: "done" })], [],
+    ({ open, menu, key, panel }) => {
+      app.viewport = { width: 560, height: 400 };
+      app.zoom = 2;
+      try {
+        open();
+        const popup = getRow(menu(), "waiting-menu"), list = getRow(popup, "waiting-list");
+        assert.equal(popup.width, 264);
+        assert.equal(list.maxHeight, 85);
+        assert.equal(list.overflow, "overflow_y_scroll");
+        assert.equal(getRow(popup, "bar-waiting-list").scrollMode, "always");
+        assert.equal(list.scroll, panel.menuScroll);
+        key(menu(), "up");
+        assert.equal(getRow(menu(), "waiting-list").scroll.at, 1);
+        app.viewport = { width: 780, height: 345 };
+        app.zoom = 3;
+        const compact = getRow(menu(), "waiting-menu");
+        assert.ok(getRow(compact, "waiting-list").maxHeight >= 60);
+        assert.ok(getRow(compact, "close-waiting"));
+        assert.equal(getRow(compact, "waiting-footer"), undefined);
+        app.viewport.height = 270;
+        const tiny = getRow(menu(), "waiting-menu");
+        assert.equal(getRow(tiny, "waiting-list").maxHeight, 72);
+        assert.equal(getRow(tiny, "waiting-header"), undefined);
+        key(menu(), "escape");
+        assert.equal(menu(), undefined);
+      } finally {
+        delete app.viewport;
+        delete app.zoom;
+      }
+    }));
+
+await testAsync("a live menu keeps the same highlighted terminal across reordering and focuses the kept pane", () => {
+  const lead = agent("Lead", main, { status: "working" });
+  const others = Array.from({ length: 4 }, (_, i) => agent("Other" + i, main));
+  return waitingPanel([lead, agent("Kept", main, { status: "done" }), ...others], [
+    { address: "Kept-t0", parent: "Lead-t0", state: "live", name: "Result" },
+  ], ({ menu, key, open }) => {
+    open();
+    lead.ps[0].status = "blocked";
+    assert.equal(getRow(menu(), "waiting-list").kids[1].highlight, true);
+    for (const other of others) other.ps[0].status = "blocked";
+    assert.equal(getRow(menu(), "waiting-list").kids[5].highlight, true);
+    assert.equal(getRow(menu(), "waiting-list").scroll.at, 5);
+    key(menu(), "enter");
+    assert.deepEqual(app.runs, [["pane.focus", { pane: "Kept-p0" }]]);
+  });
+});
+
+await testAsync("the only waiting row can be the current session and an empty list is safe", () => {
+  const current = agent("Current", main, { status: "blocked", active: true });
+  return waitingPanel([current], [], ({ menu, key, open, panel }) => {
+    panel.showNextWaiting();
+    assert.deepEqual(app.runs, []);
+    open();
+    assert.equal(getRow(menu(), "waiting-list").kids.length, 1);
+    current.ps[0].status = "idle";
+    for (const k of ["down", "up", "enter"]) key(menu(), k);
+    assert.ok(getRow(menu(), "waiting-list").flat(Infinity).includes("Nothing waiting"));
+    key(menu(), "escape");
+    open();
+    current.ps[0].status = "blocked";
+    key(menu(), "enter");
+    assert.deepEqual(app.runs, [], "new work needs a fresh choice");
+    key(menu(), "down");
+    key(menu(), "enter");
+    assert.deepEqual(app.runs, [["pane.focus", { pane: "Current-p0" }]]);
+  });
+});
 
 await testAsync("the sidebar keeps a closed Claude session once workbench lists it, never a moved or live one, and drops it when live again", async () => {
   storage.clear();
@@ -1915,6 +2403,110 @@ await testAsync("the sidebar keeps a closed Codex session matched by its last ac
   }));
 });
 
+await testAsync("only the open repo or checkout menu reads closed sessions, including changes from other windows", async () => {
+  const panel = drawPanel(), cx = { ...context(), ...pressContext() };
+  const items = run([agent("Fix", main)]), { group } = items[0], [place] = group.places;
+  panel.engine.git.set(main, null);
+  const draw = () => {
+    panel.sessions.refresh(items, cx);
+    return [panel.repoRow(group, false, {}), panel.placeRow(place, 1, group.key, false, {})];
+  };
+  const now = Date.now(), fix = closedRec("fix", now), gone = closedRec("gone", now, { path: feat });
+  const { getItem } = localStorage;
+  let reads = 0;
+  localStorage.getItem = (key) => { if (key === "repos.closed") reads++; return getItem(key); };
+  const folders = [];
+  app.runs = [];
+  storage.clear();
+  try {
+    await withStandIn("exec", async (_cmd, args) => {
+      folders.push(args.slice(3));
+      return { code: 0, stdout: args.includes(feat) ? feat : "", stderr: "" };
+    }, async () => {
+      const [repo] = draw();
+      assert.equal(reads, 0);
+      storage.set("repos.closed", JSON.stringify([gone, closedRec("expired", now - 8 * DAY), { ...fix, reopened: { by: "c2", at: now } }]));
+      getRow(repo, `more-${group.id}`).click(null, cx);
+      await cx.settle();
+      assert.deepEqual(folders, [[feat]]);
+      reads = 0;
+      const [menu, checkout] = draw();
+      assert.equal(reads, 1);
+      assert.match(getRow(menu, `menu-closed:gone-${group.id}`).tip, /was removed/);
+      assert.equal(getRow(menu, `menu-closed:fix-${group.id}`), undefined);
+      storage.set("repos.closed", JSON.stringify([gone, fix]));
+      for (const handler of checkout.presses.right) handler(null, cx);
+      await cx.settle();
+      assert.deepEqual(folders, [[feat], [main]]);
+      assert.equal(getRow(draw()[1], `menu-closed:gone-${place.id}`), undefined);
+      storage.set("repos.closed", JSON.stringify([{ ...fix, reopened: { by: "c2", at: now } }]));
+      assert.equal(getRow(draw()[1], `menu-closed:fix-${place.id}`), undefined);
+      storage.set("repos.closed", JSON.stringify([{ ...fix, reopened: { by: "c2", at: now - 301_000 } }]));
+      const shown = getRow(draw()[1], `menu-closed:fix-${place.id}`);
+      storage.set("repos.closed", JSON.stringify([gone]));
+      shown.click(null, cx);
+      assert.deepEqual(app.runs, [["space.new", { folder: main, machine: "", argv: [`${home}/.local/bin/workbench`, "--here", "--session", fix.target] }]]);
+      await cx.settle();
+      reads = 0;
+      const [closed] = draw();
+      assert.equal(reads, 0, "closing the menu stops history reads");
+      await withStandIn("exec", async () => { throw new Error("spawn zsh ENOENT"); }, async () => {
+        getRow(closed, `more-${group.id}`).click(null, cx);
+        await cx.settle();
+        assert.ok("click" in getRow(draw()[0], `menu-closed:gone-${group.id}`), "a failed check leaves the item on");
+      });
+      panel.openWaiting(group, cx);
+      reads = 0;
+      draw();
+      assert.equal(reads, 0, "the waiting menu replaces history");
+    });
+  } finally {
+    localStorage.getItem = getItem;
+    storage.clear();
+  }
+});
+
+await testAsync("a repo menu checks sessions hidden at open and ignores late results for previous folders", async () => {
+  const panel = drawPanel(), cx = { ...context(), ...pressContext() };
+  const items = run([agent("Fix", main)]), { group } = items[0];
+  const draw = (context = cx) => {
+    panel.sessions.refresh(items, context);
+    return panel.repoRow(group, false, {});
+  };
+  const now = Date.now(), gone = closedRec("gone", now, { path: feat });
+  const folders = [], slow = Promise.withResolvers();
+  await withStandIn("exec", async (_cmd, args) => {
+    folders.push(args.slice(3));
+    if (args.includes(main)) await slow.promise;
+    return { code: 0, stdout: args.includes(feat) ? feat : "", stderr: "" };
+  }, async () => {
+    storage.set("repos.closed", JSON.stringify([gone]));
+    const repo = draw();
+    storage.set("repos.closed", JSON.stringify([{ ...gone, reopened: { by: "c2", at: now } }]));
+    getRow(repo, `more-${group.id}`).click(null, cx);
+    storage.set("repos.closed", JSON.stringify([gone]));
+    draw();
+    await cx.settle();
+    const row = getRow(draw(), `menu-closed:gone-${group.id}`);
+    assert.match(row.tip, /was removed/);
+    assert.equal("click" in row, false);
+    await cx.settle();
+    assert.deepEqual(folders, [[feat]]);
+
+    const old = context();
+    storage.set("repos.closed", JSON.stringify([closedRec("fix", now)]));
+    draw(old);
+    storage.set("repos.closed", JSON.stringify([gone]));
+    draw();
+    await cx.settle();
+    slow.resolve();
+    await old.settle();
+    assert.deepEqual(folders, [[feat], [main], [feat]]);
+    assert.match(getRow(draw(), `menu-closed:gone-${group.id}`).tip, /was removed/);
+  });
+  storage.clear();
+});
+
 await testAsync("a closed session reopens as a saved session does, from its menu item or the palette, unless its folder is gone", async () => {
   storage.clear();
   app.home = home;
@@ -1972,10 +2564,18 @@ await testAsync("a closed session reopens as a saved session does, from its menu
     });
     assert.deepEqual(app.notes.at(-1), { title: "Couldn't reopen “Fix login”", body: "spawn zsh ENOENT", level: "error" }, "a folder check that fails says so");
     const fresh = panelOf("c6");
-    fresh.openMenu("repo-demo/atlas", cx, null, [feat]);
+    fresh.openMenu("repo-demo/atlas", cx, null, { repo: "demo/atlas" });
     await cx.settle();
     assert.deepEqual([...fresh.sessions.missing], [feat], "a menu with closed sessions finds the removed folders");
   });
+});
+
+test("a session hides a matching branch suffix but keeps its full title on hover", () => {
+  const title = "Review | feature | main";
+  const [place] = run([agent(title, main)])[0].group.places;
+  const row = panelOf().sessionRow(place.entries[0], place, 0, false, null, {});
+  assert.equal(row.flat(Infinity).at(-1), "Review | feature");
+  assert.ok(row.tip.includes(title) && row.tip.includes(main) && row.tip.includes("Claude Code") && row.tip.includes("Unreported"));
 });
 
 test("a focused row's Enter does what a click does, the menu keys open its menu, and Esc gives the keyboard back to the row", () => {
@@ -2027,6 +2627,59 @@ test("a focused row shows its ring after Tab or an arrow moved the keyboard, not
   }
 });
 
+test("checkout actions get space before stash hints and the menu can display all Git rows", () => {
+  const panel = panelOf(), cx = pressContext();
+  panel.openMenu("checkout", cx);
+  const git = { branch: "main", upstream: "origin/main", gitDir: "/r/.git/worktrees/x", common: "/r/.git" };
+  const acts = gitActions({ git, config: {}, facts: { dirty: false, stash: "other" } });
+  const menu = panel.rowMenu("checkout", {
+    label: "Checkout", caption: () => "main → origin/main", items: () => checkoutItems(git, acts, false),
+  }, {});
+  assert.equal(menu.width, 320);
+  assert.ok(getRow(menu, "actions-checkout").maxHeight >= 580);
+  const pop = getRow(menu, "menu-pop-checkout");
+  assert.equal(pop.label, "Pop stash, newest stash is from elsewhere");
+  assert.deepEqual([pop[1].flexRule, pop[2].flexRule], ["flex_initial", "flex_1"]);
+  assert.match(pop.tip, /newest stash/i);
+  assert.equal(panel.rowMenu("plain", { label: "Session", items: () => withActions(kidMenu({ kept: false })) }, {}).width, 260);
+});
+
+test("a long recently closed title leaves room for the checkout and age", () => {
+  const record = { ...closedRec("a", 0), title: "Review a change to the sidebar with a long session title", checkout: "feat/a-long-checkout-name-that-must-shorten" };
+  const items = () => closedItems([record], { now: 3600000, repo: true });
+  const menu = panelOf().rowMenu("repo", { label: "Repo", items }, {});
+  const [, title, hint] = getRow(menu, "menu-closed:a-repo");
+  assert.equal(menu.width, 320);
+  assert.equal(title.flexRule, "flex_1");
+  assert.equal(hint.flexRule, "flex_initial");
+  assert.equal(hint.maxWidth, 160);
+  assert.equal(hint.ellipsis, "middle");
+  assert.equal(hint[0], record.checkout + " · 1h");
+});
+
+test("a zoomed checkout menu fits the window and Up reveals the last action below the caption", () => {
+  const panel = panelOf(), cx = pressContext();
+  panel.openMenu("checkout", cx);
+  app.viewport = { width: 560, height: 640 };
+  app.zoom = 2;
+  try {
+    const menu = panel.rowMenu("checkout", {
+      label: "Checkout", caption: () => "main", items: () => checkoutItems({ gitDir: "/x", common: "/r" }, null, false),
+    }, {});
+    const list = getRow(menu, "actions-checkout");
+    assert.equal(menu.width, 264);
+    assert.equal(list.maxHeight, 292);
+    assert.equal(list.overflow, "overflow_y_scroll");
+    assert.equal(getRow(menu, "bar-actions-checkout").scrollMode, "always");
+    menu.keyDown({ key: "up" }, cx);
+    assert.equal(list.scroll.at, list.kids.length - 1);
+    assert.equal(list.kids.at(-1).label, "Remove worktree…");
+  } finally {
+    delete app.viewport;
+    delete app.zoom;
+  }
+});
+
 test("a PR that arrives while the checkout menu is open does not move the keyboard to another action", () => {
   const panel = panelOf(), cx = pressContext();
   panel.openMenu("checkout", cx);
@@ -2037,7 +2690,7 @@ test("a PR that arrives while the checkout menu is open does not move the keyboa
   const initial = menu();
   const fetch = menuRows(checkoutItems({}, null, false)).find((row) => row?.key === "fetch");
   for (let i = 0; i < fetch.stop; i++) initial.keyDown({ key: "down" }, cx);
-  assert.equal(panel.menu.scroll.at, 6);
+  assert.equal(getRow(initial, "actions-checkout").scroll.at, 6);
   pr = { number: 131 };
   menu().keyDown({ key: "enter" }, cx);
   assert.equal(selected, "fetch");
@@ -2048,7 +2701,7 @@ test("a menu item that is off draws its icon in the dim color of its label", () 
   const items = () => [["on", "On", "on.svg", { enabled: true, busy: false }], ["off", "Off", "off.svg", { enabled: false, busy: false, hint: "why" }]];
   const menu = panelOf().rowMenu("r", { label: "R", items }, t);
   const colors = (key) => {
-    const item = menu.kids.find((el) => el?.id === `menu-${key}-r`);
+    const item = getRow(menu, `menu-${key}-r`);
     return [item.color, item[0].color];
   };
   assert.deepEqual([colors("on"), colors("off")], [["fg", "muted"], ["dim", "dim"]]);
@@ -2208,7 +2861,7 @@ test("← folds and → unfolds a focused row, and a repo, remote, session or sa
     draw().click({ click_count: 1 }, cx);
     assert.equal(panel.folded.has(x.key), false, `a second click unfolds the ${name} row`);
   }
-  assert.equal(rows[2][2]().tip, "/w", "a remote row's tooltip is its folder, with no copy hint");
+  assert.equal(rows[2][2]().tip, "studio · w\n/w", "a remote row names its machine and folder, with no copy hint");
   const e = checkout.entries[0];
   panel.sessionRow(e, checkout, 2, true, null, {}).click({ click_count: 1 }, cx);
   const s = { kind: "r", target: "/t/old.jsonl", tool: "claude", profile: "default", age: "2h", folder: main, title: "Old" };
@@ -2375,6 +3028,7 @@ await testAsync("a closing sidebar protects a running commit until its timeout a
     try {
       assert.deepEqual(locks(), [1, 1, 1], "a live sidebar keeps all three locks");
       panel.close(cx);
+      assert.equal(panel.menuScroll.released, true);
       time += timeout - 1;
       assert.deepEqual(locks(), [1, 1, 1], "the commit can outlive its sidebar");
       time += 300_000;
@@ -3248,9 +3902,8 @@ await testAsync("another sidebar copy stays quiet on an answer to a confirm it d
 }));
 
 await testAsync("a menu never shows another checkout's Stash and Pop facts", () => engineRepos(async ({ a, b, write, engine, cx }) => {
-  const panel = new RepoSpaces();
+  const panel = panelOf();
   panel.engine = engine;
-  panel.focus = new RowFocus({ focus() {}, is_focused: () => false });
   write(a, "2");
   panel.openMenu("place-a", cx, a);
   await cx.settle();
@@ -3721,12 +4374,13 @@ await withWt("a submodule commit on no remote is a loss: Remove runs only when t
   assert.deepEqual(logged(), [], "another unpushed commit in the same submodule requires new approval");
   assert.equal(app.starts.length, 2);
   const { exec } = globalThis.herdrStandIn;
-  for (const probe of ["rev-parse", "ls-tree"]) {
+  for (const probe of ["rev-parse", "ls-tree", "rev-list"]) {
     await withStandIn("exec", (cmd, args, opts) => args.some((arg) => arg.endsWith("/modules/lib")) && args.includes(probe)
       ? Promise.resolve({ code: 128, stdout: "", stderr: "I/O error" })
       : exec(cmd, args, opts), () => run(removal("feat/s", path)));
     assert.deepEqual(logged(), [], `a failed ${probe} must not hide the unpushed commits`);
     assert.match(app.notes.at(-1).title, /couldn't check submodule lib/);
+    assert.equal(app.notes.at(-1).body, "I/O error");
   }
   await withStandIn("exec", (cmd, args, opts) => args.includes("wt") && args.includes("remove")
     ? Promise.resolve({ code: 1, stdout: "", stderr: "Cannot prompt for approval" })
@@ -3756,7 +4410,7 @@ await withWt("a nested submodule's commit on no remote counts too, named under i
   const deep = bare("deep", "d");
   git(deep, ["push", "-q", "origin", "main"]);
   const lib = bare("lib", "l");
-  git(lib, ["submodule", "add", "-q", "../deep.git", "my deep"]);
+  git(lib, ["submodule", "add", "-q", "--name", "deep lib.v2", "../deep.git", "my deep"]);
   git(lib, ["commit", "-qm", "deep"]);
   git(lib, ["push", "-q", "origin", "main"]);
   git(a, ["submodule", "add", "-q", "../lib.git", "lib"]);
@@ -3769,9 +4423,31 @@ await withWt("a nested submodule's commit on no remote counts too, named under i
   git(join(path, "lib"), ["commit", "-qam", "bump deep"]);
   git(path, ["commit", "-qam", "bump lib"]);
   assert.equal(status(path), "", "the worktree looks clean");
-  await run(removal("feat/n", path));
+  const { actionFacts } = await import("../herdr-app/mods/repo-start/git.js");
+  const head = (folder) => git(join(path, folder), ["rev-parse", "HEAD"]).trim();
+  assert.deepEqual((await actionFacts(a, { path })).submodules, [
+    { name: "lib", ids: [head("lib")] },
+    { name: "lib/deep lib.v2", ids: [head("lib/my deep")] },
+  ]);
+  const gitDir = git(path, ["rev-parse", "--absolute-git-dir"]).trim();
+  const libDir = join(gitDir, "modules/lib");
+  const { exec } = globalThis.herdrStandIn;
+  const reads = [];
+  await withStandIn("exec", (cmd, args, opts) => {
+    if (args.includes("--git-dir")) {
+      assert.deepEqual([cmd, ...args.slice(0, 4)], ["env", "LC_ALL=C", "GIT_TERMINAL_PROMPT=0", "git", "--git-dir"]);
+      assert.equal(opts.timeout, 10_000);
+      reads.push([args[5], opts.cwd]);
+    }
+    return exec(cmd, args, opts);
+  }, () => run(removal("feat/n", path)));
+  assert.deepEqual(reads, [
+    ["config", gitDir], ["rev-parse", gitDir], ["ls-tree", gitDir],
+    ["config", libDir], ["rev-parse", libDir], ["ls-tree", libDir],
+    ["rev-list", gitDir], ["rev-list", gitDir],
+  ]);
   assert.equal(existsSync(path), true, "nothing ran");
-  assert.deepEqual(app.notes.map((n) => [n.title, n.body]), [["feat-n changed. Check it again.", "Submodules lib and lib/my deep have commits on no remote."]]);
+  assert.deepEqual(app.notes.map((n) => [n.title, n.body]), [["feat-n changed. Check it again.", "Submodules lib and lib/deep lib.v2 have commits on no remote."]]);
   assert.deepEqual(notes().length, 1);
 });
 

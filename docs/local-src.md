@@ -44,6 +44,6 @@ Agents skip cleanup unless you ask. After a merge, you can request a pull in the
 ## Upkeep
 
 - Worktrunk copies ignored files, such as `.env` and `node_modules`, from the primary clone when it makes a worktree. Give each dev server its own port, for example with `{{ branch | hash_port }}` in the hooks of the repo's `.config/wt.toml`.
-- Use `wt list` to check for work in other sessions before you remove a worktree. In the [Herdr desktop app](../README.md#herdr-desktop-app), “Clean up merged…” lists the worktrees and branches it can remove and explains which ones it keeps.
+- Use `wt list` to check for work in other sessions before you remove a worktree. In the [Herdr desktop app](../herdr-app/docs/git.md#manage-worktrees), “Clean up merged…” lists the worktrees and branches it can remove and explains which ones it keeps.
 - When you use `local-src.code-workspace`, give it one folder per repo, `<owner>/<repo>`, named `<repo>`. VS Code shows each worktree in it and finds each checkout one level down as a Source Control repository.
 - Remove a repo folder only when `wt list` shows no open work and `git log --branches --not --remotes` in the primary clone shows no commits.

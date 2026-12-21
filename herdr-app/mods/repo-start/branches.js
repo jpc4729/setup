@@ -1,5 +1,6 @@
 // Checkout discovery and branch rules. The command runner in git.js supplies
 // git, wt and gh output. Parsing and ranking need no Herdr host.
+export { branchError } from "./branch-name.js";
 
 /** @typedef {{path: string, branch: string | null}} Subject */
 /** @typedef {ReturnType<typeof checkouts>[number]} Checkout */
@@ -9,7 +10,7 @@
 /** @typedef {{merged: boolean, changes: boolean}} Worktree */
 /** @typedef {{number: number, state: "OPEN" | "CLOSED" | "MERGED", draft: boolean, url: string, endedAt: string[], fork?: boolean}} PullRequest */
 /** @typedef {{wt?: Map<string, Worktree>, prs?: Map<string, PullRequest>, upstreams?: Map<string, Upstream>, done?: Set<string>}} Hints */
-/** @typedef {{local: Checkout[], branches: (WorktreeChoice & {existing: boolean})[], remote: ReturnType<typeof remoteBranches>, upstreams: Map<string, Upstream>, warning?: string}} Branches */
+/** @typedef {{local: Checkout[], branches: (WorktreeChoice & {existing: boolean})[], remote: ReturnType<typeof remoteRows>, upstreams: Map<string, Upstream>, warning?: string}} Branches */
 /** @typedef {{checkout?: Checkout, branch?: Branches["branches"][number], remote?: Branches["remote"][number]}} BranchRow */
 
 // The checkouts of a repo from `git worktree list --porcelain`, in git's order,
@@ -98,31 +99,47 @@ function taken(local, ignoreCase) {
   };
 }
 
+// Parse git's refs and remote names once for the whole picker. Each ref
+// has for-each-ref's refname, symref, upstream and upstream:track.
+/** @param {Checkout[]} local @param {string} refs @param {string} names @param {string} repoDir @param {boolean} [ignoreCase] @param {Map<string, Gone>} [gone] @returns {Branches} */
+export function branchList(local, refs, names, repoDir, ignoreCase = false, gone) {
+  const rows = lines(refs);
+  const remotes = remoteNames(names);
+  const used = taken(local, ignoreCase);
+  return {
+    local,
+    branches: localRows(used, rows, repoDir, gone),
+    remote: remoteRows(used, rows, remotes, repoDir),
+    upstreams: upstreamMap(rows, remotes),
+  };
+}
+
 // The local branches with no checkout that wt can make one for, in git's
 // order, as { branch, existing: true }: also one that tracks nothing, and one
 // that tracks a remote, which then shows here and not under remote branches.
-// `refs` is for-each-ref's refname, symref, upstream and upstream:track.
-/** @param {Checkout[]} local @param {string} refs @param {string} repoDir @param {boolean} [ignoreCase] */
-export function localBranches(local, refs, repoDir, ignoreCase = false) {
-  const { pathKey, checkedOut, occupied } = taken(local, ignoreCase);
-  return lines(refs).flatMap(([ref]) => {
-    if (!ref.startsWith("refs/heads/")) return [];
+/** @param {ReturnType<typeof taken>} used @param {string[][]} rows @param {string} repoDir @param {Map<string, Gone>} [gone] */
+function localRows({ pathKey, checkedOut, occupied }, rows, repoDir, gone) {
+  const result = [];
+  for (const [ref] of rows) {
+    if (!ref.startsWith("refs/heads/")) continue;
     const branch = ref.slice("refs/heads/".length);
-    if (checkedOut.has(pathKey(branch)) || wtUnsafe(branch)) return [];
-    if (occupied.has(pathKey(worktreeFolder(repoDir, branch)))) return [];
-    return [{ branch, existing: true }];
-  });
+    if (checkedOut.has(pathKey(branch)) || wtUnsafe(branch)) continue;
+    if (occupied.has(pathKey(worktreeFolder(repoDir, branch)))) continue;
+    const row = { branch, existing: true };
+    const missing = gone?.get(branch);
+    result.push(missing ? { ...row, gone: missing } : row);
+  }
+  return result;
 }
 
 // What git knows of each local branch's upstream on a remote, by branch:
 // { remote, head, gone, ahead }, with `ahead` the commits not pushed there. A
 // branch that tracks nothing, or a local branch, is not in the map.
-/** @param {string} refs @param {string} names */
-export function upstreams(refs, names) {
-  const remotes = remoteNames(names);
+/** @param {string[][]} rows @param {string[]} remotes */
+function upstreamMap(rows, remotes) {
   /** @type {Map<string, Upstream>} */
   const facts = new Map();
-  for (const [ref, , upstream = "", track = ""] of lines(refs)) {
+  for (const [ref, , upstream = "", track = ""] of rows) {
     if (!ref.startsWith("refs/heads/") || !upstream.startsWith("refs/remotes/")) continue;
     const base = upstream.slice("refs/remotes/".length);
     const remote = remoteOf(remotes, base);
@@ -139,14 +156,11 @@ export function upstreams(refs, names) {
 // { branch, base, remote }. A local branch of the same name shows under local
 // branches instead. A local branch or tag named like the qualified base would
 // make --base ambiguous.
-/** @param {Checkout[]} local @param {string} refs @param {string} names @param {string} repoDir @param {boolean} [ignoreCase] */
-export function remoteBranches(local, refs, names, repoDir, ignoreCase = false) {
-  const remotes = remoteNames(names);
-  const { pathKey, checkedOut, occupied } = taken(local, ignoreCase);
+/** @param {ReturnType<typeof taken>} used @param {string[][]} rows @param {string[]} remotes @param {string} repoDir */
+function remoteRows({ pathKey, checkedOut, occupied }, rows, remotes, repoDir) {
   const heads = new Set();
   const localPrefixes = new Set();
   const unavailable = new Set();
-  const rows = lines(refs);
   for (const [ref, , upstream] of rows) {
     if (ref.startsWith("refs/heads/")) {
       const branch = ref.slice("refs/heads/".length);
@@ -259,12 +273,13 @@ export function stateHint({ checkout, branch, remote }, { upstreams, wt, prs } =
 
 // The commit and upstream of `branch` from for-each-ref's refname, symref,
 // upstream, upstream:track and objectname, with `names` from `git remote`:
-// { head, upstream } (see upstreams), or null when the branch is not there.
+// { head, upstream } (see upstreamMap), or null when the branch is not there.
 /** @param {string} refs @param {string} names @param {string} branch */
 export function branchFacts(refs, names, branch) {
-  const line = lines(refs).find(([ref]) => ref === `refs/heads/${branch}`);
+  const rows = lines(refs);
+  const line = rows.find(([ref]) => ref === `refs/heads/${branch}`);
   if (!line) return null;
-  return { head: line[4] ?? "", upstream: upstreams(refs, names).get(branch) ?? null };
+  return { head: line[4] ?? "", upstream: upstreamMap(rows, remoteNames(names)).get(branch) ?? null };
 }
 
 // What the branch hints say of `branch` for its actions, from the popup's
@@ -283,13 +298,6 @@ export function actionHints({ wt, prs, done }, branch, gone = null, facts) {
     gh: prs ? "ok" : checked ? "missing" : "checking",
   };
 }
-
-// The submodule names in the records of `git config -z --get-regexp
-// '^submodule\..*\.path$'` ("key\nvalue", each ended by NUL), as the engine
-// reads them, so names and paths may hold spaces.
-/** @param {string} stdout */
-export const submoduleNames = (stdout) => stdout.split("\0").filter(Boolean)
-  .map((record) => record.slice("submodule.".length, record.indexOf("\n") - ".path".length));
 
 // The candidates of `wt step prune --dry-run --format json`, the merged
 // worktrees and branches that wt would remove, as { branch, path }, `path`
@@ -323,25 +331,6 @@ export function mergedCount(list, wt) {
   if (!list || !wt) return 0;
   const worktrees = list.local.filter((c) => !c.primary && c.branch && wt.get(c.branch)?.merged).length;
   return worktrees + (list.branches ?? []).filter((b) => (b.gone ? b.gone.merged : wt.get(b.branch)?.merged)).length;
-}
-
-const TYPES = ["feat", "fix", "refactor", "perf", "docs", "test", "build", "ci", "chore", "exp"];
-
-// Null for a branch name that follows ~/.local/src/AGENTS.md, else why not:
-// <type>/<slug> with one "/", a known type, and a slug of 2 to 5 lowercase
-// kebab-case words in at most 40 characters. A ticket key first, as in
-// fix/eng-142-token-refresh, counts as words.
-/** @param {unknown} name */
-export function branchError(name) {
-  const parts = typeof name === "string" ? name.split("/") : [];
-  if (parts.length !== 2) return "Use <type>/<slug> with one /";
-  const [type, slug] = parts;
-  if (!TYPES.includes(type)) return `Type is one of ${TYPES.join(", ")}`;
-  if (!/^[a-z0-9]+(?:-[a-z0-9]+)*$/.test(slug)) return "Slug is lowercase kebab-case";
-  const words = slug.split("-").length;
-  if (words < 2 || words > 5) return "Slug has 2 to 5 words";
-  if (slug.length > 40) return "Slug has at most 40 characters";
-  return null;
 }
 
 // Worktrunk maps feat/login and feat-login to the same checkout folder.

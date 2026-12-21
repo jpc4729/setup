@@ -49,7 +49,9 @@ herdr_label() {
   | select((.cwd // "") != "")
   | (.cwd | ltrimstr($src) | split("/")) as $p
   | (if (.cwd | startswith($src)) and ($p | length) >= 3 then $p[1:3] else ["/", "/"] end) as $rf
-  | [.workspace_id, $rf[0], $rf[1], .cwd, $label[.workspace_id]] | @tsv' |
+  | $label[.workspace_id] as $name
+  | select($rf[0] == "/" or $name != $rf[0])
+  | [.workspace_id, $rf[0], $rf[1], .cwd, $name] | @tsv' |
   while IFS=$tab read -r id repo folder cwd label; do
     last=$(cat "$state/$id" 2> /dev/null) || last=/
     { [ "$repo" != / ] && [ "$label" = "$folder" ]; } ||

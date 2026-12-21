@@ -217,7 +217,13 @@ export const dropLive = (list, ids) => list.filter((r) => !ids.has(r.id));
 // The newest records of `list` that a menu shows: those of the folder `path`, or of the repo `repo`.
 /** @param {Closed[]} list @param {{path?: string, repo?: string}} scope */
 export function closedIn(list, { path = null, repo = null }) {
-  return list.filter((r) => (path ? r.path === path : r.repo === repo)).slice(0, CLOSED_SHOWN);
+  const records = [];
+  for (const r of list) {
+    if (path ? r.path !== path : r.repo !== repo) continue;
+    records.push(r);
+    if (records.length === CLOSED_SHOWN) break;
+  }
+  return records;
 }
 
 // How long ago `at` (ms) was at `now`, as workbench gives a saved session's age: "now", "12m", "3h" or "2d".

@@ -1,56 +1,24 @@
-// The data of the Agents section, without the app, so Node can test it: each
-// agent's checkout, the "Grouped by checkout" groups and the words of a row. A
-// mod cannot import another mod's code, so rootOf and knownRoot, the space
-// roots in checkoutsOf, the place rule in checkoutOf and withoutPlace are copies
-// from dot_config/herdr-app/mods/repo-spaces/model.js (rootOf, knownRoot,
-// entriesOf, placeOf and sessionLabel there). Keep ICON, icon, tone and
-// HEADER_RIGHT in sync with repo-spaces/menus.js.
+// Group agents by checkout and format their rows.
+
+import { emptySummary, liveTree, stateDetail, stateWords, tally, topStatus } from "./live.js";
+import { addSpaceRoot, folderLabel, placeOf, withoutPlace } from "./place.js";
+export { stateWords, withoutPlace };
 
 /** @import { AgentInfo, PaneInfo, SpaceInfo, Status } from "herdr" */
+/** @import { Helper, Terminal } from "./live.js" */
 /** @typedef {Record<string, import("gpui-kit").Color>} Palette */
-/** @typedef {{ key: string, label: string, names: (string | null)[] }} Checkout */
-/** @typedef {Pick<SpaceInfo, "id" | "name"> & Partial<SpaceInfo>} AgentSpace */
-/** @typedef {{ agent: AgentInfo, state: Status | null }} Item */
-/** @typedef {{ id: string, label: string, members: Item[], state?: Status | null }} Group */
+/** @typedef {{ key: string, label: string, names: (string | null)[], isCheckout: boolean }} Checkout */
+/** @typedef {import("./place.js").Space} AgentSpace */
+/** @typedef {{ agent: AgentInfo, state: Status | null, kids: Helper[] }} Item */
+/** @typedef {{ id: string, label: string, members: Item[], state?: Status | null, isCheckout?: boolean }} Group */
 
 // Below this width the sidebar is the rail, as in repo-spaces (RAIL_BELOW) and vitals (form).
 const RAIL_BELOW = 200;
 /** @param {number} width */
 export const railed = (width) => width < RAIL_BELOW;
 
-// The same symbols as the herdr TUI: they differ by shape, not only by color.
-const ICON = { blocked: "×", working: "◐", done: "✓", idle: "○" };
-/** @param {Status | null} s */
-export const icon = (s) => ICON[s] ?? "·";
-/** @param {Palette} t @param {Status | null} s */
-export const tone = (t, s) => t[s] ?? t.unknown;
-
-// The header button centers 26 px from the right edge, on the rows' last column.
+// Keep the header button aligned with HEADER_RIGHT in repo-spaces/menus.js.
 export const HEADER_RIGHT = 13;
-
-// The folder that the first terminal of an unnamed space reads as: the app names
-// the space after that terminal's repo or folder, so it is the first folder of
-// `cwd` below `home` with that name (a repo such as atlas/atlas/models keeps its
-// root), else `cwd` itself (null with none).
-/** @param {string | null} cwd @param {string} name @param {string} home */
-function rootOf(cwd, name, home) {
-  if (!cwd) return null;
-  const parts = cwd.split("/");
-  const at = parts.indexOf(name, cwd.startsWith(`${home}/`) ? home.split("/").length : 1);
-  return at > 0 ? parts.slice(0, at + 1).join("/") : cwd;
-}
-
-// Check the nearest ancestor first, without scanning the other spaces' roots.
-/** @param {string} cwd @param {Set<string>} roots */
-function knownRoot(cwd, roots) {
-  let dir = cwd;
-  while (!roots.has(dir)) {
-    const slash = dir.lastIndexOf("/");
-    if (slash <= 0) return cwd;
-    dir = dir.slice(0, slash);
-  }
-  return dir;
-}
 
 // Each space's first terminal pane, by the order of `ps`.
 /** @param {SpaceInfo[]} sp @param {PaneInfo[]} ps */
@@ -65,30 +33,18 @@ function firstTerminals(sp, ps) {
   return first;
 }
 
-// The checkout an agent goes under, by its own live folder (`e.cwd`), as
-// repo-spaces places a session: a checkout in ~/.local/src/<owner>/<repo>/<folder>
-// heads as `<repo> › <branch or folder>`; a remote space, or one with no live
-// folder, keeps a group of its own under its name; any other folder heads as its
-// root and branch, like repo-spaces' unnamed spaces. Only unnamed spaces infer a
-// root: the space's first terminal has `e.root`, a later one takes a known root
-// that holds it, else its own folder. `names` are the branch and folder that a
-// title may end in, as repo-spaces' sessionLabel takes them from the place.
-/**
- * @param {{ cwd: string | null, branch: string | null, root: string | null }} e
- * @param {AgentSpace} s
- * @param {{ src: string, home: string, roots: Set<string> }} context
- * @returns {Checkout}
- */
-function checkoutOf(e, s, { src, home, roots }) {
-  if (s.machine || !e.cwd) return { key: `id:${s.id}`, label: s.name, names: [e.branch] };
-  const parts = e.cwd.startsWith(src) ? e.cwd.slice(src.length).split("/") : [];
-  if (parts[0] && parts[1] && parts[2]) return { key: `repo:${parts[0]}/${parts[1]}/${parts[2]}`, label: `${parts[1]} › ${e.branch || parts[2]}`, names: [e.branch, parts[2]] };
-  const root = s.named ? e.cwd : e.root ?? knownRoot(e.cwd, roots);
-  const name = root === home ? "~" : root.split("/").pop() || root;
-  return { key: `dir:${root}:${e.branch ?? ""}`, label: e.branch ? `${name} ${e.branch}` : name, names: [e.branch, name] };
+// Agents shows the repo and branch together in one checkout header.
+/** @param {ReturnType<typeof placeOf>} place @param {string | null} branch @returns {Checkout} */
+function checkoutOf(place, branch) {
+  const folder = folderLabel(place);
+  const names = folder ? [branch, folder] : [branch];
+  let label = place.label;
+  if (place.repo) label = `${place.name} › ${branch || folder}`;
+  else if (folder && branch) label = `${folder} ${branch}`;
+  return { key: place.key, label, names, isCheckout: Boolean(place.repo || branch) };
 }
 
-// Each agent's checkout ({ key, label, names }, see checkoutOf) by its address.
+// Each agent's checkout or folder by its address.
 // `sp` and `ps` are the app's spaces and panes; `home` has no trailing slash.
 /** @param {AgentInfo[]} list @param {SpaceInfo[]} sp @param {PaneInfo[]} ps @param {string} home */
 export function checkoutsOf(list, sp, ps, home) {
@@ -100,11 +56,7 @@ export function checkoutsOf(list, sp, ps, home) {
   const roots = new Set();
   /** @type {Map<string, string | null>} */
   const rootOfSpace = new Map();
-  for (const s of sp) {
-    const root = s.machine || s.named ? null : rootOf(first.get(s.id)?.cwd || s.folder, s.name, home);
-    if (root && root !== home) roots.add(root);
-    rootOfSpace.set(s.id, root);
-  }
+  for (const s of sp) rootOfSpace.set(s.id, addSpaceRoot(s, first.get(s.id) ?? null, roots, home));
   /** @type {Map<string, Checkout>} */
   const at = new Map();
   for (const agent of list) {
@@ -116,7 +68,8 @@ export function checkoutsOf(list, sp, ps, home) {
       branch: pane ? pane.branch ?? null : space.branch ?? null,
       root: pane === (first.get(space.id) ?? null) ? rootOfSpace.get(space.id) ?? null : null,
     };
-    at.set(agent.address, checkoutOf(e, space, { src, home, roots }));
+    const place = placeOf(e, space, { src, home, roots });
+    at.set(agent.address, checkoutOf(place, e.branch));
   }
   return at;
 }
@@ -133,45 +86,43 @@ export function checkoutGroups(items, checkouts) {
     const id = `checkout-${at.key}`;
     const group = groups.get(id);
     if (group) group.members.push(item);
-    else groups.set(id, { id, label: at.label, members: [item], state: null });
+    else groups.set(id, { id, label: at.label, members: [item], state: null, isCheckout: at.isCheckout });
   }
   return [...groups.values()];
 }
 
-// A title without a final ` | <name>` for the first of `names` (falsy ones
-// skipped) that it ends in; a title that would be empty stays whole.
-/** @param {string} title @param {Checkout["names"]} names */
-export function withoutPlace(title, names) {
-  for (const name of names) {
-    if (!name) continue;
-    const suffix = ` | ${name}`;
-    if (title.endsWith(suffix)) return title.slice(0, -suffix.length).trimEnd() || title;
+// The rail links to each agent pane. Only roots contribute sessions to the
+// totals, even when a pinned child also has a pane.
+/** @param {AgentInfo[]} list @param {PaneInfo[]} ps @param {Terminal[]} ts @param {boolean} rail */
+export function agentTree(list, ps, ts, rail) {
+  const paneOf = new Map(ps.map((p) => [p.terminal, p]));
+  const { nested, kidsOf } = liveTree(list.map((a) => a.address), ts, paneOf);
+  const summary = emptySummary();
+  const items = [];
+  for (const agent of list) {
+    const child = nested.has(agent.address);
+    if (child && !rail) continue;
+    const kids = kidsOf(agent.address);
+    items.push({ agent, kids, state: topStatus(kids, agent.status) });
+    if (child) continue;
+    tally(summary, agent.status, false);
+    for (const k of kids) tally(summary, k.status, true);
   }
-  return title;
+  return { items, summary };
 }
-
-const STATE = { blocked: "Needs you", done: "Done", working: "Working", idle: "Idle" };
-/** @param {Status | null} status */
-export const stateWords = (status) => STATE[status] ?? "Idle";
-
-// When an agent entered its state: the app's `since`, else when the list saw it change.
-/** @param {number | null} since @param {number} seen */
-export const enteredAt = (since, seen) => since ?? seen;
 
 // What an agent's row says: `title`, its label without its checkout's branch
 // or folder, or the program's name for a bare number; `secondary`, the checkout
 // at its right, null for a row under its checkout's header (`grouped`); `tip`,
-// the full label, checkout and time in its state; and `said`, the screen
-// reader's label, such as "Fix, atlas › main, needs you for 36m, pinned".
-/** @param {{ label: string, programName?: string, status: Status, ageText: string, place: Checkout, grouped: boolean, pinned?: boolean }} row */
-export function rowText({ label, programName, status, ageText, place, grouped, pinned = false }) {
+// the full name, app, checkout and report.
+/** @param {{ label: string, programName?: string, status: Status, ageText: string, reason?: string, place: Checkout, grouped: boolean, pinned?: boolean }} row */
+export function rowText({ label, programName, status, ageText, reason, place, grouped, pinned = false }) {
   const short = withoutPlace(label, place.names);
   const title = /^\d+$/.test(short) ? programName || short : short;
-  const state = `${stateWords(status)} for ${ageText}`;
+  const tip = [label, programName !== label && programName, place.label, stateDetail(status, ageText, reason), pinned && "pinned"].filter(Boolean).join(" · ");
   return {
     title,
     secondary: grouped ? null : place.label,
-    tip: [title === short ? label : title, place.label, state].filter(Boolean).join(" · "),
-    said: [title, place.label, state.toLowerCase(), pinned && "pinned"].filter(Boolean).join(", "),
+    tip,
   };
 }

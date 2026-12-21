@@ -4,18 +4,18 @@ import { absolute, failedCommand, gitOf, runGit, tilde, warnToast, GH_TIMEOUT, G
 import { gitArgv, gitError, GIT_READS, MAIN_WORKTREE_ARGS } from "./git-state.js";
 import { capital, errorText, withWarningIcon } from "./menus.js";
 import { githubRemote } from "./github.js";
+import { unpushedSubmodules } from "./submodules.js";
 import { terminalList } from "./sessions.js";
 import {
   worktreeList, worktreeRequestError, seenChanged, removeArgs, wtArgv, deleteRemoteArgs, prArgs, remoteDeleteBlock,
   removeOutcome, removedToast, wtError, needsApproval, HOOKS_ARGS, removeNeedsApproval, approveArgs, submoduleLoss,
-  submoduleNames, spacesIn, cleanupRemovals, cleanupToast, PR_LIMIT,
+  spacesIn, cleanupRemovals, cleanupToast, PR_LIMIT,
 } from "./worktree.js";
 
 /** @import { Context } from "gpui-kit" */
 /** @import { GitEngine, ReserveCheckout } from "./git.js" */
 /** @import { Toast } from "./menus.js" */
 /** @import { Cleanup, CleanupResult, PullRequest, Seen, Worktree, WorktreeRequest } from "./worktree.js" */
-/** @typedef {{dir: string, name: string}} ModuleRepo */
 /** @typedef {{primary: string, common: string, main: string, target: Worktree, gitDir: string, closing: ReturnType<typeof spacesIn>["close"]}} Plan */
 
 // A wt remove or its hooks that do not finish in this long fail.
@@ -54,53 +54,6 @@ async function commitOf(path, ref) {
 async function inAny(path, commit, refs) {
   for (const ref of refs) if ((await runGit(path, ["merge-base", "--is-ancestor", commit, ref])).code === 0) return true;
   return false;
-}
-
-// The submodule repos that git keeps for the checkout with the git folder
-// `gitDir`, nested ones too, that were ever checked out: { name, dir }, as
-// Herdr's worktree mod finds them. `config` are the arguments of git config
-// that read the parent's .gitmodules.
-/** @param {string} gitDir @param {string[]} config @param {ModuleRepo[]} [out] @param {string} [parent] @returns {Promise<ModuleRepo[]>} */
-async function submoduleRepos(gitDir, config, out = [], parent = "") {
-  const keys = await runGit(gitDir, ["--git-dir", gitDir, "config", ...config, "-z", "--get-regexp", "^submodule\\..*\\.path$"]);
-  if (keys.code === 1 && !keys.stderr.trim()) return out; // no .gitmodules, or no submodule in it
-  if (keys.code !== 0) throw new Refusal("couldn't check its submodules", gitError(keys, "config"));
-  for (const name of submoduleNames(keys.stdout)) {
-    const dir = `${gitDir}/modules/${name}`;
-    const probe = await runGit(gitDir, ["--git-dir", dir, "rev-parse", "--git-dir"]);
-    if (probe.code !== 0) {
-      // test -e cannot distinguish a missing directory from a denied stat.
-      const absent = await exec("python3", ["-IS", "-c", `import os, sys
-try: os.lstat(sys.argv[1])
-except FileNotFoundError: sys.exit(0)
-sys.exit(1)`, dir]);
-      if (absent.code === 0) continue; // never checked out
-      throw new Refusal(`couldn't check submodule ${name}`, gitError(probe, "rev-parse"));
-    }
-    // Names are unique only within their parent: nested ones carry its name.
-    out.push({ name: parent + name, dir });
-    const nested = await runGit(gitDir, ["--git-dir", dir, "ls-tree", "--full-tree", "HEAD", "--", ".gitmodules"]);
-    if (nested.code !== 0) throw new Refusal(`couldn't check submodule ${name}`, gitError(nested, "ls-tree"));
-    if (nested.stdout) await submoduleRepos(dir, ["--blob", "HEAD:.gitmodules"], out, `${parent + name}/`);
-  }
-  return out;
-}
-
-// The submodules and commit IDs of the worktree `path` with the git folder
-// `gitDir` that hold commits on no remote: a remove deletes their git
-// folders, and wt removes a clean worktree anyway. Unlike Herdr's worktree
-// mod, the commit that the parent pins counts too, as one made in the
-// worktree is on no remote either.
-/** @param {string} path @param {string} gitDir */
-async function unpushedSubmodules(path, gitDir) {
-  const submodules = [];
-  for (const m of await submoduleRepos(gitDir, ["--file", `${path}/.gitmodules`])) {
-    const local = await runGit(gitDir, ["--git-dir", m.dir, "rev-list", "--all", "--not", "--remotes"]);
-    if (local.code !== 0) throw new Refusal(`couldn't check submodule ${m.name}`, gitError(local, "rev-list"));
-    const ids = local.stdout.split("\n").filter(Boolean).sort();
-    if (ids.length) submodules.push({ name: m.name, ids });
-  }
-  return submodules;
 }
 
 // Refuses while a remove hook of the repo with the primary checkout
@@ -175,7 +128,9 @@ async function seenNow(req, { primary, target, gitDir }) {
   if (!target) return { head };
   const status = await exec("env", ["GIT_OPTIONAL_LOCKS=0", ...gitArgv(["status", "--porcelain", "--untracked-files=all"])], { cwd: target.path, timeout: GIT_TIMEOUT });
   if (status.code !== 0) throw new Refusal(gitError(status, "status"));
-  return { head, status: status.stdout, submodules: await unpushedSubmodules(target.path, gitDir) };
+  const submodules = await unpushedSubmodules(target.path, gitDir, runGit, (result, op, name) =>
+    new Refusal(name === undefined ? "couldn't check its submodules" : `couldn't check submodule ${name}`, gitError(result, op)));
+  return { head, status: status.stdout, submodules };
 }
 
 /** @param {GitEngine} engine @param {WorktreeRequest} req @param {Plan} plan @param {string} label */

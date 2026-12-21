@@ -2,8 +2,9 @@
 // the repo-spaces engine. The popup owns the lifetime of each request.
 import { exec, home } from "herdr";
 import { githubRemote } from "./github.js";
+import { unpushedSubmodules } from "./submodules.js";
 import {
-  checkouts, localBranches, remoteBranches, upstreams, prunableBranches, stalePaths, branchFacts, submoduleNames,
+  checkouts, branchList, prunableBranches, stalePaths, branchFacts,
   worktreeFacts, pullRequests, pruneCandidates, mergedWithChanges,
 } from "./branches.js";
 
@@ -47,52 +48,13 @@ async function inAny(path, commit, refs) {
   return false;
 }
 
-// Runs git on the repo in the git folder `dir`, as the engine reads submodules.
-/** @param {string} dir @param {...string} args */
-const gitIn = (dir, ...args) => exec("git", ["--git-dir", dir, ...args]);
-
-// The submodule repos of the checkout with the git folder `gitDir` that were
-// ever checked out, nested ones too, as { name, dir }: the engine's
-// submoduleRepos, in its order, so that the popup sends the same snapshot.
-// `config` are the arguments of git config that read the parent's .gitmodules.
-/** @param {string} gitDir @param {string[]} config @param {{name: string, dir: string}[]} [out] @param {string} [parent] */
-async function submoduleRepos(gitDir, config, out = [], parent = "") {
-  const keys = await gitIn(gitDir, "config", ...config, "-z", "--get-regexp", "^submodule\\..*\\.path$");
-  if (keys.code === 1 && !keys.stderr.trim()) return out; // no .gitmodules, or no submodule in it
-  if (keys.code !== 0) throw new Error(`couldn't check submodules: ${failure(keys, "git")}`);
-  for (const name of submoduleNames(keys.stdout)) {
-    const dir = `${gitDir}/modules/${name}`;
-    const probe = await gitIn(dir, "rev-parse", "--git-dir");
-    if (probe.code !== 0) {
-      // test -e cannot distinguish a missing directory from a denied stat.
-      const absent = await exec("python3", ["-IS", "-c", `import os, sys
-try: os.lstat(sys.argv[1])
-except FileNotFoundError: sys.exit(0)
-sys.exit(1)`, dir]);
-      if (absent.code === 0) continue; // never checked out
-      throw new Error(`couldn't check submodule ${name}: ${failure(probe, "git")}`);
-    }
-    out.push({ name: parent + name, dir });
-    const nested = await gitIn(dir, "ls-tree", "--full-tree", "HEAD", "--", ".gitmodules");
-    if (nested.code !== 0) throw new Error(`couldn't check submodule ${name}: ${failure(nested, "git")}`);
-    if (nested.stdout) await submoduleRepos(dir, ["--blob", "HEAD:.gitmodules"], out, `${parent + name}/`);
-  }
-  return out;
-}
-
-// The submodules of the worktree `path` with commits on no remote, which a
-// remove deletes, as { name, ids }: the engine's unpushedSubmodules.
 /** @param {string} path */
-async function unpushedSubmodules(path) {
+async function worktreeSubmodules(path) {
   const gitDir = (await git(path, "rev-parse", "--absolute-git-dir")).replace(/\n$/, "");
-  const out = [];
-  for (const m of await submoduleRepos(gitDir, ["--file", `${path}/.gitmodules`])) {
-    const r = await gitIn(m.dir, "rev-list", "--all", "--not", "--remotes");
-    if (r.code !== 0) throw new Error(`couldn't check submodule ${m.name}: ${failure(r, "git")}`);
-    const ids = r.stdout.split("\n").filter(Boolean).sort();
-    if (ids.length) out.push({ name: m.name, ids });
-  }
-  return out;
+  return unpushedSubmodules(path, gitDir, (_cwd, args) => exec("git", args), (result, _op, name) => {
+    const what = name === undefined ? "submodules" : `submodule ${name}`;
+    return new Error(`couldn't check ${what}: ${failure(result, "git")}`);
+  });
 }
 
 // Reads together, as the engine reads checkouts: a few hundred at once would
@@ -216,12 +178,7 @@ export async function branchesOf({ key, path }, open = []) {
   const folders = repoDir(key);
   const caseless = ignoreCase.value.trim() === "true";
   const gone = await goneBranches(primaryPath(local, path), porcelain.value);
-  return {
-    local,
-    branches: localBranches(local, refs.value, folders, caseless).map((b) => (gone.has(b.branch) ? { ...b, gone: gone.get(b.branch) } : b)),
-    remote: remoteBranches(local, refs.value, names.value, folders, caseless),
-    upstreams: upstreams(refs.value, names.value),
-  };
+  return branchList(local, refs.value, names.value, folders, caseless, gone);
 }
 
 // Reuse the list already loaded in the popup when choosing where wt runs.
@@ -249,7 +206,7 @@ export async function actionFacts(repoPath, { path, branch }) {
     git(primary, "remote"),
     path ? git(path, ...REMOVAL_STATUS) : null,
     defaultBranch(primary),
-    path ? unpushedSubmodules(path) : [],
+    path ? worktreeSubmodules(path) : [],
     path ? null : goneBranches(primary, porcelain).then((all) => all.get(name) ?? null),
   ]);
   const ref = branchFacts(refs, names, name);
@@ -284,7 +241,7 @@ export async function cleanupFacts(repoPath) {
     ...c,
     head: await commitOf(primary, `refs/heads/${c.branch}`),
     status: c.path ? await git(c.path, ...REMOVAL_STATUS) : null,
-    submodules: c.path ? await unpushedSubmodules(c.path) : [],
+    submodules: c.path ? await worktreeSubmodules(c.path) : [],
   }));
   return { primary, main, candidates, changed: mergedWithChanges(listed, wt, candidates) };
 }

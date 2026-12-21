@@ -59,6 +59,20 @@
   },
   "feedbackDrafts": "off",
   "forceLoginMethod": "claudeai",
+  "hooks": {
+    "PermissionRequest": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "jq -c 'select(.permission_mode == \"bypassPermissions\" and (.tool_input.command // \"\" | test(\"\\\\b(rm|rmdir)\\\\b\"))) | {hookSpecificOutput: {hookEventName: \"PermissionRequest\", decision: {behavior: \"deny\", message: \"Refused without a prompt. Claude Code would ask the user about this Bash command, because it may remove a critical path such as ~, / or the working folder, or it cannot rule out a dangerous rm. Retry only in a safer form: a literal path, a ${VAR:?} guard on each variable in an rm path, or simpler commands in separate calls. If the task still needs this removal, continue the rest of the task and give the user the exact command to run.\"}}}'",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  },
   "includeGitInstructions": false,
   "model": "claude-opus-5-5[1m]",
   "modelSettings": {

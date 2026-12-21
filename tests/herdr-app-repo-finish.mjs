@@ -2,7 +2,6 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { test } from "node:test";
-import { finishBranchError as engineError } from "../herdr-app/mods/repo-spaces/finish.js";
 
 // Exercise the controls Herdr renders, including changes made without the mouse.
 const app = globalThis.finishApp = {};
@@ -41,7 +40,6 @@ registerHooks({
     ? { url: `data:text/javascript,${encodeURIComponent(host)}`, shortCircuit: true } : next(name, ctx),
 });
 const { default: Finish } = await import("../herdr-app/mods/repo-finish/main.js");
-const { finishBranchError } = await import("../herdr-app/mods/repo-finish/model.js");
 const cx = { notify() {}, stop_propagation() {}, focus_handle: () => ({}) };
 const command = "repo-spaces.finish-abcd1-confirmed";
 const find = (row, id) => row.name === id ? row : row.filter(Array.isArray).map((item) => find(item, id)).find(Boolean);
@@ -94,7 +92,6 @@ test("A first push warns about earlier commits even without a tracked count", ()
 });
 
 test("PR requires a valid new branch and explains the move, push, base, backup and title", () => {
-  assert.equal(finishBranchError.toString(), engineError.toString());
   const { control, inputs, render, select } = dialog();
   select("pr");
   assert.equal(inputs().length, 2);
@@ -102,6 +99,7 @@ test("PR requires a valid new branch and explains the move, push, base, backup a
   for (const name of ["", "bad", "feat/one"]) {
     inputs()[0].edit(name, cx);
     assert.ok(control("confirm").off);
+    if (name) assert.ok(text(render()).includes("Use a branch like fix/keep-query with 2 to 5 lowercase words and a slug of at most 40 characters."));
   }
   inputs()[0].edit("fix/restore-search", cx);
   assert.match(text(render()), /PR title.*origin\/fix\/restore-search.*main.*backup/is);

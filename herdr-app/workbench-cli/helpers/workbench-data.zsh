@@ -1,8 +1,15 @@
 # Shell data providers and per-picker fzf callbacks for the Rust workbench binary.
 # Source this file for individual probes or execute it with a command below.
 
-source "${${(%):-%N}:a:h}/workbench-sessions.zsh" || return 1
 source "${${(%):-%N}:a:h}/workbench-discovery.zsh" || return 1
+if [[ $ZSH_EVAL_CONTEXT == toplevel ]]; then
+  case $1 in
+    pins) _workbench_list_repos pins; return ;;
+    pin|unpin) _workbench_change_pin "$@" && print -rC1 -- $reply; return ;;
+  esac
+fi
+
+source "${${(%):-%N}:a:h}/workbench-sessions.zsh" || return 1
 source "${${(%):-%N}:a:h}/workbench-accounts.zsh" || return 1
 source "${${(%):-%N}:a:h}/workbench-usage.zsh" || return 1
 source "${${(%):-%N}:a:h}/workbench-render.zsh" || return 1
@@ -132,8 +139,7 @@ if [[ $ZSH_EVAL_CONTEXT == toplevel ]]; then
   case $1 in
     profiles) _workbench_list_profiles "$2" ;;
     accounts) _workbench_list_accounts "$2" ;;
-    repos|pins) _workbench_list_repos "$1" ;;
-    pin|unpin) _workbench_change_pin "$@" && print -rC1 -- $reply ;;
+    repos) _workbench_list_repos repos ;;
     sessions) _workbench_rows "$PWD" sessions "" "${(M)2:#/*}" "$PWD" < /dev/null ;;
     copy) _workbench_copy "$2" "$3" ;;
     prepare) shift; _workbench_feed "$@" ;;

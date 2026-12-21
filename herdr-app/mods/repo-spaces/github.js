@@ -1,4 +1,3 @@
-// Start and Spaces load separately. Keep both copies identical.
 // Keep only the GitHub owner and repo, never credentials in the URL.
 /** @param {string} url */
 export function githubRepo(url) {

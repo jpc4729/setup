@@ -75,6 +75,8 @@ const scriptPx = (px) => px / (Number(settings().zoom) || 1);
 const iconAt = (path) => svg(path).size(14).flex_none();
 /** @param {string} name */
 const icon = (name) => iconAt(`mods/workspace-chrome/${name}.svg`);
+/** @param {string} name */
+const spacesIcon = (name) => iconAt(`mods/repo-spaces/icons/${name}.svg`);
 
 // The tool's logo, as repo-spaces draws it: a one-color glyph or a picture.
 /** @param {KnownAgent} agent @param {Theme} t */
@@ -121,6 +123,24 @@ function rowKey(r) {
   if (r.session) return `s:${r.session.pane ?? r.session.space}`;
   if (r.prune) return `p:${r.prune.branch}`;
   return r.act ? `x:${r.act}:${r.deleteBranch ?? ""}` : `a:${r.action}`;
+}
+
+// The virtual list counts section headers and skips the pinned actions.
+// Keep its line number for each cursor position until the rows change.
+/** @param {Row[]} rows */
+function branchLayout(rows) {
+  const lines = listLines(rows);
+  /** @type {number[]} */
+  const positions = [];
+  const sizes = lines.map((line, i) => {
+    if (line.header) return SECTION_HEIGHT;
+    positions[line.at] = i;
+    return ROW_HEIGHT;
+  });
+  const height = Math.min(11 * ROW_HEIGHT, sizes.reduce((sum, size) => sum + size, 0));
+  const pinned = [];
+  for (let i = positions.length; i < rows.length; i++) pinned.push(i);
+  return { lines, sizes, height, positions, pinned };
 }
 
 /** @type {Partial<Record<ActionRow["act"], string>>} */
@@ -341,6 +361,7 @@ export default class RepoStart extends View {
     else if (step === "branch") rows = choices(step);
     else rows = choices(step, lists[step], rowsQuery, target);
     this.rows = rows;
+    this.branchLayout = step === "checkouts" && rows.length ? branchLayout(rows) : null;
     if (repoKey) this.at = Math.max(0, this.rows.findIndex((r) => r.repo?.key === repoKey));
   }
 
@@ -452,7 +473,7 @@ export default class RepoStart extends View {
       return line.id("rs-warning").text_color(t.blocked).tooltip(list.warning)
         .child(div().flex_1().min_w(0).truncate().child(`Couldn't read remote branches: ${list.warning}`));
     }
-    if (this.step === "checkouts" && list && !listLines(this.rows).length) return line.text_color(t.dim).child("No matching branches");
+    if (this.step === "checkouts" && list && !this.branchLayout?.lines.length) return line.text_color(t.dim).child("No matching branches");
     if (this.step === "profiles" && list && !this.rows.length) {
       return line.text_color(t.dim).child(icon("x")).child("No profiles available. Press Esc to go back.");
     }
@@ -848,7 +869,7 @@ export default class RepoStart extends View {
   draw({ repo, folder, checkout, branch, remote, session, profile, action, name, count, act, label, meta, off, prune, checked }, t) {
     if (act) {
       const tone = act === "loss" ? t.blocked : null;
-      const lead = (ACT_ICONS[act] ? icon(ACT_ICONS[act]) : iconAt("mods/repo-spaces/trash-2.svg")).text_color(tone ?? t.muted);
+      const lead = (ACT_ICONS[act] ? icon(ACT_ICONS[act]) : spacesIcon("trash-2")).text_color(tone ?? t.muted);
       return { lead, label, dim: Boolean(off), tone, hint: off ?? meta, said: [off && "unavailable"] };
     }
     if (prune) {
@@ -867,9 +888,9 @@ export default class RepoStart extends View {
       said: [`5-hour ${percent(profile.fiveHour)}`, `week ${percent(profile.week)}`, profile.resets && `resets ${profile.resets}`],
     };
     if (action === "terminal") return { lead: icon("terminal").text_color(t.muted), label: "Terminal", hint: "shell" };
-    if (action === "saved") return { lead: iconAt("mods/repo-spaces/history.svg").text_color(t.muted), label: "Saved sessions", hint: "workbench --here" };
-    if (action === "create") return { lead: iconAt("mods/repo-spaces/git-branch-plus.svg").text_color(t.muted), label: `Create worktree “${name}”…` };
-    if (action === "cleanup") return { lead: iconAt("mods/repo-spaces/trash-2.svg").text_color(t.muted), label: `Clean up ${count} merged…` };
+    if (action === "saved") return { lead: spacesIcon("history").text_color(t.muted), label: "Saved sessions", hint: "workbench --here" };
+    if (action === "create") return { lead: spacesIcon("git-branch-plus").text_color(t.muted), label: `Create worktree “${name}”…` };
+    if (action === "cleanup") return { lead: spacesIcon("trash-2").text_color(t.muted), label: `Clean up ${count} merged…` };
     return { lead: icon("plus").text_color(t.muted), label: action === "branch" ? "New worktree…" : "Empty space" };
   }
 
@@ -902,7 +923,7 @@ export default class RepoStart extends View {
     return div().id(`actions-${rowKey(r)}`).size(ACTIONS_LANE).flex_none().flex().items_center().justify_center().rounded(6).cursor_pointer()
       .text_color(t.dim).hover((s) => s.bg(t.hover).text_color(t.foreground))
       .role("button").tooltip(tip).accessibility_label(tip)
-      .child(iconAt("mods/repo-spaces/ellipsis.svg"));
+      .child(spacesIcon("ellipsis"));
   }
 
   /** @param {number} i @param {Row} row @param {Theme} t */
@@ -965,19 +986,19 @@ export default class RepoStart extends View {
     return v_flex().flex_none().gap(4).px(3).py(2)
       .child(h_flex().h(36).px(8).gap(9).items_center().rounded(9).border_1()
         .border_color(this.branchMessage ? t.blocked : this.focusedInput === this.branchInput ? t.accent : t.input).bg(t.background)
-        .child(iconAt("mods/repo-spaces/git-branch-plus.svg").text_color(t.muted))
+        .child(spacesIcon("git-branch-plus").text_color(t.muted))
         .child(Input.new(this.branchInput).flex_1().h_full().text_size(12.8).text_color(t.foreground)))
       .child(div().px(8).text_size(11.5).text_color(this.branchMessage ? t.blocked : t.dim).truncate().child(help));
   }
 
   // Repos can have thousands of remote branches. Only build the visible
   // lines of the list. Its actions stay pinned below it.
-  /** @param {Theme} t @param {Element} note @param {ListLine[]} lines */
-  branchList(t, note, lines) {
+  /** @param {Theme} t @param {Element} note */
+  branchList(t, note) {
     const rows = this.rows;
-    const sizes = lines.map((l) => (l.header ? SECTION_HEIGHT : ROW_HEIGHT));
+    const { lines, sizes, height, pinned } = this.branchLayout;
     // A popup sizes to its content. The virtual list needs a definite height.
-    const height = Math.min(11 * ROW_HEIGHT, sizes.reduce((sum, size) => sum + size, 0)) + (note ? ROW_HEIGHT : 0);
+    const listHeight = height + (note ? ROW_HEIGHT : 0);
     /** @param {ListLine} l */
     const key = (l) => (l.header ? `h:${l.header}` : rowKey(rows[l.at]));
     /** @param {string} id */
@@ -995,10 +1016,13 @@ export default class RepoStart extends View {
         const i = at(id);
         if (i >= 0) this.openActions(i, cx);
       });
-    const actions = rows.flatMap((r, i) => (r.action ? [this.row(`rs-${rowKey(r)}`, i, r, t)
-      .on_click((_e, cx) => { if (this.rows[i] === r) this.choose(i, cx); })] : []));
+    const actions = pinned.map((i) => {
+      const r = rows[i];
+      return this.row(`rs-${rowKey(r)}`, i, r, t)
+        .on_click((_e, cx) => { if (this.rows[i] === r) this.choose(i, cx); });
+    });
     return v_flex().flex_none()
-      .child(v_flex().h(height).min_h(0)
+      .child(v_flex().h(listHeight).min_h(0)
         .when(Boolean(note), (el) => el.child(note))
         .child(div().id("rs-branch-area").relative().flex_1().min_h(0).role("list_box").accessibility_label(this.title())
           .on_mouse_move((e, cx) => this.trackHover(e, sizes, lines, cx))
@@ -1031,17 +1055,16 @@ export default class RepoStart extends View {
     const note = this.note(t);
     const count = this.rows.length;
     this.at = Math.max(0, Math.min(this.at, count - 1));
-    const virtual = this.step === "checkouts" && count > 0;
-    const lines = virtual ? listLines(this.rows) : null;
+    const layout = this.branchLayout;
     // Bring the cursor's row into view when it moves. A pinned action is in view.
-    const at = !count ? -1 : virtual ? lines.findIndex((l) => l.at === this.at) : this.at + (note ? 1 : 0);
+    const at = !count ? -1 : layout ? layout.positions[this.at] ?? -1 : this.at + (note ? 1 : 0);
     const shown = `${this.step}:${at}`;
     if (shown !== this.shown) {
       this.shown = shown;
-      if (at >= 0 && virtual) this.branchScroll.scroll_to_item(at, "center");
+      if (at >= 0 && layout) this.branchScroll.scroll_to_item(at, "center");
       else if (at >= 0) this.scroll.scroll_to_item(at);
     }
-    if (virtual) return this.branchList(t, note, lines);
+    if (layout) return this.branchList(t, note);
     const children = note ? [note] : [];
     for (let i = 0; i < count; i++) {
       const r = this.rows[i];

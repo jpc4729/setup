@@ -5,8 +5,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { finishBranchError, reviewFinish, runFinish } from "../herdr-app/mods/repo-spaces/finish.js";
-import { branchError } from "../herdr-app/mods/repo-start/branches.js";
+import { reviewFinish, runFinish } from "../herdr-app/mods/repo-spaces/finish.js";
 
 const message = "fix(search): keep the user's $(echo query)";
 const staged = { action: "staged", message };
@@ -281,9 +280,10 @@ test("Unsafe, incomplete and busy requests do not run", async (t) => {
   assert.equal(git("diff", "--cached", "--name-only"), "");
 });
 
-test("PR branches use the same naming rules as New worktree", () => {
-  for (const name of [pr.branch, "feat/ui", "x/one-two", "feat/a-B", "feat/a-b-c-d-e-f", "feat/a-b", "fix/a-" + "b".repeat(39)]) {
-    assert.equal(Boolean(finishBranchError(name)), Boolean(branchError(name)));
+test("An invalid PR branch is refused before any command runs", async () => {
+  const message = "Use a branch like fix/keep-query with 2 to 5 lowercase words and a slug of at most 40 characters.";
+  for (const branch of [undefined, null, 42, [pr.branch], "feat/ui", "x/one-two", "feat/a-B", "feat/a-b-c-d-e-f", "fix/a-" + "b".repeat(39)]) {
+    await assert.rejects(runFinish(assert.fail, { all: true }, { ...pr, branch }), { message });
   }
 });
 

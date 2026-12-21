@@ -62,7 +62,6 @@ copy() {
   case "$1" in
     claude) excludes+=(--exclude "/hooks") ;;
     codex) excludes+=(--exclude "/requirements.toml" --exclude "/rules") ;;
-    herdr-app) excludes+=(--exclude "/workbench-cli") ;;
   esac
   [[ -n "$dry" ]] || mkdir -p "$2"
   # A folder's README.md and WORKFLOWS.md document the repo, not the home.
@@ -165,8 +164,18 @@ merge_settings() {
         [(.permissions.ask // [])[], (.permissions.deny // [])[]] - ($guard.ask + $guard.deny) | length > 0
       ' "$2" > /dev/null 2>&1 &&
         echo "install.sh: the merge drops Claude permission rules; it keeps only the optional guard (./install.sh --guard)" >&2
-      jq -s --argjson guard "$guard_lists" --argjson guard_on "$guard_on" \
-        ".[0] * .[1] | $claude_drop | if \$guard_on then .permissions += \$guard else . end" "$2" "$3"
+      # Keep the guard's prompts for commands such as git rm.
+      jq -s --argjson guard "$guard_lists" --argjson guard_on "$guard_on" '
+        .[0] as $live | .[1] as $managed | $live * $managed
+        | if $managed.hooks.PermissionRequest then
+            (($live.hooks.PermissionRequest // []) | map(
+              .matcher as $matcher
+              | .hooks -= [$managed.hooks.PermissionRequest[] | select(.matcher == $matcher) | .hooks[]]
+            )) as $local
+            | .hooks.PermissionRequest |= ($local + (if $guard_on then [] else . end))
+          else . end
+        | '"$claude_drop"'
+        | if $guard_on then .permissions += $guard else . end' "$2" "$3"
       ;;
     *) jq -s '.[0] * .[1]' "$2" "$3" ;;
   esac
@@ -661,29 +670,55 @@ elif command -v herdr > /dev/null; then
 else
   echo "install.sh: herdr is missing, so the repo-label plugin is not linked" >&2
 fi
-# The Herdr desktop app uses its own main layout and the installed sidebar mods.
-copy herdr-app "$HOME/.config/herdr-app"
+
+# Herdr loads imports from each mod's own folder. macOS rsync cannot
+# follow source links and check their contents with --checksum together.
+install_desktop() {
+  local app="$repo/herdr-app" dest="$HOME/.config/herdr-app" mod file source
+  local options=(-a ${dry:+"$dry"} --checksum --no-links --backup --suffix=.bak --exclude .DS_Store)
+  local shared
+  rsync "${options[@]}" "$app/AGENTS.local.md" "$app/mods" "$dest/"
+  for mod in "$app"/mods/*; do
+    [[ -d "$mod" && ! -L "$mod" ]] || continue
+    shared=()
+    for file in "$mod"/*.js; do
+      [[ -L "$file" ]] || continue
+      source="$app/mods/repo-spaces/${file##*/}"
+      [[ "$(readlink "$file")" == "../repo-spaces/${file##*/}" && ! -L "${source%/*}" && -f "$source" && ! -L "$source" ]] ||
+        workbench_error "invalid shared module $file"
+      shared+=("$source")
+    done
+    ((${#shared[@]})) || continue
+    rsync "${options[@]}" "${shared[@]}" "$dest/mods/${mod##*/}/"
+  done
+}
+install_desktop
+
 # The app writes main.json at its first start.
 herdr_main="$HOME/.config/herdr-app/layouts/main.json"
+herdr_layout="${herdr_main%/*}/workbench.json"
 if [[ -n "$dry" ]]; then
-  echo "make $HOME/.config/herdr-app/layouts/workbench.json from $herdr_main"
+  echo "make $herdr_layout from $herdr_main"
 elif [[ -f "$herdr_main" ]]; then
   layout_tmp="$(mktemp "$herdr_main.XXXXXX")"
-  if jq -e '
+  if jq -se '
     def node($id): .. | objects | select(.id == $id);
     def part($id): node($id) | select(.content.mod? == "sheet-side" and .content.props.part? == $id);
     def side: .. | objects | select(.children | type == "array") | select(any(.children[]; .id? == "sidebar-footer"));
     def tabs: node("tabs") | select(.type == "block" and .content.mod? == "sheet-tabs" and .size);
+    def terminal: recurse(.children[]?) | select(.id == "main" and .type == "block" and .content.tab? == "active");
     def panels: node("panel") | .children[]? | select(.id == "panel-body" and .type == "stack")
       | select(any(.children[]?; .id == "files" and .content.mod? == "files"))
       | select(any(.children[]?; .id == "changes" and .content.mod? == "changes"));
     def invalid($why): error("herdr-app main.json " + $why + ": update install.sh");
-    if [part("spaces")] | length != 1 then invalid("needs one sheet-side spaces block")
+    if length != 1 then invalid("needs one layout") else .[0] end
+    | if [part("spaces")] | length != 1 then invalid("needs one sheet-side spaces block")
     elif [part("agents")] | length != 1 then invalid("needs one sheet-side agents block")
     elif ([node("sidebar-footer")] | length != 1) or ([side] | length != 1) then invalid("needs one sidebar-footer in a children array")
     elif [tabs] | length != 1 then invalid("needs one sheet-tabs block")
     elif [panels] | length != 1 then invalid("needs one panel-body stack with Files and Changes")
-    elif [node("workbench-tabs"), node("repo-tools"), node("notes")] | length != 0 then invalid("already uses a Workbench tab or panel id")
+    elif ([node("main")] | length != 1) or ([terminal] | length != 1) then invalid("needs one active terminal block named main")
+    elif [node("workbench-tabs"), node("repo-tools"), node("notes"), node("vitals"), node("stickies")] | length != 0 then invalid("already uses a Workbench id")
     else
       (part("spaces") | .content) = {mod: "repo-spaces"}
       | (part("agents") | .content) = {mod: "repo-agents"}
@@ -695,10 +730,15 @@ elif [[ -f "$herdr_main" ]]; then
            content: {mod: "repo-notes", props: {part: "tools"}}}
         ]}
       | (panels | .children) += [{id: "notes", type: "block", content: {mod: "repo-notes"}}]
+      | (terminal | .floating) += [{id: "stickies", edge: "right", align: "start", content: {mod: "repo-notes", props: {part: "stickies"}}}]
       | (.. | objects | select(has("terminal_padding")) | .terminal_padding) = [4, 4]
       | .terminal_padding = [4, 4]
     end' "$herdr_main" > "$layout_tmp"; then
-    mv "$layout_tmp" "${herdr_main%/*}/workbench.json"
+    if [[ -f "$herdr_layout" && ! -L "$herdr_layout" ]] && cmp -s "$layout_tmp" "$herdr_layout"; then
+      rm -f "$layout_tmp"
+    else
+      mv "$layout_tmp" "$herdr_layout"
+    fi
   else
     rm -f "$layout_tmp"
     echo "install.sh: could not build the workbench layout from $herdr_main" >&2

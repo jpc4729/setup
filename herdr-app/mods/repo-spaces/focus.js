@@ -4,10 +4,10 @@
 // context-menu key and Shift-F10 open, and fold, with ← and →. Pane navigation
 // (pane.go) gives the keyboard to the row the list names, else the first, and
 // so does an overlay of this copy that closes, if a row had the keyboard when
-// it opened; a click leaves it on its pane. A mod cannot import another mod's
-// code: repo-spaces/focus.js and repo-agents/focus.js are the same file, so
-// change both.
+// it opened. A click leaves it on its pane.
 import { checking, focused, run } from "herdr";
+import { div } from "gpui-kit";
+import { Popup } from "gpui-base";
 
 /** @import { Color, Context, Element, FocusHandle, KeyEvent } from "gpui-kit" */
 /** @typedef {(cx: Context) => void} RowAction */
@@ -53,6 +53,23 @@ export class RowFocus {
     /** @type {boolean | null} */
     this.menuKeys = null; // whether a row had the keyboard when the open menu opened, null with none open
     this.making = false;
+    /** @type {string | null} */
+    this.detail = null;
+    this.watching = false;
+  }
+
+  // A Tab or pane change can move focus without rerendering this mod.
+  // Watch only while a tip is up and repaint only when focus moves.
+  /** @param {Context} cx */
+  watchDetail(cx) {
+    if (this.watching || !this.detail) return;
+    this.watching = true;
+    cx.timer.after(80, (cx) => {
+      this.watching = false;
+      if (!this.detail) return;
+      if (this.handles.get(this.detail)?.is_focused()) this.watchDetail(cx);
+      else { this.detail = null; cx.notify(); }
+    });
   }
 
   // The focus handle of the row `id`, or null on the frame that first draws
@@ -70,6 +87,8 @@ export class RowFocus {
     const drawn = this.drawn;
     this.drawn = new Set();
     this.listed = [...drawn];
+    if (this.detail && (!this.keyboard || !drawn.has(this.detail))) this.detail = null;
+    if (!checking()) this.watchDetail(cx);
     const stale = [...this.handles.keys()].filter((id) => !drawn.has(id));
     const missing = [...drawn].filter((id) => !this.handles.has(id));
     if (checking() || this.making || (!stale.length && !missing.length)) return;
@@ -136,7 +155,7 @@ export class RowFocus {
   /** @param {KeyEvent} e @param {Context} cx */
   keyMoved(e, cx) {
     this.overlayKeys = null;
-    if (!MOVE_KEYS.has(e.keystroke) || this.keyboard) return;
+    if (!MOVE_KEYS.has(e.keystroke)) return;
     this.keyboard = true;
     cx.notify();
   }
@@ -178,9 +197,19 @@ export class RowFocus {
    * @param {string} id
    * @param {{ activate: RowAction, menu?: RowAction, fold?: (folded: boolean, cx: Context) => void }} actions
    * @param {Record<string, Color>} t
+   * @param {string} [tip]
    */
-  focusable(row, id, { activate, menu = null, fold = null }, t) {
+  focusable(row, id, { activate, menu = null, fold = null }, t, tip) {
     const handle = this.handle(id);
+    // Herdr's tooltip is pointer-only. Anchor the same text beside the row
+    // without moving focus, taking a tab stop or changing the row's width.
+    if (tip && this.keyboard && handle?.is_focused()) {
+      this.detail = id;
+      const detail = div().role("tooltip").max_w(380).p(9).rounded(7).bg(t.popover).border_1().border_color(t.border)
+        .text_size(12).line_height("18px").whitespace_normal().text_color(t.foreground).child(tip);
+      row = row.relative().child(div().absolute().right(0).bottom(0)
+        .child(Popup.new(`details-${id}`, div().size(1)).anchor("top_left").content(detail)));
+    }
     return row.when(Boolean(handle), (el) => el.track_focus(handle)).tab_index(0)
       .border_1().border_color(NO_RING).focus((s) => s.border_color(this.keyboard ? t.accent : NO_RING))
       .on_mouse_down("left", (_e, cx) => this.pointerPressed(id, cx))

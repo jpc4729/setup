@@ -1,8 +1,7 @@
 // The Spaces section of the workbench sidebar: agent sessions by repo and
 // checkout for checkouts in ~/.local/src/<owner>/<repo>/<folder>, by root
-// folder and branch elsewhere, and a row for each remote space. What each row
-// shows and does, its menus, the palette entries and the git and worktree
-// actions are in AGENTS.local.md in the app's folder (~/.config/herdr-app).
+// folder and branch elsewhere, and a row for each remote space.
+// See the Workbench guides in herdr-app/README.md.
 // The view coordinates row focus, menu actions, dragging and space order.
 // The model discovers repositories and live sessions. SessionHistory tracks
 // saved and recently closed sessions. GitEngine owns Git operations.
@@ -11,38 +10,41 @@ import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, Popup, ScrollHandle } from "gpui-base";
 import {
   spaces, machines, panes, run, exec, openOverlay, theme, layout, home, checking, nextCommand, keys, window, shared,
-  setShared, knownAgents, notify,
+  setShared, knownAgents, notify, agents,
 } from "herdr";
 import {
   build, reorder, moves, nextWaiting, freshProfiles, pinnedRepos, sessionLabel, ownerHint, revealTarget, hasKid,
-  herdOpen, toggleHerds, keepShutAfter, startContext, sessionId,
+  herdOpen, toggleHerds, keepShutAfter, startContext, sessionId, placeName, waitingIn, waitingJump,
 } from "./model.js";
 import {
   capital, errorText, paletteHint, countParts, placeLabel, menuHeader, sidebarLayout, rowLanes, placeKind, factsPath,
   repoMenu, remoteMenu, sessionMenu, kidMenu, savedMenu, checkoutItems, withActions, menuRows, checkoutParts,
-  copiedToast, placeTip, MENU_WIDTH, HEADER_RIGHT, icon, tone,
+  copiedToast, placeTip, chromeIcon, spacesIcon, MENU_WIDTH, HEADER_RIGHT,
 } from "./menus.js";
-import { closedIn, closedItems, withClosed } from "./closed.js";
+import { closedItems, withClosed } from "./closed.js";
 import { IDS_EVERY, SessionHistory, resumeSaved, terminalList } from "./sessions.js";
 import { GitEngine, AUTOFETCH_TICK } from "./git.js";
 import { factsOf } from "./git-io.js";
 import { RowFocus, RING } from "./focus.js";
+import { readyRows, stateDetail } from "./live.js";
+import { machineRows, symbol, dot, logo, number, stateIcon, total } from "./status.js";
 import {
-  search, ROW_HEIGHT, pad, logo, chromeIcon, rowButton, foldButton, changesDot, countChip, alertButton, menuLine,
-  savedNote, summary, herd, herdLabel, treeLines, waitingLine, compact,
+  search, ROW_HEIGHT, pad, rowButton, foldButton, pencil, countChip, alertButton, menuLine, menuList, popupSize,
+  savedNote, summary, summaryDetail, unreported, herdLabel, treeLines, waitingList, waitingLine, compact,
 } from "./rows.js";
 
 /** @import { ClickEvent, Context, Element, MouseMoveEvent, MouseButtonEvent, Point, Task } from "gpui-kit" */
 /** @import { OverlaySpec, SpaceInfo } from "herdr" */
-/** @import { Container, Entry, Group, Item, Jump, Kid, Pin, Place, Row, Saved, SavedState } from "./model.js" */
+/** @import { Entry, Group, Item, Jump, Kid, Pin, Place, Row, Saved, SavedState } from "./model.js" */
 /** @import { Actions, MenuLine, Palette, RowKind } from "./menus.js" */
 /** @import { Facts, Git } from "./git-state.js" */
+/** @import { HistoryScope } from "./sessions.js" */
 /** @import { RowAction, RowButton } from "./rows.js" */
 /** @typedef {Awaited<ReturnType<typeof knownAgents>>} KnownAgents */
 /** @typedef {ReturnType<GitEngine["prOf"]>} Pr */
 /** @typedef {{step?: string, repo?: string, path?: string, worktree?: string, branch?: string, folder?: string, label?: string, agents?: KnownAgents, profileTsv?: string, session?: Pick<Saved, "target" | "title" | "profile">}} Start */
-/** @typedef {{id: string, path: string, scroll: ScrollHandle, read?: Promise<Facts>}} OpenMenu */
-/** @typedef {{tip: string, label: string, caption?: () => string, items: () => MenuLine[], choose: (key: string, cx: Context) => void, folders?: string[], facts?: string, spin?: boolean}} Menu */
+/** @typedef {{id: string, path: string, read?: Promise<Facts>, scope?: string, selectedIndex?: number}} OpenMenu */
+/** @typedef {{tip: string, label: string, caption?: () => string, items: () => MenuLine[], choose: (key: string, cx: Context) => void, history?: HistoryScope, facts?: string, spin?: boolean}} Menu */
 /** @typedef {Record<string, RowButton>} Buttons */
 /** @typedef {Record<string, Element | Element[]>} Parts */
 /** @typedef {{kind: RowKind, tip: string, depth: number, inline: boolean, label?: string, pr?: Pr, status?: Parts, actions?: Buttons, menu?: Menu, start?: RowAction, hold?: RowAction, a11y?: string}} FoldOptions */
@@ -117,10 +119,25 @@ function toggleStored(name, key, wasSet) {
   return current;
 }
 
+// Git checks use every terminal, including those temporarily hidden from the sidebar.
 /** @param {SpaceInfo[]} sp @param {Pin[]} [pins] */
-const sidebar = (sp, pins) => build(sp, panes(), terminalList(), home(), stored("repos.order"), pins);
+const allRows = (sp, pins) => build(sp, panes(), terminalList(), home(), stored("repos.order"), pins);
+
+/** @param {SpaceInfo[]} sp @param {Pin[]} [pins] */
+function sidebar(sp, pins) {
+  const ready = readyRows(machines(), sp, panes(), terminalList(), agents());
+  const view = build(ready.spaces, ready.panes, ready.terminals, home(), stored("repos.order"), pins, ready.agents);
+  // Herdr still counts offline spaces in space.move and Ctrl-number shortcuts.
+  if (sp.length !== view.order.length) {
+    const visible = view.order.values();
+    view.order = sp.map((s) => view.byId.has(s.id) ? visible.next().value : s.id);
+  }
+  return { ...view, offline: ready.offline };
+}
 
 export default class RepoSpaces extends View {
+  menuScroll = ScrollHandle.new();
+
   /** @param {unknown} _props @param {Context} cx */
   init(_props, cx) {
     /** @type {Set<string>} */
@@ -138,11 +155,9 @@ export default class RepoSpaces extends View {
     this.keepShut = null; // the reveal target on which the user shut its collapsed session again, until the reveal moves on
     // The git reads and operations of the local places; an operation's end
     // loads the open menu's Stash and Pop state again.
-    this.engine = new GitEngine(sidebar, (path, cx) => { if (this.menu?.path === path) this.loadFacts(path, cx); }, (props) => this.openStart(props), (spec) => this.showOverlay(spec));
+    this.engine = new GitEngine(allRows, (path, cx) => { if (this.menu?.path === path) this.loadFacts(path, cx); }, (props) => this.openStart(props), (spec) => this.showOverlay(spec));
     /** @type {OpenMenu} */
     this.menu = null; // the open menu: { id } of its row, with `path`, the checkout whose facts it shows, or null
-    /** @type {string} */
-    this.menuRow = null; // the row that gets the keyboard back when its menu closes
     /** @type {string} */
     this.menuKey = null; // keep the same action highlighted when a PR appears or goes away
     /** @type {Facts} */
@@ -170,6 +185,7 @@ export default class RepoSpaces extends View {
     // A render loads the shown lists of saved sessions and the git reads that are due.
     cx.timer.every(SETTLE, (cx) => { if (Date.now() >= Math.min(this.sessions.staleAt, this.engine.staleAt)) cx.notify(); });
     cx.timer.every(AUTOFETCH_TICK, (cx) => this.engine.autoFetch(cx));
+    cx.timer.every(30000, (cx) => { if (window()?.visible && (this.hovered || this.focus.hasKeyboard())) cx.notify(); });
     cx.spawn(async (cx) => {
       try { this.agents = await knownAgents(); } catch { this.agents = []; }
       cx.notify();
@@ -195,6 +211,7 @@ export default class RepoSpaces extends View {
   }
 
   close() {
+    this.menuScroll.release();
     this.engine.close();
   }
 
@@ -267,6 +284,69 @@ export default class RepoSpaces extends View {
     show(next.row);
   }
 
+  // Use the same focus handoff as a row menu, with the count as its own tab stop.
+  /** @param {Group | Place} row @param {Context} cx */
+  openWaiting(row, cx) {
+    this.openMenu(`summary-${row.id}`, cx);
+    this.menu.scope = row.key;
+    this.menuKey = waitingIn(row)[0]?.key ?? null;
+  }
+
+  // The app can change between paint and click. Look up the exact route again
+  // before unfolding anything, even if another item now has the same title.
+  /** @param {OpenMenu} menu @param {string} key @param {Context} cx */
+  pickWaiting(menu, key, cx) {
+    if (this.menu !== menu || !key) return;
+    const { items, shown } = sidebar(spaces(), this.pins);
+    const scope = items.flatMap(({ group, place }) => group ? [group, ...group.places] : [place])
+      .find((row) => row.key === menu.scope && `summary-${row.id}` === menu.id);
+    const item = scope && waitingIn(scope).find((item) => item.key === key);
+    if (!item) {
+      this.menuKey = null;
+      cx.notify();
+      return;
+    }
+    this.closeMenu(cx, false);
+    this.setFolded(scope.key, false, cx);
+    this.setFolded(item.place.key, false, cx);
+    this.keepShut = this.revealed = null;
+    this.jump = waitingJump(item.row, shown);
+    show(item.row);
+  }
+
+  /** @param {Group | Place} row */
+  waitingMenu(row) {
+    const menu = this.menu;
+    const items = waitingIn(row);
+    // Losing the selection requires a new arrow press or an explicit click.
+    const selected = items.findIndex((item) => item.key === this.menuKey);
+    if (selected < 0) this.menuKey = null;
+    else if (selected !== menu.selectedIndex) this.menuScroll.scroll_to_item(selected);
+    menu.selectedIndex = selected;
+    const list = waitingList(row, items, this.menuKey, this.menuScroll, (key, cx) => this.pickWaiting(menu, key, cx), (cx) => this.closeMenu(cx))
+      .on_mouse_down_out((_e, cx) => this.closeMenu(cx, false))
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_click((_e, cx) => cx.stop_propagation());
+    // Popup content paints outside the sidebar's focus tree. Its anchor can
+    // hold the keyboard while the popup handles pointer events.
+    return div().id("waiting-anchor").absolute().right(-6).top(8).track_focus(this.focus.menuFocus)
+      .child(Popup.new("waiting-popup", div().size(1)).anchor("top_left").content(list))
+      .on_key_down((e, cx) => {
+        if (this.menu !== menu) return;
+        if (e.key === "escape") this.closeMenu(cx);
+        else if (e.key === "enter" && !e.is_held) this.pickWaiting(menu, this.menuKey, cx);
+        else if (e.key === "down" || e.key === "up") {
+          const at = items.findIndex((item) => item.key === this.menuKey);
+          if (items.length) {
+            const next = (e.key === "down" ? at + 1 : (at <= 0 ? items.length : at) - 1) % items.length;
+            this.menuKey = items[next].key;
+            cx.notify();
+          }
+        } else return;
+        cx.stop_propagation();
+      });
+  }
+
   /** @param {string} key @param {Context} cx */
   fold(key, cx) {
     this.folded = toggleStored("repos.folded", key, this.folded.has(key));
@@ -327,27 +407,28 @@ export default class RepoSpaces extends View {
 
   // Opens the menu of the row `id`, with the keyboard in it. `factsPath` is
   // the checkout whose Stash and Pop facts the menu loads, if any; no menu
-  // keeps the facts of the last one. `folders`, those of the menu's closed
-  // sessions, are checked for any that is gone.
-  /** @param {string} id @param {Context} cx @param {string} factsPath @param {string[]} folders */
-  openMenu(id, cx, factsPath = null, folders = []) {
+  // keeps the facts of the last one. `history` selects the closed sessions.
+  /** @param {string} id @param {Context} cx @param {string} factsPath @param {HistoryScope} history */
+  openMenu(id, cx, factsPath = null, history = null) {
     this.focus.menuOpening();
-    this.menu = { id, path: factsPath, scroll: ScrollHandle.new() };
-    this.menuRow = id;
+    this.menuScroll.scroll_to_item(0);
+    this.menu = { id, path: factsPath };
     this.menuKey = null;
     this.facts = null;
     if (factsPath) this.loadFacts(factsPath, cx);
-    if (folders.length) this.sessions.checkFolders(folders, cx);
+    this.sessions.showHistory(history, cx);
     cx.notify();
   }
 
-  // Closes the open menu; `refocus` gives the keyboard back (see menuClosed).
-  /** @param {Context} cx @param {boolean} refocus */
+  // Closing during render needs no second redraw.
+  /** @param {Context | null} cx @param {boolean} refocus */
   closeMenu(cx, refocus = true) {
     if (!this.menu) return;
+    const { id } = this.menu;
     this.menu = null;
-    this.focus.menuClosed(this.menuRow, refocus);
-    cx.notify();
+    this.sessions.showHistory(null, cx);
+    this.focus.menuClosed(id, refocus);
+    cx?.notify();
   }
 
   // The repo-start popup, with `props` as its header comment gives them: {}
@@ -394,6 +475,7 @@ export default class RepoSpaces extends View {
   // the first row (see focusCommand in focus.js).
   focusCommand() {
     const { shown } = sidebar(spaces(), this.pins);
+    if (sidebarLayout(sidebarWidth()).rail) return this.focus.focusCommand(shown?.space && `space-${shown.space}`);
     this.focus.focusCommand(shown && (shown.kids ? shown.id : `sub-${shown.terminal}`));
   }
 
@@ -464,8 +546,8 @@ export default class RepoSpaces extends View {
   // The menu of the row `id`, styled like the shipped menu mod, for every
   // row kind. `menu` has `label`, what a screen reader calls it; `caption()`,
   // an optional header line; `items()`, [id, label, icon, action] each, null
-  // for a separator, a string for a group's header; `folders`, those of its
-  // closed sessions, if any; and `choose(id, cx)`, which runs an item after the menu
+  // for a separator, a string for a group's header; `history`, the repo or path
+  // of its closed sessions; and `choose(id, cx)`, which runs an item after the menu
   // closes. ↑ and ↓ move through all items (see menuRows), Enter runs one
   // that is on, Esc closes and a press outside closes it. An item that is off
   // keeps its reason at its right and a dim label.
@@ -474,7 +556,9 @@ export default class RepoSpaces extends View {
     const rows = menuRows(menu.items());
     const caption = menu.caption?.() ?? null;
     const live = rows.filter((row) => row?.action);
-    const scroll = this.menu?.scroll;
+    const hasHint = live.some(({ action }) => action.hint && !action.checked);
+    const { width, height } = popupSize(caption || hasHint ? 320 : MENU_WIDTH);
+    const scroll = this.menuScroll;
     let at = Math.max(0, live.findIndex((row) => row.key === this.menuKey));
     /** @param {typeof rows[number]} item @param {Context} cx */
     const pick = ({ key, action }, cx) => {
@@ -482,8 +566,7 @@ export default class RepoSpaces extends View {
       this.closeMenu(cx);
       menu.choose(key, cx);
     };
-    return v_flex().id(`menu-${id}`).track_focus(this.focus.menuFocus).w(MENU_WIDTH).p(5).rounded(8).bg(t.popover).border_1().border_color(t.border).text_size(12.8)
-      .when(Boolean(scroll), (el) => el.max_h(440).min_h(0).overflow_y_scrollbar().mode("hover").track_scroll(scroll))
+    const frame = v_flex().id(`menu-${id}`).track_focus(this.focus.menuFocus).w(width).p(5).rounded(8).bg(t.popover).border_1().border_color(t.border).text_size(12.8)
       .role("menu").accessibility_label(menu.label)
       .on_mouse_down_out((_e, cx) => this.closeMenu(cx, false))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
@@ -494,26 +577,31 @@ export default class RepoSpaces extends View {
         else if (e.key === "escape") this.closeMenu(cx);
         else return;
         this.menuKey = live[at].key;
-        scroll?.scroll_to_item(rows.indexOf(live[at]) + (caption ? 1 : 0));
+        scroll.scroll_to_item(rows.indexOf(live[at]) + (caption ? 1 : 0));
         cx.stop_propagation();
         cx.notify();
-      })
-      .when(Boolean(caption), (el) => el.child(div().h(26).flex_none().px(8).flex().items_center().text_size(11.5).text_color(t.dim).child(div().truncate().child(caption))))
-      .children(rows.map((row) => {
-        if (!row) return menuLine(t);
-        if (row.header) return div().h(24).flex_none().px(8).flex().items_center().text_size(11.5).text_color(t.dim).child(div().truncate().child(row.header));
-        const { key, label, icon, action, said, stop } = row;
-        return h_flex().id(`menu-${key}-${id}`).h(31).flex_none().px(8).gap(9).rounded(7).items_center()
-          .role("menu_item").accessibility_label(said)
-          .text_color(action.enabled ? t.foreground : t.dim)
-          .when(stop === at, (el) => el.bg(t.selected).aria_active_descendant())
-          .when(Boolean(action.tip), (el) => el.tooltip(action.tip))
-          .when(action.enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
-            .on_click((_e, cx) => { cx.stop_propagation(); pick(row, cx); }))
-          .child(action.busy ? svg(chromeIcon("spinner")).size(14).flex_none().text_color(t.muted).spin(900) : svg(icon).size(14).flex_none().text_color(action.enabled ? t.muted : t.dim))
-          .child(div().flex_1().truncate().child(label))
-          .child(div().flex_none().text_size(11).text_color(t.dim).child(action.hint));
-      }));
+      });
+    const body = rows.map((row) => {
+      if (!row) return menuLine(t);
+      if (row.header) return div().h(24).flex_none().px(8).flex().items_center().text_size(11.5).text_color(t.dim).child(div().truncate().child(row.header));
+      const { key, label, icon, action, said, stop } = row;
+      // A session title can fill the row. Keep its checkout and age visible.
+      const recent = key.startsWith("closed:");
+      const title = recent ? div().flex_1() : div().flex_initial();
+      const hint = recent ? div().flex_initial().max_w(width / 2) : div().flex_1();
+      return h_flex().id(`menu-${key}-${id}`).h(31).flex_none().px(8).gap(9).rounded(7).items_center()
+        .role("menu_item").accessibility_label(said)
+        .text_color(action.enabled ? t.foreground : t.dim)
+        .when(stop === at, (el) => el.bg(t.selected).aria_active_descendant())
+        .when(Boolean(action.tip), (el) => el.tooltip(action.tip))
+        .when(action.enabled, (el) => el.cursor_pointer().hover((s) => s.bg(t.hover))
+          .on_click((_e, cx) => { cx.stop_propagation(); pick(row, cx); }))
+        .child(action.busy ? svg(chromeIcon("spinner")).size(14).flex_none().text_color(t.muted).spin(900) : svg(icon).size(14).flex_none().text_color(action.enabled ? t.muted : t.dim))
+        .child(title.min_w(0).truncate().child(label))
+        .child(hint.min_w(0).text_right().truncate().when(recent, (el) => el.text_ellipsis_middle()).text_size(11).text_color(t.dim).child(action.hint));
+    });
+    if (caption) body.unshift(div().h(26).flex_none().px(8).flex().items_center().text_size(11.5).text_color(t.dim).child(div().truncate().child(caption)));
+    return frame.child(menuList(`actions-${id}`, height - 12, scroll, body));
   }
 
   // A row's "…", which opens `menu` (see rowMenu) anchored to it; `menu.facts`
@@ -523,20 +611,20 @@ export default class RepoSpaces extends View {
   more(id, menu, t) {
     const open = this.menu?.id === id;
     const dots = rowButton(`more-${id}`, {
-      icon: "mods/repo-spaces/ellipsis.svg", size: 14, spin: Boolean(menu.spin), on: open, tip: menu.tip,
-      start: (cx) => (open ? this.closeMenu(cx) : this.openMenu(id, cx, menu.facts ?? null, menu.folders)),
+      icon: spacesIcon("ellipsis"), size: 14, spin: Boolean(menu.spin), on: open, tip: menu.tip,
+      start: (cx) => (open ? this.closeMenu(cx) : this.openMenu(id, cx, menu.facts ?? null, menu.history)),
     }, t);
     return Popup.new(`menu-popup-${id}`, dots).anchor("top_right")
       .when(open, (el) => el.content(this.rowMenu(id, menu, t)));
   }
 
-  // The right of the row `id` by its `lanes` (see rowLanes): the inline
-  // actions it shows among `actions`, by name, then its "…" with `menu`.
-  /** @param {string} id @param {ReturnType<typeof rowLanes>} lanes @param {Buttons} actions @param {Menu} menu @param {Palette} t */
-  trailing(id, lanes, actions, menu, t) {
+  // Actions come before the badge. Reserve the menu slot even when hidden
+  // so the trailing dot never moves when the pointer or keyboard arrives.
+  /** @param {string} id @param {ReturnType<typeof rowLanes>} lanes @param {Buttons} actions @param {Menu} menu @param {Palette} t @param {Element} [badge] */
+  trailing(id, lanes, actions, menu, t, badge) {
     const buttons = lanes.actions.filter((name) => actions[name]).map((name) => rowButton(`${name}-${id}`, actions[name], t));
-    const items = [...buttons, ...(lanes.more && menu ? [this.more(id, menu, t)] : [])];
-    return items.length ? [h_flex().flex_none().gap(2).items_center().children(items)] : [];
+    const more = lanes.more && menu ? this.more(id, menu, t) : div().w(20).flex_none();
+    return [...buttons, ...(badge ? [badge] : []), more];
   }
 
   // The saved sessions of the place `x` with Saved sessions on, after its live ones at
@@ -584,7 +672,7 @@ export default class RepoSpaces extends View {
       .on_click((_e, cx) => resume(cx))
       .on_mouse_down("right", (_e, cx) => this.openMenu(id, cx))
       .child(div().flex_none().w(12))
-      .child(logo(this.agent(s.tool), t))
+      .child(logo(this.agent(s.tool), t.muted))
       .child(div().flex_1().min_w(0).truncate().text_color(t.dim).child(sessionLabel(s.title, place)))
       .child(div().flex_none().text_size(11).text_color(t.dim).child(owner ? `${owner} · ${s.age}` : s.age))
       .children(this.trailing(id, lanes, {}, menu, t));
@@ -599,37 +687,40 @@ export default class RepoSpaces extends View {
   // parts by name, `actions` its inline actions by name and `menu` what its
   // "…" and a right-click open (see rowMenu). `inline` says whether a hover
   // shows the inline actions. `a11y` is a place's screen reader label.
-  /** @param {Container & {branch?: string}} row @param {FoldOptions} options @param {Palette} t */
+  /** @param {Group | Place} row @param {FoldOptions} options @param {Palette} t */
   foldRow(row, { kind, tip, depth, inline, label = row.label, pr = null, status = {}, actions = {}, menu = null, start = null, hold = null, a11y = null }, t) {
     const id = row.id;
     const folded = !start && this.folded.has(row.key);
     const selected = row.selected;
-    const parts = folded ? { ...status, summary: summary(row, t) } : status;
-    const lanes = rowLanes(kind, { inline, hovered: this.hovered === id, menuOpen: this.menu?.id === id, parts: Object.keys(parts) });
+    const branch = "branch" in row ? row.branch : null;
+    const badge = folded && row.count ? summaryDetail(row) : null;
+    const detail = badge ? `${badge}\n${tip}` : tip;
+    const lanes = rowLanes(kind, { inline, hovered: this.hovered === id, menuOpen: this.menu?.id === id, parts: Object.keys(status) });
     /** @param {Context} cx */
     const fold = (cx) => this.fold(row.key, cx);
     const activate = start ?? fold;
     /** @type {RowAction} */
-    const openMenu = menu && ((cx) => this.openMenu(id, cx, menu.facts ?? null, menu.folders));
-    const element = h_flex().id(id).h(ROW_HEIGHT).flex_none().pl(pad(depth) - RING).pr(8 - RING).gap(7).items_center().rounded(8).cursor_pointer()
-      .tooltip(tip)
-      .when(Boolean(start), (el) => el.role("button").accessibility_label(tip))
-      .when(Boolean(a11y), (el) => el.role("group").accessibility_label(a11y))
+    const openMenu = menu && ((cx) => this.openMenu(id, cx, menu.facts ?? null, menu.history));
+    const element = h_flex().id(id).h(ROW_HEIGHT).flex_none().pl((this.tight ? 4 + 12 * depth : pad(depth)) - RING).pr(2 - RING)
+      .gap(this.tight ? 3 : 5).items_center().rounded(7).cursor_pointer().text_size(12)
+      .tooltip(detail).role("button").accessibility_label([a11y, detail].filter(Boolean).join("\n"))
       .when(Boolean(menu), (el) => el.on_mouse_down("right", (_e, cx) => openMenu(cx)))
       .when(folded && selected, (el) => el.bg(t.selected))
       .when(!(folded && selected), (el) => el.hover((s) => s.bg(t.hover)))
       .on_click((_e, cx) => { if (this.held === id) this.held = null; else activate(cx); })
       .child(start ? svg(chromeIcon("pin")).size(11).flex_none().text_color(t.dim) : foldButton(id, folded, fold, t))
-      .child(div().flex_initial().min_w(0).truncate()
-        .when(depth === 0, (el) => el.font_semibold())
-        .text_color(depth === 0 || selected ? t.foreground : t.muted).child(label))
-      .when(Boolean(pr), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(`#${pr.number}`)))
-      .child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(row.branch && row.branch !== label ? row.branch : ""))
-      .children(lanes.status.flatMap((part) => parts[part]))
-      .children(this.trailing(id, lanes, actions, menu, t));
+      .child(symbol(kind === "checkout" || branch || depth ? "git-branch" : "folder").text_color(depth || branch ? "#A3A5A7" : t.foreground))
+      .child(h_flex().flex_1().min_w(this.tight ? 16 : 30).overflow_hidden().items_center().gap(4)
+        .child(div().flex_initial().min_w(0).truncate().when(depth === 0, (el) => el.font_semibold()).text_color(t.foreground).child(label))
+        .when(Boolean(pr), (el) => el.child(div().flex_none().text_size(11.5).text_color(t.dim).child(`#${pr.number}`)))
+        .when(Boolean(branch && branch !== label), (el) => el.child(div().flex_1().min_w(0).truncate().text_size(11.5).text_color(t.dim).child(branch))))
+      .children(lanes.status.flatMap((part) => status[part]));
     /** @type {(folded: boolean, cx: Context) => void} */
     const setFolded = start ? null : (folded, cx) => this.setFolded(row.key, folded, cx);
-    return this.focus.focusable(this.holdable(element, id, hold), id, { activate, menu: openMenu, fold: setFolded }, t);
+    const parent = this.focus.focusable(this.holdable(element, id, hold), id, { activate, menu: openMenu, fold: setFolded }, t, detail);
+    const count = badge && summary(row, badge, (cx) => this.openWaiting(row, cx), this.focus, t);
+    return parent.children(this.trailing(id, lanes, actions, menu, t, count))
+      .when(Boolean(badge && this.menu?.scope === row.key), (el) => el.relative().child(this.waitingMenu(row)));
   }
 
   // A repo row, or a pinned repo's without sessions. Its inline actions open
@@ -640,17 +731,17 @@ export default class RepoSpaces extends View {
     const newSession = () => this.openStart({ repo: g.key, path: g.path });
     /** @type {Buttons} */
     const actions = {
-      worktree: { icon: "mods/repo-spaces/git-branch-plus.svg", tip: "New worktree…", start: () => this.openStart({ repo: g.key, path: g.path, step: "branch" }) },
+      worktree: { icon: spacesIcon("git-branch-plus"), tip: "New worktree…", start: () => this.openStart({ repo: g.key, path: g.path, step: "branch" }) },
       new: { icon: chromeIcon("plus"), tip: "New session in a checkout…", start: newSession },
     };
     const pinned = Boolean(this.pins?.some((p) => p.key === g.key));
-    const closed = closedIn(this.sessions.closed, { repo: g.key });
+    const closed = this.sessions.history?.records ?? [];
     /** @type {Menu} */
     const menu = {
       tip: `Actions for ${g.label}`, label: g.label,
       items: () => withClosed(withActions(repoMenu({ pinned })), closedItems(closed, { now: Date.now(), missing: this.sessions.missing, repo: true })),
       choose: (id, cx) => this.sessions.chooseClosed(id, closed, cx) || this.chooseRepo(id, g, actions, pinned, cx),
-      folders: closed.map((r) => r.folder),
+      history: { repo: g.key },
     };
     const idle = !g.places.length;
     return this.foldRow(g, {
@@ -690,7 +781,7 @@ export default class RepoSpaces extends View {
 
   // A checkout, folder or remote row under `repo`, the key of its repo group
   // if any. A local one in a git repo has its count chip as its status, or
-  // in its place an alert: a stopped pull, the checkout's last failure or its
+  // an alert beside it: a stopped pull, the checkout's last failure or its
   // repo's last fetch error, which opens the git output. Its "…" spins while
   // a git action runs there, and its menu's caption names its branch. A
   // steady press on a local one copies its path.
@@ -700,7 +791,7 @@ export default class RepoSpaces extends View {
     const git = local ? this.engine.git.get(x.path) : null;
     const pr = git && (!x.branch || git.branch === x.branch) ? this.engine.prOf(x.path) : null;
     const kind = placeKind(x, git);
-    const label = local && x.branch?.replaceAll("/", "-") === x.label ? x.branch : x.label;
+    const label = placeName(x);
     const actions = this.placeActions(x, repo);
     const acts = git ? this.engine.actionsOf(x.path, git, null) : null;
     /** @type {Menu} */
@@ -712,13 +803,13 @@ export default class RepoSpaces extends View {
         choose: (id, cx) => (id === "copy-path" ? copy(cx, "path", x.path) : actions[id].start(cx)),
       };
     } else if (kind !== "space") {
-      const closed = closedIn(this.sessions.closed, { path: x.path });
+      const closed = this.sessions.history?.records ?? [];
       menu = {
         tip: `Actions for ${label}`, label,
         caption: git ? () => menuHeader(git, this.engine.fetchedAgo(git.common)) : null,
         items: () => withClosed(this.menuItems(x, git ?? null, pr), closedItems(closed, { now: Date.now(), missing: this.sessions.missing })),
         choose: (id, cx) => this.sessions.chooseClosed(id, closed, cx) || this.choosePlace(id, x, actions, cx, pr, git),
-        folders: closed.map((r) => r.folder),
+        history: { path: x.path },
         facts: factsPath(x, git),
         spin: Boolean(acts) && (["pull", "push", "fetch", "sync"].some((op) => acts[op].busy) || this.engine.busy.has(git.gitDir)),
       };
@@ -732,8 +823,7 @@ export default class RepoSpaces extends View {
   }
 
   // The status parts of the local checkout `row` with `git` and `acts`, its
-  // gitActions, by name (see checkoutParts): the alert, else the counts, and
-  // the changes dot.
+  // gitActions, by name (see checkoutParts): alert, counts and edits pencil.
   /** @param {Place} row @param {Git} git @param {Actions} acts @param {Palette} t */
   gitStatus(row, git, acts, t) {
     const alertTip = this.alertTip(row.path, git, acts);
@@ -742,7 +832,7 @@ export default class RepoSpaces extends View {
     const draw = {
       alert: () => alertButton(`git-alert-${row.id}`, `${alertTip}. Click for git output.`, showOutput, t),
       counts: () => countChip(row.id, git, countParts(git), t),
-      changes: () => changesDot(row.id, t),
+      changes: () => pencil(row.id, t),
     };
     return Object.fromEntries(checkoutParts(git, Boolean(alertTip)).map((part) => [part, draw[part]()]));
   }
@@ -759,7 +849,7 @@ export default class RepoSpaces extends View {
     return null;
   }
 
-  // A session or sub-agent row of `kind`: its state, its tool's logo and its
+  // A session or sub-agent row of `kind`: its state icon, tool logo and
   // `label`, with `left` px before them, then its status parts by name in
   // `status`, and "…" with `menu` on hover. `x` has `status`, `program`,
   // `title` and `selected`. A sub-agent row has smaller text and `lines`, its
@@ -768,20 +858,22 @@ export default class RepoSpaces extends View {
   leafRow(id, x, { kind, left, lines = null, onClick, menu, status = {}, label = x.title }, t) {
     const small = Boolean(lines);
     const lanes = rowLanes(kind, { hovered: this.hovered === id, focused: this.isFocused(id), menuOpen: this.menu?.id === id, parts: Object.keys(status) });
-    const row = h_flex().id(id).h(ROW_HEIGHT).flex_none().pl(left - RING).pr(8 - RING).gap(6).items_center().rounded(6)
+    const children = "kidStatus" in x && x.kids.length ? `${total(x.kids.length, "sub-agent")} · ${stateDetail(x.kidStatus)}` : null;
+    const tip = [x.detail ?? x.title, children].filter(Boolean).join("\n");
+    const row = h_flex().id(id).h(ROW_HEIGHT).flex_none().pl((this.tight ? Math.min(left, 28) : left) - RING).pr(2 - RING).gap(this.tight ? 3 : 5).items_center().rounded(7)
       .text_size(small ? 11.5 : 12)
-      .tooltip(x.title).accessibility_label(x.title)
+      .role("button").tooltip(tip).accessibility_label(tip)
       .when(x.selected, (el) => el.bg(t.selected))
       .when(!x.selected, (el) => el.hover((st) => st.bg(t.hover)))
       .on_click(onClick)
       .on_mouse_down("right", (_e, cx) => this.openMenu(id, cx))
       .children(small ? treeLines(lines, t) : [])
-      .child(div().flex_none().w(12).text_color(tone(t, x.status)).child(icon(x.status)))
-      .child(logo(x.program, t))
+      .child(stateIcon(x.status, unreported(x)))
+      .child(logo(x.program, t.muted))
       .child(div().flex_1().min_w(0).truncate().text_color(x.selected ? t.foreground : t.muted).child(label))
       .children(lanes.status.flatMap((part) => status[part]))
-      .children(this.trailing(id, lanes, {}, menu, t));
-    return this.focus.focusable(row, id, { activate: (cx) => onClick(null, cx), menu: (cx) => this.openMenu(id, cx) }, t);
+      .children(this.trailing(id, lanes, {}, menu, t, dot(x.status)));
+    return this.focus.focusable(row, id, { activate: (cx) => onClick(null, cx), menu: (cx) => this.openMenu(id, cx) }, t, tip);
   }
 
   // A session row. Its menu shows it, renames or closes its space, and hides
@@ -807,13 +899,13 @@ export default class RepoSpaces extends View {
   // A session's sub-agent chip; a press on it neither shows the session nor starts a drag.
   /** @param {Entry} e @param {boolean} open @param {string} target @param {Palette} t */
   herdChip(e, open, target, t) {
-    return h_flex().id(`herd-${e.id}`).h(20).min_w(20).flex_none().px(4).gap(4).items_center().rounded(6).cursor_pointer()
+    return h_flex().id(`herd-${e.id}`).h(19).flex_none().px(4).gap(3).items_center().bg("#FFFFFF0D").rounded(5).cursor_pointer()
       .text_color(t.dim).hover((st) => st.bg(e.selected ? t.hover : t.selected).text_color(t.foreground))
-      .tooltip(open ? "Hide sub-agents" : "Show sub-agents")
+      .tooltip(herdLabel(e.kids, open))
       .role("button").accessibility_label(herdLabel(e.kids, open))
       .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
       .on_click((_e, cx) => { cx.stop_propagation(); this.toggleHerd(e, open, target, cx); })
-      .children(herd(e.kids, t))
+      .child(stateIcon(e.kidStatus)).child(number(e.kids.length))
       .child(svg(chromeIcon(`chevron-${open ? "down" : "right"}`)).size(11));
   }
 
@@ -947,6 +1039,7 @@ export default class RepoSpaces extends View {
     /** @type {Element[]} */
     const out = [];
     let activeAt = -1;
+    let peekAt = -1;
     /** @param {{id: string, selected: boolean}} item @param {Element} row @param {() => void} children */
     const add = ({ id, selected }, row, children) => {
       const start = out.length;
@@ -973,6 +1066,7 @@ export default class RepoSpaces extends View {
             if (!shows) return;
             for (const k of e.kids) {
               if (k.selected) activeAt = out.length;
+              if (k.terminal === target) peekAt = out.length;
               out.push(this.kidRow(k, depth + 1, k.terminal === target, t));
             }
           });
@@ -987,7 +1081,7 @@ export default class RepoSpaces extends View {
         if (!this.folded.has(g.key)) for (const x of g.places) addPlace(x, 1, g.key);
       });
     }
-    return { out, activeAt };
+    return { out, activeAt: peekAt < 0 ? activeAt : peekAt };
   }
 
   /** @param {Context} cx */
@@ -997,25 +1091,32 @@ export default class RepoSpaces extends View {
     // sidebarLayout says from which width a hovered row has room for its
     // inline actions beside its label. The rail has no git.
     const { rail: collapsed, inline } = sidebarLayout(width);
+    this.tight = width < 250;
     const key = checking() ? null : keys().find((k) => k.section === "global" && k.action === "app.palette");
     const hint = paletteHint(window(), width, key?.keys);
     const sp = spaces();
     this.refreshPins(cx);
-    const { items, siblings, order, open, active, shown, waiting, byId } = sidebar(sp, this.pins);
+    const { items, siblings, order, open, active, shown, waiting, byId, rows, offline } = sidebar(sp, this.pins);
     this.follow(sp.map((s) => s.id), order);
     this.sessions.refresh(items, cx);
     this.engine.refreshDue(collapsed ? [] : open, cx);
     this.engine.followConfigChange(cx);
-    if (collapsed && this.menu) {
-      this.menu = null;
-      this.focus.menuClosed(this.menuRow, false);
-    }
-    const target = revealTarget(shown, this.jump);
+    if (collapsed) this.closeMenu(null, false);
+    const target = revealTarget(shown, this.jump, rows);
     this.keepShut = keepShutAfter(this.keepShut, target);
-    const { out, activeAt } = collapsed ? { out: compact(order, byId, t), activeAt: -1 } : this.rows(items, siblings, target, inline, cx, t);
+    const { out, activeAt } = collapsed ? { out: compact(order, byId, rows, this.focus, t), activeAt: -1 } : this.rows(items, siblings, target, inline, cx, t);
     // Loading saved rows above the active pane must not steal the user's scroll.
     this.focus.sync(cx);
-    const selected = activeAt < 0 ? null : shown?.terminal ?? active;
+    const menu = this.menu;
+    if (menu?.scope && !this.focus.listed.includes(menu.id)) {
+      // The last session left its group. The missing count cannot take focus.
+      cx.timer.after(0, (cx) => {
+        if (this.menu !== menu) return;
+        this.focus.menuKeys = false;
+        this.closeMenu(cx);
+      });
+    }
+    const selected = activeAt < 0 ? null : target ?? shown?.terminal ?? active;
     if (selected != null && selected !== this.revealed) this.scroll.scroll_to_item(activeAt);
     this.revealed = selected;
     return v_flex().id("repo-spaces").size_full().min_h(0).bg(t.chrome).text_size(13)
@@ -1029,18 +1130,18 @@ export default class RepoSpaces extends View {
       .on_key_down((e, cx) => this.focus.keyMoved(e, cx))
       .on_mouse_up("left", (_e, cx) => this.cancelDrag(cx))
       .when(hint !== null, (el) => el.child(search(t, hint)))
-      .child(h_flex().h(31).pl(16).pr(HEADER_RIGHT).items_center().justify_between().text_size(11.5).text_color(t.dim)
+      .child(h_flex().h(26).pl(14).pr(HEADER_RIGHT).items_center().justify_between().text_size(11).text_color(t.muted)
         .when(collapsed, (el) => el.pl(0).pr(0).justify_center())
-        .when(!collapsed, (el) => el.child("Spaces"))
+        .when(!collapsed, (el) => el.child(h_flex().items_center().gap(4).child(svg(chromeIcon("layers")).size(14)).child("Spaces")))
         .child(h_flex().gap(2)
           .when(!collapsed, (el) => el.child(div().id("space-accounts").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover((s) => s.bg(t.hover).text_color(t.foreground))
             .role("button").accessibility_label("Show usage…").tooltip("Show usage…")
-            .on_click(() => this.openAccounts()).child(svg("mods/repo-spaces/users.svg").size(14))))
+            .on_click(() => this.openAccounts()).child(svg(spacesIcon("users")).size(14))))
           .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover((s) => s.bg(t.hover).text_color(t.foreground))
             .role("button").accessibility_label("Start a session in a repo, or an empty space").tooltip("Start a session in a repo, or an empty space")
-            .on_click(() => this.openStart({})).child(svg("mods/workspace-chrome/plus.svg").size(14)))))
+            .on_click(() => this.openStart({})).child(svg(chromeIcon("plus")).size(14)))))
       .children(waitingLine(waiting, collapsed, t, () => this.showNextWaiting()))
       .child(v_flex().flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
-        .children(out));
+        .children(out).children(machineRows(offline, collapsed, t)));
   }
 }

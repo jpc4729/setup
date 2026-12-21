@@ -4,6 +4,7 @@ import {
   CONFIG_ARGS, GIT_READS, STASH_ARGS, gitArgv, gitError, gitState, newestStash, repoConfig, sshArgs,
   trackArgs,
 } from "./git-state.js";
+import { finishBranchError } from "./branch-name.js";
 import { githubRepo } from "./github.js";
 import { needsApproval, wtArgv, wtError } from "./worktree.js";
 
@@ -27,15 +28,6 @@ async function git(exec, cwd, args, options = READ, allowed = []) {
   const r = await exec("env", [...env, ...gitArgv(args)], { cwd, timeout });
   if (r.code !== 0 && !allowed.includes(r.code)) throw new Error(gitError(r, args[0]));
   return line(r.stdout);
-}
-
-// Like repo-start's branchError. Herdr loads each mod in its own folder.
-/** @param {unknown} name */
-export function finishBranchError(name) {
-  if (typeof name !== "string" || !/^(feat|fix|refactor|perf|docs|test|build|ci|chore|exp)\/[a-z0-9]+(-[a-z0-9]+){1,4}$/.test(name) || name.split("/")[1].length > 40) {
-    return "Use a branch like fix/keep-query with 2 to 5 lowercase words and a slug of at most 40 characters.";
-  }
-  return null;
 }
 
 // Porcelain v2 gives the index blob IDs but omits those of working files.

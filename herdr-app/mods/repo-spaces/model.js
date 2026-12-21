@@ -1,55 +1,39 @@
 // Discover the sidebar's repositories, places, sessions and child terminals.
 
-/** @import { PaneInfo, Program, SpaceInfo, TerminalSelectionState } from "herdr" */
-/** @typedef {TerminalSelectionState & {address: string, parent?: string, state: string, status?: string, name?: string, title?: string, template?: string, cwd?: string, machine?: string, program?: Program}} Terminal */
-/** @typedef {Map<string, Terminal[]>} Children */
+import { emptySummary, liveTree, reports, stateDetail, tally, topStatus, urgency } from "./live.js";
+import { addSpaceRoot, clean, folderLabel, placeOf, terminalTitle, withoutPlace } from "./place.js";
+export { clean };
+
+/** @import { PaneInfo, Program, SpaceInfo, Status } from "herdr" */
+/** @import { Helper, Summary } from "./live.js" */
+/** @typedef {import("./live.js").Terminal} Terminal */
 /** @typedef {{path: string, machine: string}} Location */
-/** @typedef {{terminal: string, pane: string, space: string, title: string, cwd: string, program: Program, status: string, selected: boolean}} LiveRow */
+/** @typedef {{terminal: string, pane: string, tab: string, space: string, title: string, cwd: string, program: Program, status: Status | null, selected: boolean, detail?: string}} LiveRow */
 /** @typedef {LiveRow & {key: string, branch: string, root: string}} Session */
-/** @typedef {Session & {id: string, kids: Kid[], place?: never}} Entry */
+/** @typedef {Session & {id: string, kids: Kid[], kidStatus: Status | null, place?: never}} Entry */
 /** @typedef {LiveRow & {depth: number, lines: string[], machine: string, place?: Location, key?: never, id?: never, kids?: never}} Kid */
 /** @typedef {Entry | Kid} Row */
-/** @typedef {{id: string, key: string, label: string, path: string, count: number, status: string, selected: boolean}} Container */
+/** @typedef {Summary & {id: string, key: string, label: string, path: string, selected: boolean}} Container */
 /** @typedef {Container & {name: string, places: Place[]}} Group */
 /** @typedef {Container & {machine: string, branch: string, entries: Entry[]}} Place */
 /** @typedef {{group: Group, place?: never} | {place: Place, group?: never}} Item */
 /** @typedef {{key: string, path: string}} Pin */
 /** @typedef {{shown: string, row: string}} Jump */
+/** @typedef {{key: string, row: Row, place: Place, path: string}} WaitingItem */
 /** @typedef {ReturnType<typeof build>} Sidebar */
 /** @typedef {ReturnType<typeof liveAgents>[number]} LiveAgent */
 
-// The shipped agents mod's rule: drops a status glyph or spinner and the
-// separator before a title ("✳ Fix login" is "Fix login").
-/** @param {string} s */
-export const clean = (s) => (s ?? "").replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "").trim();
-
-// A session's title: the agent's terminal title, else its program's name. As in
-// the shipped agents mod, a title that only names the place (a path, user@host)
-// or the terminal does not count.
 /** @param {PaneInfo} p */
 export function sessionTitle(p) {
-  const live = clean(p.title);
-  const path = /^[~/]|^[A-Za-z]:\\/.test((p.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
-  const telling = live && !path && !live.includes("@") && live !== p.terminal;
-  return telling ? live : p.program?.name || "agent";
+  return terminalTitle(p.title, p.terminal) || p.program?.name || "agent";
 }
 
-// Only shorten the displayed title. Remote rows use a space name instead of a folder.
+// Only shorten the displayed title.
 /** @param {string} title @param {Place} place */
 export function sessionLabel(title, place) {
-  for (const name of [place.branch, place.path && !place.machine && place.label]) {
-    if (!name) continue;
-    const suffix = ` | ${name}`;
-    if (title.endsWith(suffix)) return title.slice(0, -suffix.length).trimEnd() || title;
-  }
-  return title;
+  return withoutPlace(title, [place.branch, folderLabel(place)]);
 }
 
-// The states, most urgent first.
-/** @type {Record<string, number>} */
-const RANK = { blocked: 4, done: 3, working: 2, idle: 1 };
-/** @param {string} a @param {string} s */
-const urgent = (a, s) => (RANK[s] ?? 0) > (RANK[a] ?? 0) ? s : a;
 /** @param {Record<string, number>} totals */
 const nonzero = (totals) => Object.entries(totals).filter(([, n]) => n > 0);
 
@@ -64,87 +48,13 @@ export function counts(kids) {
   return nonzero(totals);
 }
 
-// The folder that the first terminal of an unnamed space reads as: the app names
-// the space after that terminal's repo or folder, so it is the first folder of
-// `cwd` below `home` with that name (a repo such as atlas/atlas/models keeps its
-// root), else `cwd` itself (null with none).
-/** @param {string} cwd @param {string} name @param {string} home */
-function rootOf(cwd, name, home) {
-  if (!cwd) return null;
-  const parts = cwd.split("/");
-  const at = parts.indexOf(name, cwd.startsWith(`${home}/`) ? home.split("/").length : 1);
-  return at > 0 ? parts.slice(0, at + 1).join("/") : cwd;
-}
-
-// Check the nearest ancestor first, without scanning the other spaces' roots.
-/** @param {string} cwd @param {Set<string>} roots */
-function knownRoot(cwd, roots) {
-  let dir = cwd;
-  while (!roots.has(dir)) {
-    const slash = dir.lastIndexOf("/");
-    if (slash <= 0) return cwd;
-    dir = dir.slice(0, slash);
-  }
-  return dir;
-}
-
-// A sub-agent's state, as in the shipped agents mod: its pane's when it has one;
-// else its own word, with an error as blocked and done as idle, as it reports to
-// its parent and the parent's done is the news.
-/** @param {Terminal} k @param {PaneInfo} pane */
-function kidStatus(k, pane) {
-  if (pane) return pane.status;
-  return k.status === "error" ? "blocked" : k.status === "done" ? "idle" : k.status ?? null;
-}
-
-// Only hide a kept pane if a visible session reaches it through live children.
-// Set iteration visits new descendants too, even when a child precedes its parent.
-/** @param {Session[]} entries @param {Children} children */
-function nestedTerminals(entries, children) {
-  /** @type {Set<string>} */
-  const nested = new Set();
-  /** @param {string} address */
-  const addKids = (address) => {
-    const kids = children.get(address);
-    if (kids) for (const k of kids) nested.add(k.address);
+/** @param {Helper} child @param {Map<string, string>} spaceOf @returns {Kid} */
+function kidRow({ terminal: k, pane, title, status, lines }, spaceOf) {
+  return {
+    terminal: k.address, pane: pane?.pane ?? null, tab: pane?.tab ?? null, space: pane ? spaceOf.get(pane.tab) ?? null : null,
+    cwd: pane?.cwd || k.cwd, machine: k.machine,
+    title, status, program: pane?.program ?? k.program ?? null, depth: lines.length - 1, selected: false, lines,
   };
-  for (const e of entries) addKids(e.terminal);
-  for (const address of nested) addKids(address);
-  return nested;
-}
-
-// Walk each session's live hc terminals depth first, pushing siblings in
-// reverse order so the first one comes off the stack first. Each row's `lines`
-// are the shipped agents mod's tree lines in front of it: one per level, "├"
-// or "└" for its own (└ for the last sibling), and for each level above, "│"
-// while that ancestor has a later sibling, else "".
-/** @param {string} address @param {Children} children @param {Map<string, PaneInfo>} paneOf @param {Map<string, string>} spaceOf */
-function kidsOf(address, children, paneOf, spaceOf) {
-  /** @type {Kid[]} */
-  const rows = [];
-  if (!children.has(address)) return rows;
-  /** @type {{ k: Terminal, lead: string[], last: boolean }[]} */
-  const stack = [];
-  /** @param {string} parent @param {string[]} lead */
-  const pushKids = (parent, lead) => {
-    const kids = children.get(parent);
-    if (!kids) return;
-    for (let i = kids.length - 1; i >= 0; i--) stack.push({ k: kids[i], lead, last: i === kids.length - 1 });
-  };
-  pushKids(address, []);
-  while (stack.length) {
-    const { k, lead, last } = stack.pop();
-    const pane = paneOf.get(k.address);
-    rows.push({
-      terminal: k.address, pane: pane?.pane ?? null, space: pane ? spaceOf.get(pane.tab) ?? null : null,
-      cwd: pane?.cwd || k.cwd, machine: k.machine,
-      title: k.name || k.template || k.program?.name || k.address,
-      status: kidStatus(k, pane), program: k.program ?? null, depth: lead.length, selected: false,
-      lines: [...lead, last ? "└" : "├"],
-    });
-    pushKids(k.address, [...lead, last ? "" : "│"]);
-  }
-  return rows;
 }
 
 /** @param {{program: Program, status: string}} p */
@@ -157,11 +67,11 @@ const isAgent = (p) => p.program?.agent || Boolean(p.status);
 function entriesOf(s, own, roots, home) {
   const agents = own.filter((p) => p.terminal && isAgent(p));
   const first = own.find((p) => p.terminal) ?? null;
-  const root = s.machine || s.named ? null : rootOf(first?.cwd || s.folder, s.name, home);
-  if (root && root !== home) roots.add(root);
+  const root = addSpaceRoot(s, first, roots, home);
   return (agents.length ? agents : [first]).map((p) => ({
     key: p?.pane ?? s.id,
     space: s.id,
+    tab: p?.tab ?? null,
     pane: p?.pane ?? null,
     terminal: p?.terminal ?? null,
     title: p ? sessionTitle(p) : s.name,
@@ -172,22 +82,6 @@ function entriesOf(s, own, roots, home) {
     cwd: p?.cwd || s.folder || null,
     branch: p ? p.branch ?? null : s.branch ?? null,
   }));
-}
-
-// Where a row goes. A checkout in `src` (<owner>/<repo>/<folder>) goes under its
-// repo; a remote space or one with no folder keeps a place of its own; any other
-// folder uses its branch and root. Only unnamed spaces infer a root from the
-// first terminal's space name or a known root that holds a later terminal.
-/** @param {{cwd: string, root?: string, branch?: string}} e @param {SpaceInfo} s @param {{src: string, home: string, roots: Set<string>}} context */
-function placeOf(e, s, { src, home, roots }) {
-  if (s.machine || !e.cwd) return { key: `id:${s.id}`, label: s.name, path: s.machine ? e.cwd : null, machine: s.machine ?? "" };
-  const parts = e.cwd.startsWith(src) ? e.cwd.slice(src.length).split("/") : [];
-  if (parts[0] && parts[1] && parts[2]) {
-    const repo = `${parts[0]}/${parts[1]}`;
-    return { repo, name: parts[1], key: `repo:${repo}/${parts[2]}`, label: parts[2], path: `${src}${repo}/${parts[2]}`, machine: "" };
-  }
-  const root = s.named ? e.cwd : e.root ?? knownRoot(e.cwd, roots);
-  return { key: `dir:${root}:${e.branch ?? ""}`, label: root === home ? "~" : root.split("/").pop() || root, path: root, machine: "" };
 }
 
 // The pins helper emits the same fields as workbench --list repos.
@@ -222,8 +116,8 @@ export function pinnedRepos(tsv, home) {
 // the shown session is in it. A group's `path` is its main or master checkout,
 // else its first. A pinned repo without sessions uses workbench's path and
 // has no places, so it contributes no open checkout or session.
-/** @param {SpaceInfo[]} sp @param {PaneInfo[]} ps @param {Terminal[]} ts @param {string} home @param {Iterable<string>} [saved] @param {Pin[]} [pins] */
-export function build(sp, ps, ts, home, saved = [], pins = []) {
+/** @param {SpaceInfo[]} sp @param {PaneInfo[]} ps @param {Terminal[]} ts @param {string} home @param {Iterable<string>} [saved] @param {Pin[]} [pins] @param {import("herdr").AgentInfo[]} [agents] */
+export function build(sp, ps, ts, home, saved = [], pins = [], agents = []) {
   const src = `${home}/.local/src/`;
   /** @type {Map<string, string>} */
   const spaceOf = new Map();
@@ -242,17 +136,19 @@ export function build(sp, ps, ts, home, saved = [], pins = []) {
     mine.get(spaceOf.get(p.tab))?.push(p);
     if (p.terminal) paneOf.set(p.terminal, p);
   }
-  /** @type {Children} */
-  const children = new Map();
-  for (const t of ts) {
-    if (!t.parent || t.state !== "live") continue;
-    if (!children.has(t.parent)) children.set(t.parent, []);
-    children.get(t.parent).push(t);
-  }
   /** @type {Set<string>} */
   const roots = new Set();
   const entries = sp.flatMap((s) => entriesOf(s, mine.get(s.id), roots, home));
-  const nested = nestedTerminals(entries, children);
+  const { nested, kidsOf } = liveTree(entries.map((e) => e.terminal), ts, paneOf);
+  const report = reports(agents, ts);
+  /** @param {Row} row @param {Session} parent */
+  const detail = (row, parent) => {
+    const space = byId.get(row.space) ?? byId.get(parent.space);
+    const pane = paneOf.get(row.terminal);
+    const { app, ageText, reason } = report(row.terminal, row.status, !row.pane);
+    const where = [row.place?.machine ?? space.machine, row.cwd || parent.cwd || space.name, "branch" in row ? row.branch : pane?.branch];
+    return [row.title, row.program?.name || pane?.app || app, ...where, stateDetail(row.status, ageText, reason)].filter(Boolean).join(" · ");
+  };
   // A kept child can have a pane without an agent status or a session row.
   const active = sp.find((s) => s.active);
   const tab = active?.tabs?.find((x) => x.active)?.id;
@@ -284,7 +180,7 @@ export function build(sp, ps, ts, home, saved = [], pins = []) {
   /** @param {string} key @param {string} name @param {string} [path] */
   const addGroup = (key, name, path) => {
     /** @type {Group} */
-    const group = { id: `repo-${key}`, key, name, label: name, path, places: [], count: 0, status: null, selected: false };
+    const group = { id: `repo-${key}`, key, name, label: name, path, places: [], ...emptySummary(), selected: false };
     groups.set(key, group);
     itemsOf("").push({ group });
     names.set(name, (names.get(name) ?? 0) + 1);
@@ -292,7 +188,9 @@ export function build(sp, ps, ts, home, saved = [], pins = []) {
   };
   for (const entry of entries) {
     if (nested.has(entry.terminal)) continue;
-    const e = { ...entry, id: `session-${entry.key}`, kids: kidsOf(entry.terminal, children, paneOf, spaceOf) };
+    const kids = kidsOf(entry.terminal).map((k) => kidRow(k, spaceOf));
+    const e = { ...entry, id: `session-${entry.key}`, kids, kidStatus: topStatus(kids) };
+    e.detail = detail(e, e);
     consider(e);
     for (const k of e.kids) {
       consider(k);
@@ -300,13 +198,14 @@ export function build(sp, ps, ts, home, saved = [], pins = []) {
       const space = byId.get(k.space);
       if (space) k.place = placeOf({ cwd: k.cwd || space.folder }, space, { src, home, roots });
       else if (k.cwd) k.place = { path: k.cwd, machine: k.machine ?? byId.get(e.space).machine };
+      k.detail = detail(k, e);
     }
     const at = placeOf(e, byId.get(e.space), { src, home, roots });
     let place = places.get(at.key);
     if (!place) {
       place = {
         id: `place-${at.key}`, key: at.key, label: at.label, branch: null, path: at.path, machine: at.machine,
-        entries: [], count: 0, selected: false, status: null,
+        entries: [], ...emptySummary(), selected: false,
       };
       places.set(at.key, place);
       if (at.repo) (groups.get(at.repo) ?? addGroup(at.repo, at.name)).places.push(place);
@@ -378,29 +277,23 @@ function summarize(items, byId) {
   const open = [];
   /** @type {Record<string, number>} */
   const waiting = { blocked: 0, done: 0 };
-  /** @param {Row} row @param {Place} place */
-  const visit = (row, place) => {
+  /** @param {Row} row @param {Place} place @param {Group} group */
+  const visit = (row, place, group) => {
     rows.push(row);
     if (row.space != null && (byId.get(row.space).machine ?? "") === place.machine) visible.add(row.space);
     if (Object.hasOwn(waiting, row.status)) waiting[row.status]++;
-    place.status = urgent(place.status, row.status);
+    tally(place, row.status, !row.kids);
+    if (group) tally(group, row.status, !row.kids);
     place.selected ||= row.selected;
   };
   for (const { group, place } of items) {
     for (const x of group?.places ?? [place]) {
       if (x.path && !x.machine) open.push(x.path);
-      x.status = null;
-      x.selected = false;
-      x.count = x.entries.length;
       for (const e of x.entries) {
-        visit(e, x);
-        for (const k of e.kids) visit(k, x);
+        visit(e, x, group);
+        for (const k of e.kids) visit(k, x, group);
       }
-      if (group) {
-        group.status = urgent(group.status, x.status);
-        group.selected ||= x.selected;
-        group.count += x.count;
-      }
+      if (group) group.selected ||= x.selected;
     }
   }
   // A worker under a parent on another machine keeps its native space position.
@@ -416,6 +309,40 @@ const idOf = (x) => x.terminal ?? x.key;
 /** @param {Jump} jump @param {Row} shown */
 const stillShown = (jump, shown) => Boolean(jump) && jump.shown === (shown && idOf(shown));
 
+/** @param {Place} place */
+export const placeName = (place) => place.path && !place.machine && place.branch?.replaceAll("/", "-") === place.label ? place.branch : place.label;
+
+// Build just the open list. The live tree already gives depth-first display
+// order, including kept children. Keep the entire route in the key so a move
+// or a replacement in the same pane invalidates an outstanding choice.
+/** @param {Group | Place} scope */
+export function waitingIn(scope) {
+  /** @type {WaitingItem[]} */
+  const items = [];
+  for (const place of "places" in scope ? scope.places : [scope]) {
+    /** @type {Row[]} */
+    const parents = [];
+    for (const entry of place.entries) {
+      for (const row of [entry, ...entry.kids]) {
+        parents.length = "depth" in row ? row.depth + 1 : 0;
+        if (row.status === "blocked" || row.status === "done") {
+          const route = [...parents, row].map((x) => [x.terminal, x.pane, x.tab, x.space, x.cwd, x.place?.machine ?? ("machine" in x && x.machine)]);
+          const key = JSON.stringify([place.key, place.machine, entry.branch, route]);
+          const location = row.place?.path && row.place.path !== place.path ? row.place.path : placeName(place);
+          const path = [location, ...parents.map((x) => x.title)].join(" / ");
+          items.push({ key, row, place, path });
+        }
+        parents.push(row);
+      }
+    }
+  }
+  return items.sort((a, b) => urgency(b.row.status) - urgency(a.row.status));
+}
+
+// Focusing a pane changes the shown row. A preview leaves it where it was.
+/** @param {Row} row @param {Row} shown @returns {Jump} */
+export const waitingJump = (row, shown) => ({ shown: row.pane ? idOf(row) : shown && idOf(shown), row: idOf(row) });
+
 // The session or sub-agent `row` to show next: the first blocked one after the
 // shown one in list order, wrapping, else the first done one. Never the shown
 // one itself; null when no other row waits. Pass the returned `jump` to the
@@ -424,7 +351,6 @@ const stillShown = (jump, shown) => Boolean(jump) && jump.shown === (shown && id
 // call starts after the row that the jump went to.
 /** @param {{rows: Row[], shown: Row}} view @param {Jump} [jump] */
 export function nextWaiting({ rows, shown }, jump = null) {
-  const shownId = shown && idOf(shown);
   const last = stillShown(jump, shown) ? rows.findIndex((x) => idOf(x) === jump.row) : -1;
   const at = last >= 0 ? last : rows.indexOf(shown);
   const count = at < 0 ? rows.length : rows.length - 1;
@@ -435,17 +361,14 @@ export function nextWaiting({ rows, shown }, jump = null) {
     if (x.status === "blocked") { row = x; break; }
     if (x.status === "done") row ??= x;
   }
-  // pane.focus makes a row with a pane the shown one.
-  return { row, jump: row && { shown: row.pane ? idOf(row) : shownId, row: idOf(row) } };
+  return { row, jump: row && waitingJump(row, shown) };
 }
 
-// The terminal of the sub-agent that a collapsed session reveals: the shown
-// sub-agent, else the one that the last waiting `jump` peeked at while the
-// shown row stays the same. null for none.
-/** @param {Row} shown @param {Jump} jump */
-export function revealTarget(shown, jump) {
-  if (shown && !shown.kids) return shown.terminal;
-  return stillShown(jump, shown) ? jump.row : null;
+// A waiting jump can peek at a second child even while a kept child stays shown.
+/** @param {Row} shown @param {Jump} jump @param {Row[]} rows */
+export function revealTarget(shown, jump, rows) {
+  if (stillShown(jump, shown) && rows.some((row) => idOf(row) === jump.row)) return jump.row;
+  return shown && !shown.kids ? shown.terminal : null;
 }
 
 // Whether the session `e` has the sub-agent with the terminal `target`.

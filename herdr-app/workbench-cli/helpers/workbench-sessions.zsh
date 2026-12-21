@@ -8,8 +8,8 @@
 # sessions, in a muted color, so that they do not compete with them;
 # p, only in the tree layout, is a repo folder. The target is the checkout, the
 # herdr pane, the transcript, the Codex thread ID, the agy ID or the repo folder.
-# _workbench_tree gives the tree order. The repos layout only needs that order
-# and the checkout paths. The layout here, for workbench --here, takes any
+# In tree order, the repos layout emits only the first checkout path of each
+# repo, terminated by NUL. The layout here, for workbench --here, takes any
 # folder as src and itself as the one checkout, and lists only the r, x and a
 # rows of sessions in that folder.
 # workbench --list sessions: the saved sessions that workbench --here lists for the current
@@ -104,7 +104,7 @@ _workbench_snapshot() {
   [[ $layout == here ]] && within=${(b)src}
   local -A folder entry custom ai asked checkouts used rank heads notes dot brand
   local -a sessions files picked recent running records bodies kids f g mtime parts order
-  _workbench_dots
+  [[ $layout == repos ]] || _workbench_dots
   if [[ $layout != here ]] && (( ${+commands[jq]} )); then
     sessions=(${(f)"$(_workbench_live "$src")"})
   fi
@@ -270,12 +270,15 @@ _workbench_snapshot() {
     set -- ${${(on)order}#* }
   fi
   # One row for each session: kind, target, status, path under
-  # ~/.local/src, title, folder, account, age.
+  # ~/.local/src, title, folder, account, age. The repos layout stops at the path.
   for r in $sessions; do
     f=("${(@ps:\t:)r}")
-    title=$f[4]
-    [[ -n $f[5] ]] && title=$dot[$f[5]]$title
-    g=(s "$f[1]" "$f[3]" "$f[2]" "$title" "$src/$f[2]" "")
+    g=(s "$f[1]" "$f[3]" "$f[2]")
+    if [[ $layout != repos ]]; then
+      title=$f[4]
+      [[ -n $f[5] ]] && title=$dot[$f[5]]$title
+      g+=("$title" "$src/$f[2]" "")
+    fi
     kids+=("${(pj:\t:)g}")
   done
   for r in ${(On)recent}; do

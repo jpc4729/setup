@@ -81,7 +81,8 @@ _workbench_git() {
 }
 
 # The tree layout of the snapshot, after its checkouts. It reads src, kids,
-# heads and notes and updates used in its caller. It writes records, and
+# heads and notes and updates used in its caller. For the repos layout it
+# writes only the first checkout path of each repo. Otherwise it writes records, and
 # _workbench_view makes the table from them. Each repo comes in order: first the repos
 # with a session that waits for you (blocked or done), then the one with the
 # latest session, then by name; _workbench_view puts the pinned repos above them all.
@@ -98,22 +99,26 @@ _workbench_tree() {
   # Group checkouts and sessions once, using the same NUL separator as the snapshot.
   for d; do
     k=${${d:h}#$src/}
-    names[$d]=${heads[$d]:-${d:t}}
-    [[ ${names[$d]//\//-} == ${d:t} ]] || names[$d]+=" ⚠ ${d:t}"
     if [[ -d $d/.git ]]; then branches[$k]=$d$'\0'$branches[$k]
     else branches[$k]+=$d$'\0'; fi
     repos+=($k)
+    [[ $layout == repos ]] && continue
+    names[$d]=${heads[$d]:-${d:t}}
+    [[ ${names[$d]//\//-} == ${d:t} ]] || names[$d]+=" ⚠ ${d:t}"
   done
   for r in $kids; do
     f=("${(@ps:\t:)r}")
     parts=(${(s:/:)f[4]})
     repo=${(j:/:)parts[1,2]}
-    k=${(j:/:)parts[1,3]}
-    [[ -n $names[$src/$k] ]] || k=$repo
-    groups[$k]+=$r$'\0'
-    repos+=($repo)
+    if [[ $layout != repos ]]; then
+      k=${(j:/:)parts[1,3]}
+      [[ -n $names[$src/$k] ]] || k=$repo
+      groups[$k]+=$r$'\0'
+      repos+=($repo)
+    fi
     [[ $f[1] == s && $f[3] == (blocked|done) ]] || continue
     used[$src/$repo]=0
+    [[ $layout == repos ]] && continue
     for c in $k $repo; do
       [[ $waits[$c] == blocked ]] || waits[$c]=$f[3]
     done
@@ -121,6 +126,10 @@ _workbench_tree() {
   for k in ${(u)repos}; order+=("${used[$src/$k]:-999999} $k")
   for k in ${${(on)order}#* }; do
     ds=(${(0)branches[$k]})
+    if [[ $layout == repos ]]; then
+      print -rN -- "$ds[1]"
+      continue
+    fi
     if (( $#ds == 1 )) && [[ -z $groups[$k] ]]; then
       d=$ds[1]
       _workbench_trow c "$d" r "${k:t}" "$names[$d]" "$notes[$d]" "${d#$src/}" "${d#$src/}" 0 ""
@@ -171,7 +180,7 @@ _workbench_srow() {
 _workbench_list_repos() {
   emulate -L zsh
   local src=$HOME/.local/src dots=$HOME/.dotfiles k r d REPLY
-  local -a dirs f keys reply
+  local -a keys reply
   local -A paths pinned
   _workbench_pins || { print -u2 "workbench: cannot read $REPLY"; return 1; }
   if [[ $1 == pins ]]; then
@@ -186,16 +195,9 @@ _workbench_list_repos() {
       done
     done
   else
-    dirs=("$src"/*/*/*(N/))
-  fi
-  # The first checkout of each repo in the tree is its primary clone, if any.
-  if (( $#dirs )); then
-    for r in ${(0)"$(_workbench_rows "$src" repos "" "" "${dirs[@]}" < /dev/null)"}; do
-      f=("${(@ps:\t:)r}")
-      [[ $f[1] == c ]] || continue
-      k=${${f[2]#$src/}:h}
-      [[ -z $paths[$k] ]] || continue
-      paths[$k]=$f[2]
+    for d in ${(0)"$(_workbench_rows "$src" repos "" "" "$src"/*/*/*(N/) < /dev/null)"}; do
+      k=${${d#$src/}:h}
+      paths[$k]=$d
       keys+=($k)
     done
   fi

@@ -33,13 +33,6 @@ export function worktreeList(stdout) {
   return list;
 }
 
-// The submodule names in the records of `git config -z --get-regexp
-// '^submodule\..*\.path$'` ("key\nvalue", each ended by NUL), so names and
-// paths may hold spaces. repo-start's branches.js has a copy: keep them in step.
-/** @param {string} stdout */
-export const submoduleNames = (stdout) => stdout.split("\0").filter(Boolean)
-  .map((record) => record.slice("submodule.".length, record.indexOf("\n") - ".path".length));
-
 // A branch or remote name that git could hold and no command reads as an
 // option, as `git check-ref-format` allows it.
 /** @param {unknown} name */

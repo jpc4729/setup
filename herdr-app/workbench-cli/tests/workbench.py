@@ -318,7 +318,6 @@ def test_accounts(home, env, direct):
 def test_list_pins(home, env, direct, installed):
     """The Spaces sidebar reads existing pins without querying any sessions."""
     pins = home / "state/workbench/pins"
-    pins.parent.mkdir(parents=True)
     src = home / ".local/src"
     main = src / "acme/api/main"
     (main / ".git").mkdir(parents=True)
@@ -329,6 +328,8 @@ def test_list_pins(home, env, direct, installed):
     (src.parent / "outside/main").mkdir(parents=True)
     tools = home / "bin"
     tools.mkdir()
+    for name in ("workbench-data.zsh", "workbench-discovery.zsh"):
+        (tools / name).symlink_to(HELPERS / name)
     for tool in ("codex", "agy", "herdr"):
         stub = tools / tool
         stub.write_text('#!/bin/sh\necho "$0" >> "$WORKBENCH_TEST_LOG"\n')
@@ -341,18 +342,21 @@ def test_list_pins(home, env, direct, installed):
         "PATH": f"{tools}:{env['PATH']}",
     }
 
-    def listed(**kwargs):
-        helper = installed.parent / "workbench-data.zsh"
-        return direct("-f", helper, "pins", env=env, command="zsh", **kwargs)
+    def data(*args, **kwargs):
+        return direct("-f", tools / "workbench-data.zsh", *args, env=env, command="zsh", **kwargs)
 
-    assert listed() == []
+    assert data("pins") == []
+    assert data("pin", "acme/api") == [["acme/api"]]
+    assert data("unpin", "acme/api") == []
+    assert data("pins") == []
+    pins.unlink()
     pins.symlink_to("missing")
     error = f"cannot read {pins}"
-    assert listed(error=error) == []
+    assert data("pins", error=error) == []
     assert direct("--list", "repos", command=installed, env=env, error=error) == []
     pins.unlink()
     pins.write_text("acme/other\nacme/gone\n../outside\nacme/api\nacme/other\n")
-    assert listed() == [
+    assert data("pins") == [
         ["acme/other", "other", str(other / "feat2"), "1"],
         ["acme/api", "api", str(main), "1"],
     ]
@@ -365,8 +369,52 @@ def test_list_pins(home, env, direct, installed):
     git.write_text("#!/bin/sh\necho git@github.com:acme/dotfiles.git\n")
     git.chmod(0o755)
     pins.write_text("acme/dotfiles\n")
-    assert listed() == [["acme/dotfiles", "dotfiles", str(dots), "1"]]
+    assert data("pins") == [["acme/dotfiles", "dotfiles", str(dots), "1"]]
     assert not Path(env["WORKBENCH_TEST_LOG"]).exists()
+
+
+def test_list_repos(home, env, direct, installed, fake_tool):
+    """List pins, waiting repos and recent repos in tree order, with one checkout each."""
+    owner = home / ".local/src/acme"
+    for name in (
+        "api/main/.git", "api/feature", "web/main", "pinned/main", "zoo/main",
+        "alpha/feat2", "alpha/feat10", "tools/a", "tools/z",
+    ):
+        (owner / name).mkdir(parents=True)
+    pins = home / ".local/state/workbench/pins"
+    pins.parent.mkdir(parents=True)
+    pins.write_text("acme/pinned\n")
+    feature = owner / "api/feature"
+    project = home / ".claude/projects" / re.sub(r"[^a-zA-Z0-9]", "-", str(feature))
+    saved = project / "feature.jsonl"
+    transcript(saved, feature, "Newer than the primary clone")
+    earlier = time.time() - 300
+    os.utime(saved, (earlier, earlier))
+    tools = home / "bin"
+    tools.mkdir()
+    for tool in ("codex", "herdr"):
+        (tools / tool).symlink_to(fake_tool)
+    agents = [
+        {"cwd": str(owner / "zoo/main"), "agent_status": "blocked"},
+        {"cwd": str(owner / "web"), "agent_status": "done"},
+        {"cwd": str(owner / "alpha/feat10"), "agent_status": "working"},
+        {"cwd": str(owner / "gone"), "agent_status": "blocked"},
+    ]
+    env = {
+        **env,
+        "HOME": str(home),
+        "PATH": f"{tools}:{env['PATH']}",
+        "WORKBENCH_TEST_CWD": str(owner / "tools/z"),
+        "WORKBENCH_TEST_AGENTS": json.dumps({"result": {"agents": agents}}),
+    }
+    assert direct("--list", "repos", env=env, command=installed) == [
+        ["acme/pinned", "pinned", str(owner / "pinned/main"), "1"],
+        ["acme/web", "web", str(owner / "web/main"), "0"],
+        ["acme/zoo", "zoo", str(owner / "zoo/main"), "0"],
+        ["acme/tools", "tools", str(owner / "tools/z"), "0"],
+        ["acme/api", "api", str(owner / "api/main"), "0"],
+        ["acme/alpha", "alpha", str(owner / "alpha/feat2"), "0"],
+    ]
 
 
 def test_startup(env):
@@ -618,6 +666,7 @@ def test(root):
     ], listed
     assert direct("--list", "profiles", "--high")[0][6] == "1"
     assert direct("--list", "repos") == []
+    test_list_repos(root / "downloads/repos", env, direct, installed, fake_tool)
     test_list_pins(root / "downloads/pins", env, direct, installed)
 
     def data(*args, **kwargs):

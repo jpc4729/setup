@@ -27,8 +27,6 @@ export function paletteHint(win, width, key) {
 const ICON = { blocked: "×", working: "◐", done: "✓", idle: "○" };
 /** @param {string} s */
 export const icon = (s) => ICON[s] ?? "·";
-/** @param {Palette} t @param {string} s */
-export const tone = (t, s) => t[s] ?? t.unknown;
 
 // The count chip's parts, outgoing then incoming, such as ["↑1", "↓3"]; none
 // for no upstream, a deleted one, a detached HEAD or a folder that is not a repo.
@@ -44,13 +42,13 @@ export function countParts(git) {
 const RAIL_BELOW = 200;
 const INLINE_FROM = 300;
 
-// The sidebar's look at `width` px: `rail`, numbers only, and `inline`,
+// The sidebar's look at `width` px: `rail`, numbered spaces, and `inline`,
 // whether a hovered row shows its inline actions.
 /** @param {number} width */
 export const sidebarLayout = (width) => ({ rail: width < RAIL_BELOW, inline: width >= INLINE_FROM });
 
-// A row's lanes, left to right: indent, disclosure, state, logo, label,
-// secondary, status, inline actions and "…". The inline actions of each row
+// A row's lanes, left to right: indent, disclosure, icon, label,
+// secondary, Git, inline actions, summary, dot and "…". The inline actions of each row
 // kind, at most 2. A place without a folder ("space") has nothing to start.
 /** @type {Record<RowKind, string[]>} */
 const INLINE = {
@@ -60,21 +58,21 @@ const INLINE = {
 // These always show "…"; a session, sub-agent or saved session shows it on hover.
 const CONTAINERS = new Set(["repo", "pinned", "checkout", "folder", "remote"]);
 // The status lane's parts in order: the ▲ alert, the ↑n ↓m counts, the
-// changes dot, a folded row's summary and a session's sub-agent chip.
-const STATUS = ["alert", "counts", "changes", "summary", "herd"];
+// edits pencil and a session's sub-agent chip.
+const STATUS = ["alert", "counts", "changes", "herd"];
 
 // What a row of `kind` shows: `status`, the parts of its status lane among
 // `parts` (the ones it has), in order; `actions`, its inline actions; and
 // `more`, whether it shows "…". At rest a row shows its status. On hover,
-// when the sidebar is `inline`, its inline actions take the status lane's
-// place, except for the alert. "…" also shows while the row has the keyboard
+// when the sidebar is `inline`, its inline actions replace the Git counts
+// and pencil. "…" also shows while the row has the keyboard
 // (`focused`), as on hover, and while its menu is open, as the menu draws from it.
 /** @param {RowKind} kind @param {{inline?: boolean, hovered?: boolean, focused?: boolean, menuOpen?: boolean, parts?: string[]}} options */
 export function rowLanes(kind, { inline = false, hovered = false, focused = false, menuOpen = false, parts = [] }) {
   const actions = hovered && inline ? INLINE[kind] : [];
   const has = new Set(parts);
   return {
-    status: STATUS.filter((part) => has.has(part) && (part === "alert" || !actions.length)),
+    status: STATUS.filter((part) => has.has(part) && (!actions.length || (part !== "counts" && part !== "changes"))),
     actions,
     more: CONTAINERS.has(kind) || ((hovered || focused || menuOpen) && kind !== "space"),
   };
@@ -95,7 +93,7 @@ export function placeKind(x, git) {
 /** @param {Place} x @param {Git} git */
 export const factsPath = (x, git) => (git === null ? null : x.path);
 
-// Every row's menu draws from its "…" at this width.
+// Compact row menus have no Git caption or status hints.
 export const MENU_WIDTH = 260;
 
 // The header's rightmost button centers on the rows' "…" column, which every
@@ -105,34 +103,34 @@ export const MENU_WIDTH = 260;
 export const HEADER_RIGHT = 13;
 
 /** @param {string} name */
-const chrome = (name) => `mods/workspace-chrome/${name}.svg`;
+export const chromeIcon = (name) => `mods/workspace-chrome/${name}.svg`;
 /** @param {string} name */
-const own = (name) => `mods/repo-spaces/${name}.svg`;
-export const HISTORY_ICON = own("history");
+export const spacesIcon = (name) => `mods/repo-spaces/icons/${name}.svg`;
+export const HISTORY_ICON = spacesIcon("history");
 
 // The menus of the rows, by kind: [id, label, icon] each, null for a
 // separator. The sidebar adds each item's action.
 /** @param {{pinned: boolean}} options @returns {MenuOption[]} */
 export const repoMenu = ({ pinned }) => [
-  ["new", "New session in a checkout…", chrome("plus")],
-  ["worktree", "New worktree…", own("git-branch-plus")],
-  ["cleanup", "Clean up merged…", own("trash-2")],
+  ["new", "New session in a checkout…", chromeIcon("plus")],
+  ["worktree", "New worktree…", spacesIcon("git-branch-plus")],
+  ["cleanup", "Clean up merged…", spacesIcon("trash-2")],
   null,
-  ["fetch", "Fetch all remotes", own("refresh-cw")],
+  ["fetch", "Fetch all remotes", spacesIcon("refresh-cw")],
   null,
-  ["copy-path", "Copy repo path", own("copy")],
+  ["copy-path", "Copy repo path", spacesIcon("copy")],
   null,
-  ["pin", pinned ? "Unpin repo" : "Pin repo", chrome(pinned ? "pin-off" : "pin")],
+  ["pin", pinned ? "Unpin repo" : "Pin repo", chromeIcon(pinned ? "pin-off" : "pin")],
   null,
-  ["settings", "Open git settings…", chrome("settings")],
+  ["settings", "Open git settings…", chromeIcon("settings")],
 ];
 
 /** @param {{machine: string}} options @returns {MenuOption[]} */
 export const remoteMenu = ({ machine }) => [
-  ["new", "New or saved session…", chrome("plus")],
-  ["terminal", `Terminal on ${machine}`, chrome("terminal")],
+  ["new", "New or saved session…", chromeIcon("plus")],
+  ["terminal", `Terminal on ${machine}`, chromeIcon("terminal")],
   null,
-  ["copy-path", "Copy path", own("copy")],
+  ["copy-path", "Copy path", spacesIcon("copy")],
 ];
 
 /** @param {string} key @param {string} label @param {string} icon @returns {MenuOption} */
@@ -141,28 +139,28 @@ const option = (key, label, icon) => [key, label, icon];
 // `kids`, how many sub-agents the session has; `herdOpen`, whether they show.
 /** @param {{kids: number, herdOpen: boolean}} options @returns {MenuOption[]} */
 export const sessionMenu = ({ kids, herdOpen }) => [
-  ["show", "Show", chrome("square")],
-  ["rename", "Rename space…", chrome("square-pen")],
-  ...(kids ? [option("herd", herdOpen ? "Hide sub-agents" : "Show sub-agents", chrome("layers"))] : []),
+  ["show", "Show", chromeIcon("square")],
+  ["rename", "Rename space…", chromeIcon("square-pen")],
+  ...(kids ? [option("herd", herdOpen ? "Hide sub-agents" : "Show sub-agents", chromeIcon("layers"))] : []),
   null,
-  ["close", "Close space", chrome("x")],
+  ["close", "Close space", chromeIcon("x")],
 ];
 
 // A `kept` sub-agent has a pane, which "Send back" removes, as in the shipped menu mod.
 /** @param {{kept: boolean}} options @returns {MenuOption[]} */
 export const kidMenu = ({ kept }) => [
-  ["show", "Show", chrome("square")],
-  ["peek", "Peek", own("eye")],
-  ...(kept ? [option("park", "Send back to parent", own("undo-2"))] : []),
+  ["show", "Show", chromeIcon("square")],
+  ["peek", "Peek", spacesIcon("eye")],
+  ...(kept ? [option("park", "Send back to parent", spacesIcon("undo-2"))] : []),
 ];
 
 // Only Claude sessions continue in another profile.
 /** @param {{claude: boolean}} options @returns {MenuOption[]} */
 export const savedMenu = ({ claude }) => [
   ["resume", "Resume in a new space", HISTORY_ICON],
-  ...(claude ? [option("continue", "Continue in another profile…", own("users"))] : []),
+  ...(claude ? [option("continue", "Continue in another profile…", spacesIcon("users"))] : []),
   null,
-  ["copy-id", "Copy session ID", own("copy")],
+  ["copy-id", "Copy session ID", spacesIcon("copy")],
 ];
 
 // The git actions' labels, one per action: the checkout menu shows them, the
@@ -184,36 +182,36 @@ export const linkedWorktree = (git) => Boolean(git?.gitDir && git.common && git.
 export function checkoutMenu(git, pr) {
   /** @type {MenuOption[]} */
   const start = [
-    ["new", "New session…", chrome("plus")],
-    ["terminal", "Terminal here", chrome("terminal")],
+    ["new", "New session…", chromeIcon("plus")],
+    ["terminal", "Terminal here", chromeIcon("terminal")],
     ["saved", "Saved sessions", HISTORY_ICON],
   ];
   /** @type {MenuOption[]} */
   const clipboard = [
-    ["copy-path", "Copy path", own("copy")],
-    ["copy-name", "Copy name", own("copy")],
+    ["copy-path", "Copy path", spacesIcon("copy")],
+    ["copy-name", "Copy name", spacesIcon("copy")],
   ];
   if (!git) return [...start, null, ...clipboard];
   return [
     ...start,
     null,
-    ["finish", "Commit changes…", chrome("git-branch")],
-    ["code", "Open in VS Code", chrome("folder")],
-    ...(pr ? [option("pr", "View PR on GitHub", chrome("git-compare"))] : []),
-    ["fetch", GIT_LABEL.fetch, own("refresh-cw")],
-    ["pull", GIT_LABEL.pull, own("circle-arrow-down")],
-    ["push", GIT_LABEL.push, own("circle-arrow-up")],
-    ["sync", GIT_LABEL.sync, own("arrow-down-up")],
+    ["finish", "Commit changes…", chromeIcon("git-branch")],
+    ["code", "Open in VS Code", chromeIcon("folder")],
+    ...(pr ? [option("pr", "View PR on GitHub", chromeIcon("git-compare"))] : []),
+    ["fetch", GIT_LABEL.fetch, spacesIcon("refresh-cw")],
+    ["pull", GIT_LABEL.pull, spacesIcon("circle-arrow-down")],
+    ["push", GIT_LABEL.push, spacesIcon("circle-arrow-up")],
+    ["sync", GIT_LABEL.sync, spacesIcon("arrow-down-up")],
     null,
-    ["stash", GIT_LABEL.stash, chrome("archive")],
-    ["pop", GIT_LABEL.pop, own("archive-restore")],
-    ...(git.conflict ? [option("abort", `Abort ${git.conflict.op}`, own("undo-2"))] : []),
+    ["stash", GIT_LABEL.stash, chromeIcon("archive")],
+    ["pop", GIT_LABEL.pop, spacesIcon("archive-restore")],
+    ...(git.conflict ? [option("abort", `Abort ${git.conflict.op}`, spacesIcon("undo-2"))] : []),
     null,
     ...clipboard,
     null,
-    ["output", "Show git output", chrome("file-text")],
-    ["settings", "Open git settings…", chrome("settings")],
-    ...(linkedWorktree(git) ? [null, option("remove", "Remove worktree…", own("trash-2"))] : []),
+    ["output", "Show git output", chromeIcon("file-text")],
+    ["settings", "Open git settings…", chromeIcon("settings")],
+    ...(linkedWorktree(git) ? [null, option("remove", "Remove worktree…", spacesIcon("trash-2"))] : []),
   ];
 }
 
@@ -255,12 +253,10 @@ export function menuRows(items) {
   });
 }
 
-// The status parts of a local checkout with `git`, its gitState with
-// `dirty`: the alert when `alert`, else the counts when it has any, then the
-// changes dot while its tracked files have changes.
+// Show the warning beside the counts and the pencil for tracked changes.
 /** @param {Git} git @param {boolean} alert */
 export const checkoutParts = (git, alert) =>
-  [...(alert ? ["alert"] : countParts(git).length ? ["counts"] : []), ...(git.dirty ? ["changes"] : [])];
+  [...(alert ? ["alert"] : []), ...(countParts(git).length ? ["counts"] : []), ...(git.dirty ? ["changes"] : [])];
 
 /** @param {unknown} error */
 export function errorText(error) {
@@ -272,7 +268,7 @@ export function errorText(error) {
 export const capital = (s) => s[0].toUpperCase() + s.slice(1);
 
 // Herdr draws a warning toast with the gray working dot: this icon marks it.
-const WARNING_ICON = own("toast-warning");
+const WARNING_ICON = spacesIcon("toast-warning");
 
 // The toast `n`, as notify takes it, with the warning icon when it is a warning.
 /** @param {Toast} n */
@@ -301,7 +297,7 @@ export function countTip(git) {
 /** @param {Place} x @param {boolean} local @param {{number: number}} [pr] */
 export function placeTip(x, local, pr) {
   const where = x.path ?? x.label;
-  if (!local) return where;
+  if (!local) return x.machine ? [`${x.machine} · ${x.label}`, x.path].filter(Boolean).join("\n") : where;
   return [...(x.branch && x.branch !== x.label ? [x.branch] : []), where, ...(pr ? [`PR #${pr.number}`] : []), "Hold to copy path"].join("\n");
 }
 

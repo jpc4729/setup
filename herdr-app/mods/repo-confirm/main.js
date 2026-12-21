@@ -26,8 +26,7 @@ export default class RepoConfirm extends View {
     run(p.command.name, p.command.args ?? {});
   }
 
-  /** @param {Context} cx */
-  render(cx) {
+  render() {
     const t = /** @type {Record<string, Color>} */ (theme());
     const { title, detail, lines, verb, destructive } = confirmView(props());
     const primary = primaryColors(t, destructive);

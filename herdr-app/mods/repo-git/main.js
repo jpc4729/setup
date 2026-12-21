@@ -354,8 +354,7 @@ export default class RepoGit extends View {
       .when(!INTERVALS.includes(minutes), (el) => el.child(div().text_size(12).text_color(t.muted).child(`Every ${minutes} min, set outside this window`)));
   }
 
-  /** @param {Theme} t */
-  footer(t) {
+  footer() {
     if (this.scope !== "repo") return "Writes to your global Git configuration.";
     const shared = this.checkouts === 1 ? "its only checkout" : `all ${this.checkouts} checkouts`;
     return `Writes to ${tilde(this.commonDir)}/config, shared by ${shared} of ${this.repo}.`;
@@ -384,7 +383,7 @@ export default class RepoGit extends View {
       .child(this.field(t, view, "autofetch", "Auto-fetch", (off) => this.switchControl(t, "autofetch", "Fetch in the background", view.autofetch.value === true, off,
         "Only while Herdr is visible. Updates counts; never changes files.")))
       .child(this.field(t, view, "minutes", "Fetch every", (off) => this.intervalControl(t, view, off)))
-      .child(div().pt(18).text_size(12).text_color(t.dim).child(this.footer(t)));
+      .child(div().pt(18).text_size(12).text_color(t.dim).child(this.footer()));
   }
 
   /** @param {Theme} t @param {LogEntry} e @param {number} i @param {number} now */

@@ -1,3 +1,5 @@
+import { finishBranchError } from "./branch-name.js";
+
 /**
  * @typedef {{
  *   command: { name: string }, overlay: string, expires: number, path: string, branch: string,
@@ -6,16 +8,6 @@
  *   upstream: string | null, remote: string | null, target: string | null, pushBlock: string | null, prBlock: string | null
  * }} ReviewProps
  */
-
-// Herdr loads each mod separately. The test checks that the two copies
-// of this rule in the review and in repo-spaces/finish.js stay identical.
-/** @param {string} name */
-export function finishBranchError(name) {
-  if (typeof name !== "string" || !/^(feat|fix|refactor|perf|docs|test|build|ci|chore|exp)\/[a-z0-9]+(-[a-z0-9]+){1,4}$/.test(name) || name.split("/")[1].length > 40) {
-    return "Use a branch like fix/keep-query with 2 to 5 lowercase words and a slug of at most 40 characters.";
-  }
-  return null;
-}
 
 /** @param {number} n */
 export const files = (n) => `${n} ${n === 1 ? "file" : "files"}`;

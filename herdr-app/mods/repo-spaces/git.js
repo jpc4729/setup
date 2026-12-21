@@ -1054,7 +1054,7 @@ export class GitEngine {
     // A live terminal can have neither a pane nor a parent in a shown space.
     if (!agents.length) {
       for (const t of terminalList()) {
-        if (t.machine || t.state !== "live" || !["working", "blocked"].includes(t.status)) continue;
+        if (t.machine || t.state !== "live" || (t.status !== "working" && t.status !== "blocked")) continue;
         if (t.cwd === path || t.cwd?.startsWith(path + "/")) {
           agents.push({ path, cwd: t.cwd, status: t.status, title: t.title || t.address });
         }

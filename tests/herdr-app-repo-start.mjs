@@ -10,8 +10,8 @@ import {
   claudeHome, repos, withPins, expandHome, choices, loadingText, failedText,
 } from "../herdr-app/mods/repo-start/model.js";
 import {
-  checkouts, remoteBranches, localBranches, upstreams, worktreeFacts, pullRequests, stateHint, branchFacts, actionHints,
-  submoduleNames, pruneCandidates, mergedWithChanges, mergedCount, newWorktreeArgs, branchError,
+  checkouts, branchList, worktreeFacts, pullRequests, stateHint, branchFacts, actionHints,
+  pruneCandidates, mergedWithChanges, mergedCount, newWorktreeArgs, branchError,
 } from "../herdr-app/mods/repo-start/branches.js";
 import {
   sessionsAt, busyIn, gitLine, sessionsLine, submoduleText, tildePath, lossOf, lossText, worktreeRequest, cleanupRows, cleanupRequest,
@@ -19,7 +19,6 @@ import {
 // The engine's own checks of a request, to hold the popup to the contract.
 import { worktreeRequestError, seenChanged, removeArgs, cleanupRemovals, remoteDeleteBlock, submoduleLoss } from "../herdr-app/mods/repo-spaces/worktree.js";
 import { icon } from "../herdr-app/mods/repo-spaces/menus.js";
-import { finishBranchError } from "../herdr-app/mods/repo-spaces/finish.js";
 
 const src = "/Users/me/.local/src/";
 let cases = 0;
@@ -38,19 +37,22 @@ test("the popup opens at the step requested by each sidebar button", () => {
   assert.equal(firstStep({ step: "continue", folder }), "continue");
 });
 
-test("Start and Spaces agree on branch types, word counts and the 40-character slug limit", () => {
+test("Start explains which part of a new branch name needs to change", () => {
   const valid = [
     ...["feat", "fix", "refactor", "perf", "docs", "test", "build", "ci", "chore", "exp"].map((type) => `${type}/a-b`),
     "fix/eng-142-token-refresh-now", "feat/a-" + "b".repeat(38),
   ];
-  const invalid = [
-    null, 42, "", "a-b", "other/a-b", "fix/a/b", "fix/a-B", "fix/a_b", "fix/a--b", "fix/a-b-",
-    "fix/a", "feat/a-b-c-d-e-f", "feat/a-" + "b".repeat(39),
-  ];
-  for (const check of [branchError, finishBranchError]) {
-    for (const branch of valid) assert.equal(check(branch), null, branch);
-    for (const branch of invalid) assert.ok(check(branch), String(branch));
+  for (const branch of valid) assert.equal(branchError(branch), null, branch);
+  for (const branch of [null, 42, ["fix/a-b"], "", "a-b", "fix/a/b"]) {
+    assert.equal(branchError(branch), "Use <type>/<slug> with one /");
   }
+  assert.equal(branchError("other/a-b"), "Type is one of feat, fix, refactor, perf, docs, test, build, ci, chore, exp");
+  for (const branch of ["fix/a-B", "fix/a_b", "fix/a--b", "fix/a-b-"]) {
+    assert.equal(branchError(branch), "Slug is lowercase kebab-case");
+  }
+  assert.equal(branchError("fix/a"), "Slug has 2 to 5 words");
+  assert.equal(branchError("feat/a-b-c-d-e-f"), "Slug has 2 to 5 words");
+  assert.equal(branchError("feat/a-" + "b".repeat(39)), "Slug has at most 40 characters");
 });
 
 test("git checkouts keep their order and open state, skipping prunable worktrees", () => {
@@ -78,14 +80,14 @@ test("branch search keeps checkouts first and distinguishes remotes with the sam
     ...["feat/login", "feat-login", "trunk", "parked", "shadow", "ambiguous", "-y", "@", "{{branch}}", "fix/a/b"].map((b) => `refs/remotes/origin/${b}`),
     "refs/remotes/team/fork/fix/a/b",
   ].join("\n");
-  const remote = remoteBranches(local, refs, "origin\nteam\nteam/fork\n", `${src}jpc/atlas`);
-  const byCase = (ignoreCase) => remoteBranches(local, "refs/remotes/origin/feat-Login", "origin", `${src}jpc/atlas`, ignoreCase);
+  const list = branchList(local, refs, "origin\nteam\nteam/fork\n", `${src}jpc/atlas`);
+  const byCase = (ignoreCase) => branchList(local, "refs/remotes/origin/feat-Login", "origin", `${src}jpc/atlas`, ignoreCase).remote;
   assert.deepEqual(byCase(true), []);
   assert.deepEqual(byCase(false), [{ branch: "feat-Login", base: "origin/feat-Login", remote: "origin" }]);
   const origin = { remote: { branch: "fix/a/b", base: "origin/fix/a/b", remote: "origin" } };
   const fork = { remote: { branch: "fix/a/b", base: "team/fork/fix/a/b", remote: "team/fork" } };
-  const list = { local, branches: [], remote };
-  assert.deepEqual(choices("checkouts", list), [{ checkout }, origin, fork, { action: "branch" }]);
+  const existing = ["parked", "origin/shadow", "release", "web/v2", "fix/a/c"].map((branch) => ({ branch: { branch, existing: true } }));
+  assert.deepEqual(choices("checkouts", list), [{ checkout }, ...existing, origin, fork, { action: "branch" }]);
   assert.deepEqual(choices("checkouts", list, "fork fab"), [fork, { action: "branch" }, { action: "create", name: "fork fab" }]);
   assert.deepEqual(choices("checkouts", list, "missing"), [{ action: "branch" }, { action: "create", name: "missing" }]);
   assert.deepEqual(choices("checkouts", { local, remote: [], warning: "git failed" }), [{ checkout }, { action: "branch" }]);
@@ -103,11 +105,11 @@ test("a local branch without a checkout shows once, under Local branches, tracke
     { path: `${src}jpc/atlas`, branch: "main", primary: true },
     { path: `${src}jpc/atlas/feat-taken`, branch: null },
   ];
-  const branches = localBranches(local, refs, `${src}jpc/atlas`);
+  const { branches, remote } = branchList(local, refs, "origin\nother\n", `${src}jpc/atlas`);
   assert.deepEqual(branches, [{ branch: "topic", existing: true }, { branch: "feat/solo", existing: true }]);
-  assert.deepEqual(remoteBranches(local, refs, "origin\nother\n", `${src}jpc/atlas`), []);
+  assert.deepEqual(remote, []);
   const differentCase = refs.replace("refs/heads/topic", "refs/heads/Topic");
-  assert.deepEqual(remoteBranches([], differentCase, "origin\nother", `${src}jpc/atlas`, true), []);
+  assert.deepEqual(branchList([], differentCase, "origin\nother", `${src}jpc/atlas`, true).remote, []);
   assert.deepEqual(newWorktreeArgs(branches[0], "work").slice(2, 7), ["wt", "switch", "topic", "--no-cd", "-x"]);
 });
 
@@ -158,7 +160,8 @@ test("git gives each local branch its remote, a gone upstream and the commits no
     "refs/heads/solo\t\t\t", "refs/heads/stacked\t\trefs/heads/main\t[ahead 1]",
     "refs/remotes/origin/main\t\t\t",
   ].join("\n");
-  assert.deepEqual([...upstreams(refs, "origin\nteam\nteam/fork\n")], [
+  const { upstreams } = branchList([], refs, "origin\nteam\nteam/fork\n", `${src}jpc/atlas`);
+  assert.deepEqual([...upstreams], [
     ["feat/x", { remote: "team/fork", head: "feat/x", gone: false, ahead: 3 }],
     ["gone", { remote: "origin", head: "gone", gone: true, ahead: 0 }],
   ]);
@@ -617,8 +620,6 @@ test("a remove that loses submodule commits on no remote asks first, names them,
   const [, unmergedDelete] = removal(rowsOf({ facts: nested }));
   const both = lossText(unmergedDelete, lossOf(unmergedDelete, nested), nested);
   assert.equal(both.title, "Delete 6 commits not in main and lose 3 commits in 2 submodules?");
-  // git config -z gives "key\nvalue" records, so a name may hold a space.
-  assert.deepEqual(submoduleNames("submodule.lib.path\nlib\0submodule.my mod.path\nsrc/my mod\0"), ["lib", "my mod"]);
 });
 
 test("Delete origin/<branch> shows only when the engine runs it: no open PR, and the remote head in main or a merged or closed PR ended there", () => {
@@ -778,9 +779,20 @@ async function testAsync(name, fn) {
 
 // The app provides these modules to main.js: commands run for real in
 // `app.env`, the zoom and home are the test's, and runs and toasts go to
-// `app`. The rest is never called here.
+// `app`. Keep the elements and handlers that the branch list gives GPUI.
 const app = { env: process.env, zoom: 1, home: "/Users/me", runs: [], notes: [] };
+const elements = new Map();
+const div = () => new Proxy({}, {
+  get: (node, key, self) => key in node ? node[key] : (arg, fn) => {
+    if (key === "when" && arg) return fn(self);
+    if (key === "id") elements.set(arg, node);
+    if (key.startsWith("on_")) node[key] = fn ?? arg;
+    return self;
+  },
+});
 globalThis.herdrStandIn = {
+  div, h_flex: div, v_flex: div, svg: div,
+  v_virtual_list: (id, count, sizes, key, draw) => Object.assign(div().id(id), { count, sizes, key, draw }),
   run: (command, args) => { app.runs.push([command, args]); },
   notify: (n) => { app.notes.push(n); },
   closeOverlay: () => {},
@@ -799,8 +811,8 @@ globalThis.herdrStandIn = {
 const host = `
   ${Object.keys(globalThis.herdrStandIn).map((name) => `export const ${name} = (...a) => globalThis.herdrStandIn.${name}(...a);`).join("\n")}
   export class View {}
-  export const div = null, svg = null, image = null, v_flex = null, h_flex = null, InputState = null, Input = null, ScrollHandle = null,
-    v_virtual_list = null, VirtualListScrollHandle = null, Scrollbar = null, theme = null, knownAgents = null, checking = null;
+  export const image = null, InputState = null, Input = null, ScrollHandle = null,
+    VirtualListScrollHandle = null, Scrollbar = { vertical: div }, theme = null, knownAgents = null, checking = null;
 `;
 // The cx of a popup's tasks; settle waits until each has ended.
 function context() {
@@ -844,6 +856,82 @@ await testAsync("the PR preview asks for the head repository and ignores a fork'
 });
 // A popup without init, with only the state that `state` sets.
 const popup = (state) => Object.assign(Object.create(RepoStart.prototype), { open: [], sessions: [], busy: [], hovered: null, ...state });
+
+test("cursor and hover reuse branch sizes until filtering replaces the rows and their click handlers", () => {
+  const checkouts = { local: [{ branch: "main", path: "/r", primary: true }], branches: [{ branch: "topic" }], remote: [] };
+  const scrolls = [];
+  let query = "";
+  const view = popup({
+    step: "checkouts", at: 0, repo: { key: "jpc/a" }, lists: { checkouts }, hints: {}, trail: [], failures: {},
+    filters: { checkouts: { value: () => query, blur() {} } }, branchInput: { blur() {} }, handle: { focus() {} },
+    branchScroll: { scroll_to_item: (i) => scrolls.push(i), offset: () => ({ y: 55 }) },
+  });
+  const cx = { notify() {}, stop_propagation() {}, spawn() {} };
+  view.updateChoices();
+  view.list({});
+  const first = elements.get("rs-branches");
+  const pinned = elements.get("rs-a:branch");
+  assert.deepEqual(first.sizes, [24, 31, 24, 31]);
+  assert.equal(first.key(3), "b:topic");
+  elements.get("rs-branch-area").on_mouse_move({ local_position: { y: 25 } }, cx);
+  assert.equal(view.hovered, 1);
+  view.list({});
+  const hovered = elements.get("rs-branches");
+  assert.equal(hovered.sizes, first.sizes);
+  hovered.draw({ start: 2, end: hovered.count });
+  assert.ok(elements.has("actions-b:topic"));
+  view.onKey({ key: "down" }, cx);
+  view.list({});
+  assert.equal(elements.get("rs-branches").sizes, first.sizes);
+  view.onKey({ key: "down" }, cx);
+  view.list({});
+  assert.deepEqual(scrolls, [1, 3], "the pinned action needs no scroll");
+  query = "top";
+  view.syncFilter();
+  view.list({});
+  const filtered = elements.get("rs-branches");
+  assert.deepEqual(filtered.sizes, [24, 31]);
+  assert.equal(filtered.key(1), "b:topic");
+  assert.deepEqual(scrolls, [1, 3, 1]);
+  first.on_item_click("b:topic", cx);
+  first.on_item_secondary_click("b:topic", {}, cx);
+  pinned.on_click({}, cx);
+  assert.equal(view.step, "checkouts");
+  elements.get("rs-branch-area").on_mouse_down({ local_position: { x: 390 }, bounds: { width: 400 } });
+  filtered.on_item_click("b:topic", cx);
+  assert.equal(view.step, "actions");
+  assert.deepEqual(view.subject, { path: null, branch: "topic" });
+});
+
+await testAsync("branch discovery parses refs and remote names once and excludes case-insensitive collisions in git order", async () => {
+  class Output extends String {
+    reads = 0;
+    split(separator) { this.reads++; return super.split(separator); }
+  }
+  const refs = new Output([
+    "refs/remotes/team/fork/z", "refs/remotes/origin/TRACKED", "refs/remotes/origin/feat/work",
+    "refs/remotes/origin/Release", "refs/remotes/origin/solo/x", "refs/remotes/origin/a",
+    "refs/remotes/origin/v1", "refs/remotes/origin/alias\trefs/remotes/origin/a",
+    "refs/heads/MAIN\t\trefs/remotes/origin/tracked\t[ahead 1]", "refs/heads/Solo",
+    "refs/heads/release/v2", "refs/heads/feat-WORK", "refs/tags/Origin/V1",
+  ].join("\n"));
+  const names = new Output("origin\nteam\nteam/fork\n");
+  const output = {
+    worktree: `worktree /r\nbranch refs/heads/main\n\nworktree ${src}jpc/a/FEAT-work\ndetached\n`,
+    "for-each-ref": refs, remote: names, config: "true\n",
+  };
+  const { exec } = globalThis.herdrStandIn;
+  globalThis.herdrStandIn.exec = async (_command, args) => ({ code: 0, stdout: output[args[2]] });
+  try {
+    const list = await branchesOf({ key: "jpc/a", path: "/r" });
+    assert.deepEqual(list.branches.map((b) => b.branch), ["Solo", "release/v2"]);
+    assert.deepEqual(list.remote.map((r) => [r.remote, r.branch]), [["team/fork", "z"], ["origin", "a"]]);
+    assert.deepEqual(list.upstreams.get("MAIN"), { remote: "origin", head: "tracked", gone: false, ahead: 1 });
+    assert.deepEqual([refs.reads, names.reads], [1, 1]);
+  } finally {
+    globalThis.herdrStandIn.exec = exec;
+  }
+});
 
 test("PR actions pin the reviewed GitHub repository instead of relying on GH_REPO", () => {
   const commands = [];
@@ -957,11 +1045,11 @@ await withRepo("the removal confirmation identifies every unpushed submodule com
   assert.equal(worktreeRequestError(request), null);
   const { exec } = globalThis.herdrStandIn;
   try {
-    for (const probe of ["rev-parse", "ls-tree"]) {
+    for (const probe of ["rev-parse", "ls-tree", "rev-list"]) {
       globalThis.herdrStandIn.exec = (cmd, args, opts) => args.some((arg) => arg.endsWith("/modules/lib")) && args.includes(probe)
         ? Promise.resolve({ code: 128, stdout: "", stderr: "I/O error" })
         : exec(cmd, args, opts);
-      await assert.rejects(actionFacts(a, { path: a }), /couldn't check submodule lib/);
+      await assert.rejects(actionFacts(a, { path: a }), { message: "couldn't check submodule lib: I/O error" });
     }
   } finally {
     globalThis.herdrStandIn.exec = exec;
@@ -991,7 +1079,7 @@ await withRepo("a merged branch whose worktree folder is gone is a branch with n
   assert.deepEqual(read.candidates.map((c) => [c.branch, c.path, c.status, c.submodules]), [["feat/gone", null, null, []]]);
   const listed = checkouts(git(a, "worktree", "list", "--porcelain"));
   const refs = git(a, "for-each-ref", "--format=%(refname)%09%(symref)%09%(upstream)%09%(upstream:track)", "refs/heads");
-  assert.deepEqual(localBranches(listed, refs, dir), [{ branch: "feat/gone", existing: true }]);
+  assert.deepEqual(branchList(listed, refs, "", dir).branches, [{ branch: "feat/gone", existing: true }]);
 });
 
 await testAsync("a second Enter or click before the popup closes starts, sends or opens nothing more", async () => {

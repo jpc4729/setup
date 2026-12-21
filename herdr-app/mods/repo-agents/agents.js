@@ -1,96 +1,62 @@
 // Herdr 0.1.21's mods/sheet-side/agents.js, changed: "Grouped by checkout"
 // (checkoutGroups in model.js) takes the place of "Grouped by space", and the
-// agent order and the rail follow its rows. A row has repo-spaces' lanes: the
-// state glyph (glyph), the logo, the name without its checkout's branch or
-// folder, then in Priority and Pinned the checkout, and the time in its state
-// (rowText in model.js); each row is a tab stop (focus.js).
-import { div, image, svg } from "gpui-kit";
+// agent order and the rail follow its rows. State icons and dots match
+// repo-spaces. Each row is a tab stop (focus.js).
+import { div, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
-import { agents, terminals, panes, focused, spaces, hc, home, run, shared, setAgentOrder, window, layoutOptions } from "herdr";
-import { checkoutGroups, checkoutsOf, rowText, enteredAt, stateWords, icon, tone } from "./model.js";
+import { agents, terminals, panes, focused, spaces, machines, hc, home, run, shared, setAgentOrder, window, layoutOptions } from "herdr";
+import { agentTree, checkoutGroups, checkoutsOf, rowText, stateWords } from "./model.js";
+import { readyRows, reports, stateDetail, topStatus, urgency } from "./live.js";
+import { terminalTitle } from "./place.js";
+import { dot, logo, machineRows, number, stateIcon, symbol, total } from "./status.js";
 import { RowFocus, RING } from "./focus.js";
 
 /** @import { ClickEvent, Context } from "gpui-kit" */
-/** @import { AgentInfo, PaneInfo, Program, Status, TerminalSelectionState } from "herdr" */
-/** @import { Checkout, Group, Palette } from "./model.js" */
-/** @typedef {TerminalSelectionState & { address: string, parent?: string, state: string, labels?: Record<string, string>, name?: string, template?: string, program?: Program, status: Status | "error" }} Terminal */
-/** @typedef {{ terminal: Terminal, status: Status, lines: string[] }} Helper */
-/** @typedef {{ label: string, detail: string | null, key: string }} Label */
+/** @import { AgentInfo, PaneInfo, SpaceInfo, Status } from "herdr" */
+/** @import { Helper, Terminal } from "./live.js" */
+/** @import { Group, Item, Palette } from "./model.js" */
 /** @typedef {{ pinned: boolean, accepted: boolean, visible: boolean }} PinRequest */
 /** @typedef {{ s?: Status, status?: Status, at: number }} Change */
 
-const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
-/** @param {Status | null} status */
-const urgency = status => rank[status] ?? 0;
-/** @param {Status[]} statuses @returns {Status | null} */
-const mostUrgent = statuses => statuses.reduce((top, next) => urgency(next) > urgency(top) ? next : top, null);
 export const groupedByCheckout = () => shared("agents.sort") === "grouped";
 
-// Keep the same title rules as the shipped Agents list.
-/** @param {string} s */
-const clean = s => (s ?? "").replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "").trim();
-
-/** @param {AgentInfo[]} list */
-function labelsFor(list) {
+/** @param {AgentInfo[]} list @param {SpaceInfo[]} sp @param {PaneInfo[]} ps */
+function labelsFor(list, sp, ps) {
   /** @type {Map<string, PaneInfo>} */
   const leads = new Map();
-  for (const pane of panes()) {
+  for (const pane of ps) {
     if (!pane.terminal) continue;
     const lead = leads.get(pane.tab);
     if (!lead || (!lead.program?.agent && (pane.program?.agent || (!lead.focused && pane.focused)))) leads.set(pane.tab, pane);
   }
-  const tabs = new Map(spaces().flatMap(s => s.tabs).map(tab => [tab.id, tab]));
+  const tabs = new Map(sp.flatMap(s => s.tabs).map(tab => [tab.id, tab]));
   /** @type {Map<string, number>} */
   const counts = new Map();
   for (const a of list) counts.set(a.tab, (counts.get(a.tab) ?? 0) + 1);
-  /** @type {Map<string, Label>} */
+  /** @type {Map<string, string>} */
   const labels = new Map();
-  /** @type {Map<string, number>} */
-  const seen = new Map();
   for (const a of list) {
     const tab = tabs.get(a.tab);
     const many = counts.get(a.tab) > 1;
     const pane = leads.get(a.tab);
     const lead = many ? a : pane;
     const program = lead?.program?.name;
-    const live = clean(lead?.title);
-    const path = /^[~/]|^[A-Za-z]:\\/.test((lead?.title ?? "").replace(/^[^\p{L}\p{N}~/]+/u, ""));
-    const telling = live && live !== (many ? a.address : pane?.terminal) && live !== program && !path && !live.includes("@") && live.toLowerCase() !== lead?.program?.key;
+    const live = terminalTitle(lead?.title, many ? a.address : pane?.terminal);
+    const telling = live && live !== program && live.toLowerCase() !== lead?.program?.key;
     const label = tab ? ((tab.name === program || !tab.named || many) && telling ? live : tab.name) : a.title || a.program?.name || "";
-    const detail = /^\d+$/.test(label) ? null : label;
-    const key = JSON.stringify([a.space_name, detail]);
-    seen.set(key, (seen.get(key) ?? 0) + 1);
-    labels.set(a.address, { label, detail, key });
-  }
-  for (const entry of labels.values()) {
-    if (entry.detail === null && seen.get(entry.key) > 1) entry.detail = entry.label;
+    labels.set(a.address, label);
   }
   return labels;
 }
 
-/** @param {number} ms */
-function age(ms) {
-  const minutes = Math.floor(ms / 60000);
-  if (minutes < 1) return "<1m";
-  if (minutes < 60) return `${minutes}m`;
-  const hours = Math.floor(minutes / 60);
-  return hours < 24 ? `${hours}h` : `${Math.floor(hours / 24)}d`;
-}
+/** @param {string} address */
+const machine = (address) => address.includes("/") ? address.split("/")[0] : null;
 
-/** @param {Program} program @param {number} size @param {Palette} t */
-function appIcon(program, size, t) {
-  if (!program?.icon) return null;
-  return program.tint
-    ? svg(program.icon).size(size).flex_none().text_color(t.foreground)
-    : image(program.icon).size(size).flex_none();
-}
+/** @param {string} address @param {string} [parent] */
+const rowId = (address, parent) => parent ? `helper-${parent}-${address}` : `agent-${address}`;
 
-// repo-spaces' state glyph in its 12 px lane.
-/** @param {Palette} t @param {Status} status */
-const glyph = (t, status) => div().flex_none().w(12).text_color(tone(t, status)).child(icon(status));
-// A blank of the logo's width keeps titles in line, as in repo-spaces.
-/** @param {Program} program @param {Palette} t */
-const logo = (program, t) => appIcon(program, 13, t) ?? div().w(13).flex_none();
+/** @param {boolean} open */
+const chevron = (open) => svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none();
 
 // Agent address -> helpers folded (true) or shown (false), as the person last chose. Read fresh
 // each time: several copies of this mod share the store, and none may write over another's click.
@@ -118,6 +84,8 @@ export class AgentList {
     /** @type {Set<string>} */
     this.restoringPins = new Set();
     this.focus = new RowFocus();
+    /** @type {Map<string, string>} */
+    this.agentRows = new Map();
     try {
       /** @type {Record<string, Change>} */
       this.changed = JSON.parse(localStorage.getItem("agents.changed") ?? "{}");
@@ -159,6 +127,25 @@ export class AgentList {
   togglePin(agent, cx) {
     const request = this.pendingPins.get(agent.address);
     this.writePin(agent.address, !(request?.visible ? request.pinned : agent.pinned), cx);
+  }
+
+  /** @param {string} address @param {boolean} over @param {Context} cx */
+  hoverPin(address, over, cx) {
+    if (over) this.hovered = address;
+    else if (this.hovered === address) this.hovered = null;
+    cx.notify();
+  }
+
+  /** @param {Palette} t @param {AgentInfo} a */
+  pinButton(t, a) {
+    return div().id(`pin-${a.address}`).w(18).p(2).rounded(4).flex_none().text_color(t.dim).cursor_pointer()
+      .hover(s => s.bg(t.hover).text_color(t.foreground))
+      .tooltip(a.pinned ? "Unpin" : "Pin to the top")
+      .on_click((_e, cx) => {
+        cx.stop_propagation();
+        this.togglePin(a, cx);
+      })
+      .child(svg(`mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`).size(13));
   }
 
   /** @param {string} address @param {boolean} pinned @param {Context} cx */
@@ -217,75 +204,64 @@ export class AgentList {
       }
     }
     // A fold outlives its agent only as long as the agent's age record does.
-    if (this.persist) {
-      const choices = helperChoices();
-      const stale = Object.keys(choices).filter(a => !addresses.has(a) && !(a in this.changed));
-      if (stale.length) { for (const a of stale) delete choices[a]; saveHelperChoices(choices); }
-    }
-    if (this.persist) localStorage.setItem("agents.changed", JSON.stringify(this.changed));
+    if (!this.persist) return;
+    const choices = helperChoices();
+    const stale = Object.keys(choices).filter(a => !addresses.has(a) && !(a in this.changed));
+    if (stale.length) { for (const a of stale) delete choices[a]; saveHelperChoices(choices); }
+    localStorage.setItem("agents.changed", JSON.stringify(this.changed));
+    return choices;
   }
 
   /**
    * @param {Palette} t
-   * @param {AgentInfo} a
-   * @param {Label} title
-   * @param {Helper[]} members
-   * @param {number} now
+   * @param {Item} item
+   * @param {string} label
+   * @param {boolean} rail
    * @param {boolean} byPriority
    * @param {boolean} folded
    * @param {boolean} forced
-   * @param {Checkout} place
    */
-  row(t, a, { label }, members, now, byPriority, folded, forced, place) {
+  row(t, { agent: a, kids: members, state }, label, rail, byPriority, folded, forced) {
     /** @param {ClickEvent} _e @param {Context} cx */
     const toggle = (_e, cx) => {
       cx.stop_propagation();
       saveHelperChoices({ ...helperChoices(), [a.address]: !folded });
       cx.notify();
     };
-    const duration = age(now - enteredAt(a.since, this.changed[a.address].at));
-    const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
-    const text = rowText({ label, programName: a.program?.name, status: a.status, ageText: duration, place, grouped: !byPriority && !a.pinned, pinned: a.pinned });
-    const helperStatus = mostUrgent(members.map(kid => kid.status));
-    const id = `agent-${a.address}`;
+    const { app, ageText, reason } = this.report(a.address, a.status);
+    const text = rowText({ label, programName: app, status: a.status, ageText, reason, place: this.places.get(a.address), grouped: !byPriority && !a.pinned, pinned: a.pinned });
+    const helperStatus = topStatus(members);
+    const children = members.length ? `${total(members.length, "sub-agent")} · ${stateDetail(helperStatus)}` : null;
+    const tip = [text.tip, machine(a.address), this.paths.get(a.address), children].filter(Boolean).join("\n");
+    const id = rowId(a.address);
     const show = () => run("pane.focus", { pane: a.pane });
-    const row = h_flex().id(id).h(26).px(8 - RING).gap(6).rounded(6).flex_none().items_center().text_size(12)
-      .role("button").accessibility_label(text.said)
+    const row = h_flex().id(id).h(26).gap(5).rounded(7).flex_none().items_center().text_size(12)
+      .role("button").accessibility_label(tip).tooltip(tip)
       .when(a.focused, el => el.bg(t.selected))
-      .hover(s => s.bg(t.hover)).cursor_pointer()
-      .tooltip(text.tip)
-      .on_hover((over, cx) => {
-        if (over) this.hovered = a.address;
-        else if (this.hovered === a.address) this.hovered = null;
-        cx.notify();
-      })
-      .on_click(show)
-      .child(glyph(t, a.status))
-      .child(div().id(`agent-icon-${a.address}`).flex_none().child(logo(a.program, t))
+      .when(!a.focused, el => el.hover(s => s.bg(t.hover))).cursor_pointer()
+      .on_click(show);
+    if (rail) {
+      row.gap(2).child(stateIcon(state)).child(logo(a.program, t.muted, 12)).child(dot(state));
+      return h_flex().flex_none().justify_center().child(this.focus.focusable(row, id, { activate: show }, t, tip));
+    }
+    row.pl(8 - RING).pr(2 - RING)
+      .on_hover((over, cx) => this.hoverPin(a.address, over, cx))
+      .child(div().id(`agent-icon-${a.address}`).flex_none().child(stateIcon(a.status))
         .when(members.length > 0 && !forced, el => el.on_click(toggle)))
+      .child(logo(a.program, t.muted))
       .child(h_flex().flex_1().min_w(0).items_center().gap(6)
         .child(div().min_w(0).truncate().text_color(a.status === "idle" && !a.focused ? t.muted : t.foreground).child(text.title))
         .when(Boolean(text.secondary), el => el.child(div().min_w(0).max_w(120).truncate().text_color(t.dim).child(text.secondary))))
-      .when(Boolean(machine), el => el.child(div().text_size(10).text_color(t.dim).child(machine)))
-      .when(members.length > 0, el => el.child(h_flex().id(`helper-fold-${a.address}`).gap(2).flex_none().items_center()
-        .text_size(11.5).text_color(folded ? t[helperStatus] ?? t.dim : t.dim)
-        .when(!forced, btn => btn.h(18).px(3).rounded(4).cursor_pointer()
+      .when(members.length > 0, el => el.child(h_flex().id(`helper-fold-${a.address}`).gap(3).flex_none().items_center()
+        .text_color(t.foreground).bg("#FFFFFF0D").h(19).px(4).rounded(5)
+        .when(!forced, btn => btn.cursor_pointer()
           .hover(s => s.bg(t.hover).text_color(t.foreground))
-          .on_click(toggle).tooltip(folded ? "Show helpers" : "Hide helpers"))
-        .child(svg(`mods/workspace-chrome/chevron-${folded ? "right" : "down"}.svg`).size(11))
-        .when(folded, btn => btn.child(String(members.length)))))
-      .when(this.hovered === a.address, el => el.child(
-        div().id(`pin-${a.address}`).p(2).rounded(4).flex_none().text_color(t.dim).cursor_pointer()
-          .hover(s => s.bg(t.hover).text_color(t.foreground))
-          .tooltip(a.pinned ? "Unpin" : "Pin to the top")
-          .on_click((_e, cx) => {
-            cx.stop_propagation();
-            this.togglePin(a, cx);
-          })
-          .child(svg(`mods/workspace-chrome/${a.pinned ? "pin-off" : "pin"}.svg`).size(13))))
-      .when(this.hovered !== a.address, el => el.child(div().flex_none().text_size(11.5)
-        .text_color(a.status === "blocked" || a.status === "done" ? t[a.status] : t.dim).child(duration)));
-    return this.focus.focusable(row, id, { activate: show }, t);
+          .on_click(toggle))
+        .tooltip(forced ? children : `${folded ? "Show" : "Hide"} ${children}`)
+        .child(stateIcon(helperStatus)).child(number(members.length)).child(chevron(!folded))))
+      .child(dot(a.status))
+      .child(this.hovered === a.address ? this.pinButton(t, a) : div().w(18).flex_none());
+    return this.focus.focusable(row, id, { activate: show }, t, tip);
   }
 
   /**
@@ -293,32 +269,39 @@ export class AgentList {
    * @param {string} parent
    * @param {Helper} helper
    * @param {string | null} shown
-   * @param {Map<string, Status>} listed
+   * @param {AgentInfo} pinned
    */
-  subRow(t, parent, { terminal: k, status, lines }, shown, listed) {
-    const id = `helper-${parent}-${k.address}`;
-    const name = k.name || k.template || k.program?.name || k.address;
-    const show = () => run(listed.has(k.address) ? "pane.focus" : "terminal.peek", { terminal: k.address });
-    // As repo-spaces' kidRow: the first tree line under the parent's glyph, and each level 18 px.
-    const row = h_flex().id(id).h(26).pl(11 - RING).pr(8 - RING).gap(6).rounded(6).flex_none().items_center().text_size(11.5)
-      .role("button").accessibility_label(`${name}, ${stateWords(status).toLowerCase()}`)
-      .when(k.address === shown, el => el.bg(t.selected)).hover(s => s.bg(t.hover)).cursor_pointer()
+  subRow(t, parent, { terminal: k, pane, title: name, status, lines }, shown, pinned) {
+    const id = rowId(k.address, parent);
+    const { app, ageText, reason } = this.report(k.address, status, !pane);
+    const where = pane?.cwd || k.cwd || this.paths.get(parent) || this.places.get(parent)?.label;
+    const tip = [name, pane?.program?.name || app, machine(k.address), where, pane?.branch, stateDetail(status, ageText, reason)].filter(Boolean).join(" · ");
+    const show = () => run(pane ? "pane.focus" : "terminal.peek", { terminal: k.address });
+    // As in Spaces, limit the visible tree lines so the state and pin always fit.
+    const row = h_flex().id(id).h(26).pl(11 - RING).pr(2 - RING).gap(5).rounded(7).flex_none().items_center().text_size(11.5)
+      .role("button").tooltip(tip).accessibility_label(tip)
+      .when(k.address === shown, el => el.bg(t.selected)).when(k.address !== shown, el => el.hover(s => s.bg(t.hover))).cursor_pointer()
       .on_click(show)
-      .children(lines.map((line, i) => div().self_start().mt(-4).w(9).h(17).flex_none()
-        .when(i < lines.length - 1, el => el.mr(3))
+      .children(lines.slice(-3).map((line, i, visible) => div().self_start().mt(-4).w(9).h(17).flex_none()
+        .when(i < visible.length - 1, el => el.mr(3))
         .when(Boolean(line), el => el.border_l(1.5).border_color(t.input))
         .when(line === "└" || line === "├", el => el.border_b(1.5).rounded_bl(6))))
-      .child(glyph(t, status))
-      .child(logo(k.program, t))
-      .child(div().flex_1().min_w(0).truncate().text_color(k.address === shown ? t.foreground : t.muted).child(name));
-    return this.focus.focusable(row, id, { activate: show }, t);
+      .child(stateIcon(status))
+      .child(logo(pane?.program ?? k.program, t.muted))
+      .child(div().flex_1().min_w(0).truncate().text_color(k.address === shown ? t.foreground : t.muted).child(name))
+      .child(dot(status))
+      .when(Boolean(pinned), el => el.on_hover((over, cx) => this.hoverPin(k.address, over, cx)))
+      .child(pinned && this.hovered === k.address ? this.pinButton(t, pinned) : div().w(18).flex_none());
+    return this.focus.focusable(row, id, { activate: show }, t, tip);
   }
 
   /** @param {Palette} t @param {boolean} rail */
   rows(t, rail) {
     const all = /** @type {Terminal[]} */ (terminals());
-    if (this.persist) this.restorePins(all);
-    const list = agents().map(agent => {
+    const ready = readyRows(machines(), spaces(), panes(), all, agents());
+    if (this.persist) this.restorePins(ready.terminals);
+    const unavailable = machineRows(ready.offline, rail, t);
+    const list = ready.agents.map(agent => {
       const request = this.pendingPins.get(agent.address);
       if (!request?.visible) return agent;
       if (request.accepted && agent.pinned === request.pinned) {
@@ -327,30 +310,13 @@ export class AgentList {
       }
       return { ...agent, pinned: request.pinned };
     });
-    const listed = new Map(list.map(a => [a.address, a.status]));
-    /** @type {Map<string, Terminal[]>} */
-    const families = new Map();
-    for (const k of all) {
-      if (!k.parent || k.state !== "live") continue;
-      if (!families.has(k.parent)) families.set(k.parent, []);
-      families.get(k.parent).push(k);
-    }
-    /** @param {string} parent @param {string[]} lead @returns {Helper[]} */
-    const tree = (parent, lead = []) => {
-      const members = families.get(parent) ?? [];
-      return members.flatMap((k, i) => {
-        const last = i === members.length - 1;
-        const status = listed.get(k.address) ?? (k.status === "error" ? "blocked" : k.status === "done" ? "idle" : k.status);
-        return [{ terminal: k, status, lines: [...lead, last ? "└" : "├"] }, ...tree(k.address, [...lead, last ? "" : "│"])];
-      });
-    };
-    const helpers = new Map(list.map(a => [a.address, tree(a.address)]));
-    const nested = new Set([...helpers.values()].flatMap(ks => ks.map(k => k.terminal.address)));
-    /** @param {AgentInfo} a */
-    const status = a => mostUrgent([a.status, ...helpers.get(a.address).map(k => k.status === "done" ? "idle" : k.status)]);
+    const ps = ready.panes;
+    this.paths = new Map(ps.map((p) => [p.terminal, p.cwd]));
+    this.report = reports(list, ready.terminals);
+    const { items: top, summary } = agentTree(list, ps, ready.terminals, rail);
+    this.summary = summary;
     const now = Date.now();
-    this.track(list, now);
-    const top = list.filter(a => rail || a.pinned || !nested.has(a.address)).map(a => ({ agent: a, state: status(a) }));
+    let choices = this.track(list, now);
     const byPriority = !groupedByCheckout();
     if (byPriority) top.sort((a, b) => urgency(b.state) - urgency(a.state)
       || this.changed[b.agent.address].at - this.changed[a.agent.address].at
@@ -359,19 +325,26 @@ export class AgentList {
     const rest = top.filter(item => !item.agent.pinned);
 
     // agent.next and agent.prev follow the rows as shown, so take the order after grouping.
-    const places = checkoutsOf(list, spaces(), panes(), home());
+    const places = checkoutsOf(list, ready.spaces, ps, home());
+    this.places = places;
     const checkouts = byPriority ? [] : checkoutGroups(rest, places);
     const ordered = [...pinned, ...(byPriority ? rest : checkouts.flatMap(({ members }) => members))];
-    setAgentOrder(ordered.map(({ agent }) => agent.address));
-    // A fixed cell centered in the rail: the rail is wider where window buttons sit above it.
-    if (rail) return ordered.map(({ agent: a }, i) => h_flex().flex_none().justify_center().child(h_flex().id(`agent-${a.address}`).w(36).h(26).px(1).gap(3)
-      .rounded(6).flex_none().items_center().when(a.focused, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
-      .tooltip(`${a.space_name} · ${a.tab_name}`).on_click(() => run("pane.focus", { pane: a.pane }))
-      .child(h_flex().flex_1().min_w(0).justify_end().child(appIcon(a.program, 15, t) ?? div().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1))))
-      .child(glyph(t, a.status))));
-
-    const titles = labelsFor(ordered.map(({ agent }) => agent));
+    // Kept agents remain navigation targets under their parent. On the rail
+    // each already has a row of its own. Raw children have no agent pane.
+    this.agentRows.clear();
+    for (const { agent, kids } of ordered) {
+      this.agentRows.set(agent.address, rowId(agent.address));
+      if (rail) continue;
+      for (const { terminal } of kids) {
+        if (places.has(terminal.address)) this.agentRows.set(terminal.address, rowId(terminal.address, agent.address));
+      }
+    }
+    setAgentOrder([...this.agentRows.keys()]);
+    const titles = labelsFor(list, ready.spaces, ps);
+    if (rail) return [...ordered.map(item =>
+      this.row(t, item, titles.get(item.agent.address), true, byPriority, true, false)), ...unavailable];
     const shown = focused()?.agent;
+    const pinnedByAddress = new Map(list.filter(a => a.pinned).map(a => [a.address, a]));
     /** @type {Group[]} */
     const groups = pinned.length ? [{ id: "pinned", label: "Pinned", members: pinned }] : [];
     if (!byPriority) groups.push(...checkouts);
@@ -381,34 +354,47 @@ export class AgentList {
       if (groups.at(-1)?.id === id) groups.at(-1).members.push(item);
       else groups.push({ id, label: stateWords(section), members: [item], state: section });
     }
-    return groups.flatMap(({ id, label, members, state }) => {
+    /** @type {boolean} */
+    let foldByDefault;
+    const grouped = groups.flatMap(({ id, label, members, state, isCheckout }) => {
       const idle = state === "idle";
       const open = idle ? this.idleOpen : !this.folded.has(id);
-      const top = mostUrgent(members.map(({ agent }) => agent.status));
-      const header = h_flex().id(`agent-section-${id}`).mt(4).h(26).px(8).gap(7).flex_none().items_center().text_size(11.5)
-        .text_color(idle ? t.muted : t[state] ?? t.dim).child(div().font_medium().truncate().child(label))
-        .when(byPriority || !open, el => el.child(div().text_color(t.dim).child(String(members.length))))
-        .rounded(7).hover(s => s.bg(t.hover)).cursor_pointer()
-        .on_click((_e, cx) => {
-          if (idle) {
-            this.idleOpen = !open;
-            if (this.persist) localStorage.setItem("idle.open", String(this.idleOpen));
-          } else if (open) this.folded.add(id);
-          else this.folded.delete(id);
-          cx.notify();
-        })
-        .child(div().flex_1())
-        .when(!open && !byPriority && top && top !== "idle", el => el.child(glyph(t, top)))
-        .when(!open || idle, el => el.child(svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(13).text_color(t.dim)));
-      const choices = helperChoices();
-      return [header, ...(open ? members.flatMap(({ agent: a }) => {
-        const kids = helpers.get(a.address);
+      const top = topStatus(members.map(({ state }) => ({ status: state })));
+      const count = members.reduce((sum, m) => sum + m.kids.length, 0);
+      const tip = [label, total(members.length, "session"), total(count, "sub-agent"), stateDetail(top)].join(" · ");
+      const key = `agent-section-${id}`;
+      /** @param {Context} cx */
+      const toggle = (cx) => {
+        if (idle) {
+          this.idleOpen = !open;
+          if (this.persist) localStorage.setItem("idle.open", String(this.idleOpen));
+        } else if (open) this.folded.add(id);
+        else this.folded.delete(id);
+        cx.notify();
+      };
+      const selected = !open && members.some(({ agent, kids }) => agent.focused || kids.some((k) => k.terminal.address === shown));
+      const header = h_flex().id(key).mt(4).h(26).pl(6 - RING).pr(2 - RING).gap(5).flex_none().items_center().text_size(12)
+        .role("button").tooltip(tip).accessibility_label(tip).text_color(t.foreground)
+        .rounded(7).when(selected, el => el.bg(t.selected)).when(!selected, el => el.hover(s => s.bg(t.hover))).cursor_pointer()
+        .on_click((_e, cx) => toggle(cx))
+        .child(chevron(open).text_color(t.muted))
+        .when(!state, el => el.child(symbol(isCheckout ? "git-branch" : "folder").text_color("#A3A5A7")))
+        .child(div().flex_1().min_w(0).font_medium().truncate().child(label))
+        .when(!open, el => el.child(stateIcon(top)).child(number(members.length)).child(dot(top)).child(div().w(18).flex_none()));
+      this.focus.focusable(header, key, { activate: toggle, fold: (folded, cx) => { if (folded === open) toggle(cx); } }, t, tip);
+      return [header, ...(open ? members.flatMap(item => {
+        const { agent: a, kids } = item;
         const forced = kids.some(k => k.status === "blocked");
         // Until the person chooses, the layout's option decides; a helper that needs you always shows.
-        const folded = (choices[a.address] ?? layoutOptions().helpers === "folded") && !forced;
-        return [this.row(t, a, titles.get(a.address), kids, now, byPriority, folded, forced, places.get(a.address)),
-          ...(folded ? [] : kids.map(k => this.subRow(t, a.address, k, shown, listed)))];
+        let folded = false;
+        if (kids.length && !forced) {
+          choices ??= helperChoices();
+          folded = choices[a.address] ?? (foldByDefault ??= layoutOptions().helpers === "folded");
+        }
+        return [this.row(t, item, titles.get(a.address), false, byPriority, folded, forced),
+          ...(folded ? [] : kids.map(k => this.subRow(t, a.address, k, shown, pinnedByAddress.get(k.terminal.address))))];
       }) : [])];
     });
+    return [...grouped, ...unavailable];
   }
 }

@@ -1,7 +1,8 @@
 // Stateless controls for the full sidebar and compact rail.
 import { div, svg, image } from "gpui-kit";
 import { h_flex, v_flex, Button, Scrollbar } from "gpui-base";
-import { run, settings } from "herdr";
+import { run } from "herdr";
+import { popupSize } from "./popup.js";
 import { counts, placeName } from "./model.js";
 import { chromeIcon, countTip, spacesIcon } from "./menus.js";
 import { stateDetail, statusOrder, urgency } from "./live.js";
@@ -86,13 +87,6 @@ export const alertButton = (id, tip, open, t) =>
     .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
     .on_click((_e, cx) => { cx.stop_propagation(); open(); })
     .child(svg(spacesIcon("triangle-alert")).size(12));
-
-// Leave 8 px at each window edge, in the same logical units as the popup.
-/** @param {number} preferredWidth */
-export function popupSize(preferredWidth) {
-  const { width, height } = window.viewport_size(), zoom = Number(settings().zoom) || 1;
-  return { width: Math.min(preferredWidth, Math.max(0, width / zoom - 16)), height: Math.max(0, height / zoom - 16) };
-}
 
 // In a height-limited popup the built-in scrollbar can report the viewport
 // as the full content height. A separate bar tracks the actual rows.

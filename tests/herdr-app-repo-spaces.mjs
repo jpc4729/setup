@@ -76,8 +76,9 @@ test("the windowed Mac sidebar shows the palette shortcut outside the rail", () 
   assert.equal(paletteHint({ ...win, fullscreen: true }, 400), null);
 });
 
-test("Start and Finish link to the Git rules in Spaces", () => {
-  for (const file of ["repo-start/github.js", "repo-start/branch-name.js", "repo-start/submodules.js", "repo-finish/branch-name.js"]) {
+test("the desktop dialogs and Start link to the shared modules in Spaces", () => {
+  for (const file of ["repo-start/github.js", "repo-start/branch-name.js", "repo-start/submodules.js", "repo-start/popup.js",
+    "repo-finish/branch-name.js", "repo-finish/popup.js", "accounts/popup.js", "repo-confirm/popup.js", "repo-git/popup.js"]) {
     const link = new URL(`../herdr-app/mods/${file}`, import.meta.url);
     assert.equal(readlinkSync(link), "../repo-spaces/" + file.split("/")[1]);
   }
@@ -1503,12 +1504,13 @@ globalThis.herdrStandIn = {
   },
   notify: (n) => { app.notes.push(n); },
   openOverlay: (spec) => { app.overlays.push(spec); return "overlay"; },
-  props: () => ({ overlay: "popup" }),
+  props: () => app.props ?? { overlay: "popup" },
   closeOverlay: (id) => { app.closed = id; },
   run: (command, args) => { app.runs.push([command, args]); },
   panes: () => [],
   terminals: () => [],
   home: () => app.home,
+  appHome: () => app.home,
   checking: () => false,
   window: () => ({ active: true, visible: true }),
   settings: () => ({ zoom: app.zoom ?? 1 }),
@@ -1558,6 +1560,7 @@ const host = `
   });
   export const h_flex = div, v_flex = div, image = (file) => Object.assign(div(), { file }), svg = image;
   export const Button = { new: (id) => div().id(id) }, Popup = { new: (id, trigger) => div().id(id).child(trigger) };
+  export const Tabs = Button, Tab = Button, RadioGroup = Button, Radio = Button, Switch = Button, TextView = null;
   export const theme = () => ({ selected: "selected", working: "gray", idle: "gray" });
   export const layout = () => ({ id: "sidebar", size: { px: globalThis.sidebarWidth } }), keys = () => [], nextCommand = null, knownAgents = null;
   export const Scrollbar = { vertical: (id) => div().id("bar-" + id) };
@@ -2887,6 +2890,108 @@ await testAsync("pane navigation gives the keyboard to the shown session's row, 
   handles.clear();
   await focusWith([agent("A", main), agent("B", main)]);
   assert.deepEqual([...handles], [["repo-x", 1]], "with no session shown, the first row");
+});
+
+await testAsync("a short confirmation keeps the warning and title scrollable above the buttons", async () => {
+  const { default: Confirm } = await import("../herdr-app/mods/repo-confirm/main.js");
+  app.viewport = { width: 600, height: 300 };
+  app.zoom = 3;
+  app.props = { title: "Abort the merge in main?", detail: "This drops the conflict fixes.", destructive: true, verb: "Abort merge" };
+  try {
+    const root = new Confirm().render();
+    const detail = getRow(root, "repo-confirm-detail");
+    assert.equal(detail.overflow, "overflow_y_scrollbar");
+    assert.ok(detail.flat(Infinity).includes(app.props.title));
+    assert.ok(detail.flat(Infinity).includes(app.props.detail));
+    assert.equal(getRow(detail, "yes"), undefined);
+    assert.ok(getRow(root, "yes"));
+    assert.ok(getRow(root, "no"));
+  } finally {
+    delete app.props;
+    delete app.viewport;
+    delete app.zoom;
+  }
+});
+
+await testAsync("in a short Git dialog the toolbar scrolls with the output and leaves space below the tabs", async () => {
+  const { default: Git } = await import("../herdr-app/mods/repo-git/main.js");
+  app.viewport = { width: 600, height: 300 };
+  app.zoom = 3;
+  try {
+    const view = Object.assign(new Git(), { tab: "output", checkout: "/example", log: [] });
+    const root = view.render();
+    const list = getRow(root, "rg-log");
+    assert.equal(list.overflow, "overflow_y_scrollbar");
+    assert.ok(getRow(list, "rg-filter"));
+    assert.ok(getRow(list, "rg-terminal"));
+    assert.ok(getRow(root, "rg-tabs"));
+    assert.equal(getRow(root, "rg-esc"), undefined);
+    view.tab = "settings";
+    Object.assign(view, { status: {}, scope: "all", globalFile: new Set(), entries: [], repo: "example" });
+    const settings = getRow(view.render(), "rg-settings");
+    assert.equal(settings.overflow, "overflow_y_scrollbar");
+    assert.ok(getRow(settings, "rg-minutes-4"));
+  } finally {
+    delete app.viewport;
+    delete app.zoom;
+  }
+});
+
+await testAsync("Accounts in a narrow dialog stacks the usage below each account and pool", async () => {
+  const { default: Accounts } = await import("../herdr-app/mods/accounts/main.js");
+  const { accounts } = await import("../herdr-app/mods/accounts/model.js");
+  const open = () => Object.assign(new Accounts(), {
+    at: 0, agents: [], logins: new Map(), refreshed: new Set(), scroll: { scroll_to_item() {} },
+    list: accounts("codex\tprimary\t\t/primary\tok\ta@example.org\tpro\t12\t\t90\nagy\tagy\tGemini\t\tok\tb@example.org\t\t20\t\t60"),
+  });
+  app.viewport = { width: 560, height: 400 };
+  app.zoom = 2;
+  try {
+    const view = open();
+    const root = view.render();
+    const list = getRow(root, "acc-list");
+    const row = getRow(list, "acc-codex-primary");
+    assert.ok(row.flat(Infinity).includes("primary"));
+    assert.ok(row.flat(Infinity).includes("5h 12%"));
+    assert.ok(list.flat(Infinity).includes("week 60%"));
+    app.viewport = { width: 900, height: 600 };
+    assert.ok(getRow(view.render(), "acc-codex-primary").flat(Infinity).includes("5h 12%"), "the open dialog stays narrow");
+    const wide = open().render();
+    assert.equal(getRow(wide, "acc-5h-codex-primary").width, 52);
+    assert.equal(getRow(wide, "acc-week-agy-agy-Gemini").width, 64);
+    const selected = open();
+    selected.at = 2;
+    const scrolls = [];
+    selected.scroll = { scroll_to_item: (i) => scrolls.push(i) };
+    selected.render();
+    app.viewport.width = 560;
+    selected.render();
+    selected.render();
+    assert.equal(scrolls.length, 2, "reveal the selection once after stacking the usage rows");
+    assert.equal(scrolls[1], scrolls[0]);
+  } finally {
+    delete app.viewport;
+    delete app.zoom;
+  }
+});
+
+test("Spaces fits the start picker and dialogs to the zoomed window without stretching smaller dialogs", () => {
+  const panel = drawPanel();
+  app.viewport = { width: 780, height: 620 };
+  app.zoom = 2;
+  app.overlays = [];
+  try {
+    panel.openStart({});
+    panel.openAccounts();
+    panel.showOverlay({ mod: "repo-confirm", kind: "dialog", width: 460, height: 210 });
+    assert.deepEqual(app.overlays.map(({ mod, width, height }) => [mod, width, height]), [
+      ["repo-start", 374, 294], ["accounts", 374, 294], ["repo-confirm", 374, 210],
+    ]);
+  } finally {
+    delete app.viewport;
+    delete app.zoom;
+    app.overlays = [];
+  }
 });
 
 await testAsync("every popup the sidebar opens gets the open folders, the sessions, the busy agents and the engine's copy", async () => {

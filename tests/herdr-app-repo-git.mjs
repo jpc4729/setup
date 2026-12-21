@@ -239,7 +239,7 @@ const host = `
   export class View {}
   export const div = null, svg = null, v_flex = null, h_flex = null, Button = null, Radio = null, RadioGroup = null, Switch = null, Tabs = null, Tab = null, TextView = null;
   export const run = null, closeOverlay = null, theme = null, home = null, focused = null, readTextFile = null, window = null;
-  export const props = () => ({}), checking = () => true, setShared = () => {}, exec = (...args) => globalThis.execute(...args);
+  export const props = () => ({}), checking = () => true, settings = () => ({ zoom: 1 }), setShared = () => {}, exec = (...args) => globalThis.execute(...args);
 `;
 registerHooks({
   resolve: (name, ctx, next) => ["gpui-kit", "gpui-base", "herdr"].includes(name)

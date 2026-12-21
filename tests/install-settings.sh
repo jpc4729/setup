@@ -157,6 +157,7 @@ check_desktop() {
     [[ ! -e "$app/$file" && ! -L "$app/$file" ]] || fail "installed repository-only $file"
   done
   for file in AGENTS.local.md mods/repo-notes/stickies.js mods/repo-spaces/icons/activity.svg \
+    mods/{accounts,repo-agents,repo-confirm,repo-finish,repo-git,repo-spaces,repo-start}/popup.js \
     mods/repo-agents/{focus,live,place,status}.js mods/repo-finish/branch-name.js mods/repo-start/{branch-name,github,submodules}.js; do
     [[ -f "$app/$file" && ! -L "$app/$file" && ! -e "$app/$file.bak" ]] || fail "missing, linked or replaced $file"
     cmp "$fixture/herdr-app/$file" "$app/$file" || fail "unexpected contents of $file"

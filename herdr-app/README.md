@@ -19,7 +19,7 @@ Press `Cmd Shift P` to open the command palette. To restore the panel buttons, c
 
 ## Accounts
 
-Click the people button beside Spaces to see usage and reset times. To reconnect an account, choose “Log in” or “Log in again”.
+Click the people button beside Spaces to see usage and reset times. In a narrow dialog, usage appears below each account or pool. To reconnect an account, choose “Log in” or “Log in again”.
 
 To add a Claude Code or Codex account, select the connect row under the tool. Start the name with a lowercase letter or digit. Use up to 32 lowercase letters, digits, hyphens or underscores. Complete login. For a new Codex account, run `./install.sh` in the setup checkout to merge settings into that account’s `config.toml`.
 

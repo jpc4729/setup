@@ -23,6 +23,7 @@
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, Button, ScrollHandle, InputState, Input } from "gpui-base";
 import { exec, run, props, closeOverlay, theme, home, appHome, knownAgents, checking } from "herdr";
+import { overlaySize } from "./popup.js";
 import {
   TOOLS, accounts, installedTools, sections, cursorRows, firstCursor, nearLimit, percentText, resetText, ageText, detailLine, shareNote,
   emptyNote, missingTip, rowLabel, keyOf, due, ageState, failTip, refreshTip, actionOf, actionLabel, statusArgv, loginStatus, loginSpace,
@@ -78,6 +79,8 @@ function logo(agent, t) {
 }
 
 export default class Accounts extends View {
+  /** @type {ReturnType<typeof overlaySize> | undefined} */
+  openingSize;
   /** @type {number | null} */
   shown;
 
@@ -350,13 +353,15 @@ export default class Accounts extends View {
   // A usage cell: the percent used, in the blocked color from 90%, over when
   // the window resets, with `tip` on a pointer.
   /**
-   * @param {string} id @param {Usage} w @param {number} width
+   * @param {string} id @param {Usage} w @param {"5h" | "week"} period
    * @param {Theme} t @param {number} now @param {string | null} [tip]
    */
-  usageCell(id, w, width, t, now, tip = null) {
+  usageCell(id, w, period, t, now, tip = null) {
+    const width = period === "5h" ? FIVE_HOUR : WEEK;
+    const label = this.narrow ? `${period} ` : "";
     return v_flex().id(id).w(width).flex_none().items_end().gap(2)
       .when(Boolean(tip), (el) => el.tooltip(tip))
-      .child(div().text_size(12).text_color(w.used == null ? t.dim : nearLimit(w.used) ? t.blocked : t.muted).child(percentText(w.used)))
+      .child(div().text_size(12).text_color(w.used == null ? t.dim : nearLimit(w.used) ? t.blocked : t.muted).child(label + percentText(w.used)))
       .child(div().text_size(11).text_color(t.dim).child(line2(resetText(w.resets, now))));
   }
 
@@ -371,15 +376,7 @@ export default class Accounts extends View {
     const key = keyOf(a);
     const pooled = a.pools.length > 0;
     const account = a.state === "out" || a.state === "unreadable" ? null : a.account || null;
-    return h_flex().id(`acc-${key}`).h(44).flex_none().px(10).gap(10).rounded(8).items_center().cursor_pointer()
-      .role("list_box_option").aria_selected(i === this.at).accessibility_label(this.label(a, name, now))
-      .when(i === this.at, (el) => el.bg(t.selected).aria_active_descendant())
-      .hover((s) => s.bg(t.hover))
-      .on_click((_e, cx) => {
-        [this.at, this.moved] = [i, true];
-        this.handle.focus();
-        cx.notify();
-      })
+    const identity = h_flex().h(44).flex_none().gap(10).items_center()
       .child(logo(this.agent(a.tool), t))
       .child(v_flex().flex_1().min_w(0).gap(2)
         .child(div().id(`acc-name-${key}`).truncate().text_size(13).text_color(t.foreground)
@@ -387,10 +384,23 @@ export default class Accounts extends View {
           .child(a.id))
         .child(div().id(`acc-detail-${key}`).truncate().text_size(11.5).text_color(a.state === "unreadable" ? t.blocked : t.dim)
           .when(Boolean(account), (el) => el.tooltip(account))
-          .child(detailLine(a, home(), this.loginResult(a)))))
-      .child(pooled ? this.blank(FIVE_HOUR) : this.usageCell(`acc-5h-${key}`, a.fiveHour, FIVE_HOUR, t, now, missingTip(a, a.fiveHour)))
-      .child(pooled ? this.blank(WEEK) : this.usageCell(`acc-week-${key}`, a.week, WEEK, t, now, missingTip(a, a.week)))
-      .child(v_flex().w(UPDATED).flex_none().items_end().gap(2).child(this.ageCell(a, key, t, now)).child(line2("")));
+          .child(detailLine(a, home(), this.loginResult(a)))));
+    const age = v_flex().w(UPDATED).flex_none().items_end().gap(2).child(this.ageCell(a, key, t, now)).child(line2(""));
+    const usage = h_flex().flex_none().gap(10)
+      .child(pooled ? this.blank(FIVE_HOUR) : this.usageCell(`acc-5h-${key}`, a.fiveHour, "5h", t, now, missingTip(a, a.fiveHour)))
+      .child(pooled ? this.blank(WEEK) : this.usageCell(`acc-week-${key}`, a.week, "week", t, now, missingTip(a, a.week)));
+    const row = this.narrow
+      ? v_flex().child(identity.child(age)).when(!pooled, (el) => el.child(usage.justify_end().pb(6)))
+      : h_flex().h(44).gap(10).items_center().child(identity.flex_1().min_w(0)).child(usage).child(age);
+    return row.id(`acc-${key}`).flex_none().px(10).rounded(8).cursor_pointer()
+      .role("list_box_option").aria_selected(i === this.at).accessibility_label(this.label(a, name, now))
+      .when(i === this.at, (el) => el.bg(t.selected).aria_active_descendant())
+      .hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => {
+        [this.at, this.moved] = [i, true];
+        this.handle.focus();
+        cx.notify();
+      });
   }
 
   // How old the usage is: a spinner while a refresh probes it, an x when the
@@ -449,17 +459,20 @@ export default class Accounts extends View {
   // One of agy's pools: a line under its account that the cursor skips.
   /** @param {Account["pools"][number]} p @param {string} key @param {Theme} t @param {number} now */
   pool(p, key, t, now) {
-    return h_flex().h(36).flex_none().pl(34).pr(10).gap(10).items_center()
-      .child(div().flex_1().min_w(0).truncate().text_size(12).text_color(t.muted).child(p.label))
-      .child(this.usageCell(`acc-5h-${key}-${p.label}`, p.fiveHour, FIVE_HOUR, t, now))
-      .child(this.usageCell(`acc-week-${key}-${p.label}`, p.week, WEEK, t, now))
-      .child(this.blank(UPDATED));
+    const label = div().min_w(0).truncate().text_size(12).text_color(t.muted).child(p.label);
+    const row = h_flex().h(36).flex_none().pr(10).gap(10).items_center()
+      .when(!this.narrow, (el) => el.pl(34).child(label.flex_1()))
+      .child(this.usageCell(`acc-5h-${key}-${p.label}`, p.fiveHour, "5h", t, now))
+      .child(this.usageCell(`acc-week-${key}-${p.label}`, p.week, "week", t, now));
+    return this.narrow ? v_flex().flex_none().child(label.pl(10)).child(row.justify_end()) : row.child(this.blank(UPDATED));
   }
 
   /** @param {Section} s @param {Theme} t */
   heading(s, t) {
-    return h_flex().flex_none().pt(16).pb(6).px(10).gap(10).items_center().text_size(11.5).font_medium().text_color(t.dim)
-      .child(div().flex_1().min_w(0).truncate().child(s.name))
+    const row = h_flex().flex_none().pt(16).pb(6).px(10).gap(10).items_center().text_size(11.5).font_medium().text_color(t.dim)
+      .child(div().flex_1().min_w(0).truncate().child(s.name));
+    if (this.narrow) return row.child("updated");
+    return row
       .child(div().w(FIVE_HOUR).flex_none().text_right().child("5h"))
       .child(div().w(WEEK).flex_none().text_right().child("week"))
       .child(div().w(UPDATED).flex_none().text_right().child("updated"));
@@ -590,8 +603,8 @@ export default class Accounts extends View {
         .child(this.pill("acc-refresh", "Refresh", `Refresh. ${refreshLabel}`, (cx) => this.refresh(cx), t, !anyDue)
           .tooltip(refreshLabel))
         .child(this.pill("acc-esc", "Esc", "Close", () => this.close(), t)),
-      div().pt(12).text_size(12.8).line_height("19px").text_color(t.muted)
-        .child("Each tool's logged-in accounts and their limits. Usage refreshes when you open this, at most every 5 minutes per account."),
+      ...(this.short ? [] : [div().pt(12).text_size(12.8).line_height("19px").text_color(t.muted)
+        .child("Each tool's logged-in accounts and their limits. Usage refreshes when you open this, at most every 5 minutes per account.")]),
       // A scrollbar list scrolls only in a bounded box: the dialog's fixed height.
       v_flex().id("acc-list").flex_1().min_h(0).mt(8).pr(10).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
         .role("list_box").accessibility_label("Accounts")
@@ -601,10 +614,16 @@ export default class Accounts extends View {
 
   render() {
     const t = /** @type {Theme} */ (theme());
-    // The list comes back scrolled to the cursor after the name step.
-    if (this.connectTool) this.shown = null;
+    const size = overlaySize(this.openingSize);
+    this.openingSize ??= size;
+    const narrow = size.width < 390, short = size.height < 260;
+    // Reflow can move the selected row even when its index stays the same.
+    if (this.connectTool || narrow !== this.narrow || short !== this.short) this.shown = null;
+    this.narrow = narrow;
+    this.short = short;
     return v_flex().id("accounts").track_focus(this.handle).on_key_down((e, cx) => this.onKey(e, cx))
-      .size_full().min_h(0).p(18).bg(t.popover).text_color(t.foreground)
+      .size_full().min_h(0).p(this.short || this.narrow ? 6 : 18).bg(t.popover).text_color(t.foreground)
+      .when(Boolean(this.connectTool), (el) => el.overflow_y_scrollbar())
       .children(this.connectTool ? this.nameStep(t) : this.accountList(t));
   }
 }

@@ -781,11 +781,20 @@ async function testAsync(name, fn) {
 // `app.env`, the zoom and home are the test's, and runs and toasts go to
 // `app`. Keep the elements and handlers that the branch list gives GPUI.
 const app = { env: process.env, zoom: 1, home: "/Users/me", runs: [], notes: [] };
+globalThis.window = { viewport_size: () => app.viewport ?? { width: 1200, height: 900 } };
 const elements = new Map();
 const div = () => new Proxy({}, {
   get: (node, key, self) => key in node ? node[key] : (arg, fn) => {
     if (key === "when" && arg) return fn(self);
     if (key === "id") elements.set(arg, node);
+    if (key === "flex_initial" || key === "flex_none") node.shrinks = key === "flex_initial";
+    if (key === "min_h") node.minHeight = arg;
+    if (key === "max_w") node.maxWidth = arg;
+    if (key === "tooltip") node.tip = arg;
+    if (key === "gap") node.spacing = arg;
+    if (key === "w") node.width = arg;
+    if (key === "child") (node.parts ??= []).push(arg);
+    if (key === "children") (node.parts ??= []).push(...arg);
     if (key.startsWith("on_")) node[key] = fn ?? arg;
     return self;
   },
@@ -811,8 +820,8 @@ globalThis.herdrStandIn = {
 const host = `
   ${Object.keys(globalThis.herdrStandIn).map((name) => `export const ${name} = (...a) => globalThis.herdrStandIn.${name}(...a);`).join("\n")}
   export class View {}
-  export const image = null, InputState = null, Input = null, ScrollHandle = null,
-    VirtualListScrollHandle = null, Scrollbar = { vertical: div }, theme = null, knownAgents = null, checking = null;
+  export const image = null, InputState = null, Input = { new: div }, ScrollHandle = null,
+    VirtualListScrollHandle = null, Scrollbar = { vertical: div }, theme = () => ({}), knownAgents = null, checking = () => false;
 `;
 // The cx of a popup's tasks; settle waits until each has ended.
 function context() {
@@ -856,6 +865,89 @@ await testAsync("the PR preview asks for the head repository and ignores a fork'
 });
 // A popup without init, with only the state that `state` sets.
 const popup = (state) => Object.assign(Object.create(RepoStart.prototype), { open: [], sessions: [], busy: [], hovered: null, ...state });
+
+test("a long branch hint leaves the action name visible and the full text in its tooltip", () => {
+  const label = "Remove and delete unmerged branch…";
+  const meta = "1 not in release/long-term-support-2026-12";
+  const view = popup({
+    step: "actions", at: 0, rows: [{ act: "remove", label, meta }], trail: [], scroll: { scroll_to_item() {} },
+    repo: { key: "jpc/a" }, subject: { branch: "topic" }, lists: {}, hints: { done: new Set() }, failures: {},
+    openingSize: { width: 184, height: 84 },
+  });
+  view.render();
+  const row = elements.get("rs-actions-0");
+  assert.ok(row.parts.at(-1).maxWidth <= 62);
+  assert.equal(row.tip, `${label}, ${meta}`);
+});
+
+test("narrow profile rows leave room for the name and keep the usage columns aligned", () => {
+  const profile = { label: "Profile 1", tool: "claude", fiveHour: 100, week: 23, resets: "2d" };
+  const view = popup({
+    step: "profiles", at: 0, agents: [], target: { label: "main" }, lists: { profiles: { rows: [profile] } },
+    rows: [{ profile }], trail: [], scroll: { scroll_to_item() {} }, openingSize: { width: 420, height: 440 },
+  });
+  try {
+    app.viewport = { width: 780, height: 620 };
+    app.zoom = 3;
+    const root = view.render();
+    const row = elements.get("rs-profiles-0");
+    const widths = (line) => line.parts.slice(-3).map((part) => part.width);
+    assert.deepEqual(widths(row), [34, 34, 52]);
+    assert.deepEqual(widths(root.parts[0]), widths(row));
+    assert.deepEqual(widths(view.pool(profile, {})), widths(row));
+    assert.equal(row.spacing, 4);
+    app.viewport = { width: 600, height: 300 };
+    view.render();
+    const tiny = elements.get("rs-profiles-0");
+    assert.equal(tiny.parts.length, 4, "keep the name and percentages when the reset column cannot fit");
+  } finally {
+    app.zoom = 1;
+    delete app.viewport;
+  }
+});
+
+test("a long branch list shrinks above its actions and scrolls them into view in a short window", () => {
+  const branches = Array.from({ length: 15 }, (_, i) => ({ branch: `topic-${i}` }));
+  const checkouts = { local: [{ branch: "main", path: "/r", primary: true }], branches, remote: [] };
+  const scrolls = [];
+  const view = popup({
+    step: "checkouts", at: 0, repo: { key: "jpc/a" }, lists: { checkouts }, trail: [], openingSize: { width: 420, height: 440 },
+    hints: { wt: new Map([["topic-0", { merged: true }]]) }, filters: { checkouts: { value: () => "" } },
+    branchScroll: { scroll_to_item: (i) => scrolls.push(i) },
+  });
+  view.updateChoices();
+  const list = view.list({});
+  assert.equal(list.shrinks, true);
+  assert.equal(list.minHeight, 0);
+  assert.equal(elements.get("rs-branches").count, 18);
+  assert.equal(elements.get("rs-a:branch").shrinks, false);
+  assert.equal(elements.get("rs-a:cleanup").shrinks, false);
+  try {
+    app.viewport = { width: 560, height: 400 };
+    app.zoom = 2;
+    view.onKey({ key: "up" }, { notify() {}, stop_propagation() {} });
+    view.render();
+    const short = elements.get("rs-branches");
+    assert.equal(short.key(18), "a:branch");
+    assert.equal(short.key(19), "a:cleanup");
+    assert.equal(scrolls.at(-1), 19);
+    app.viewport = { width: 600, height: 300 };
+    app.zoom = 3;
+    checkouts.warning = "No remote";
+    view.updateChoices();
+    view.render();
+    const tiny = elements.get("rs-branches");
+    assert.equal(tiny.key(0), "warning");
+    assert.equal(tiny.key(20), "a:cleanup");
+    assert.equal(scrolls.at(-1), 20);
+    app.zoom = 1;
+    view.render();
+    assert.equal(elements.get("rs-branches").count, 18);
+  } finally {
+    app.zoom = 1;
+    delete app.viewport;
+  }
+});
 
 test("cursor and hover reuse branch sizes until filtering replaces the rows and their click handlers", () => {
   const checkouts = { local: [{ branch: "main", path: "/r", primary: true }], branches: [{ branch: "topic" }], remote: [] };

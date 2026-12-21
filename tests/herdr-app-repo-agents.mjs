@@ -201,6 +201,7 @@ test("the section turns into the rail below the width of Spaces' and Vitals' rai
 // `app.focused` is the app's focused pane and `app.runs` the commands the list ran.
 const app = { sessions: [], sort: "grouped", order: null, focused: null, runs: [] };
 globalThis.repoAgentsApp = app;
+globalThis.window = { viewport_size: () => ({ width: 600, height: 300 }) };
 const host = `
   const app = globalThis.repoAgentsApp;
   export const agents = () => app.sessions.map((s) => s.agent).filter(Boolean);
@@ -211,7 +212,8 @@ const host = `
   export const shared = (key) => (key === "agents.sort" ? app.sort : app.shared?.get(key)), layoutOptions = () => app.layoutOptions?.() ?? {};
   export const setShared = (key, value) => app.shared.set(key, value);
   export const layout = () => ({ children: [{ id: "sidebar", size: { px: app.width } }] });
-  export const props = () => ({}), theme = () => ({}), closeOverlay = () => {}, openOverlay = () => {}, nextCommand = () => app.nextCommand();
+  export const settings = () => ({ zoom: 3 }), openOverlay = (spec) => { app.overlay = spec; };
+  export const props = () => ({}), theme = () => ({}), closeOverlay = () => {}, nextCommand = () => app.nextCommand();
   export const setAgentOrder = (addresses) => { app.order = addresses; return null; };
   export const hc = async () => ({ code: 0 }), window = () => null;
   export const run = (...command) => { app.runs.push(command); return null; };
@@ -227,6 +229,8 @@ const host = `
     if (key === "accessibility_label") row.said = arg;
     if (key === "when" && arg) fn(self);
     if (key === "on_click" && row.id === "sheet-agents-expand") app.expand = arg;
+    if (key === "on_click" && row.id === "sheet-agent-sort") app.openSort = arg;
+    if (key === "overflow_y_scrollbar") row.scrolls = true;
     return self;
   } });
   export const image = (file) => Object.assign(div(), { file }), svg = image, h_flex = div, v_flex = div;
@@ -256,8 +260,17 @@ test("Expand opens every narrow rail even when the remembered width is also narr
   }
 });
 
+test("the agent sort menu fits a short zoomed window and both choices can scroll", () => {
+  const view = new RepoAgents();
+  view.init({}, {});
+  view.agentList({}, false);
+  app.openSort();
+  assert.deepEqual([app.overlay.width, app.overlay.height], [184, 84]);
+  assert.equal(view.sortMenu({}).scrolls, true);
+});
+
 test("Agents links to the Spaces modules for row focus, live status and grouping", () => {
-  for (const file of ["focus.js", "live.js", "place.js", "status.js"]) {
+  for (const file of ["focus.js", "live.js", "place.js", "popup.js", "status.js"]) {
     const link = new URL(`../herdr-app/mods/repo-agents/${file}`, import.meta.url);
     assert.equal(readlinkSync(link), `../repo-spaces/${file}`);
   }

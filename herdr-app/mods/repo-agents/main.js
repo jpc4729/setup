@@ -19,6 +19,7 @@ import { agents, checking, closeOverlay, layout, nextCommand, openOverlay, props
 import { AgentList, groupedByCheckout } from "./agents.js";
 import { railed, HEADER_RIGHT } from "./model.js";
 import { number, total } from "./status.js";
+import { popupSize } from "./popup.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, findNode, toggleSidebar } from "./sidebar.js";
 
 /** @import { Context, Element } from "gpui-kit" */
@@ -85,7 +86,7 @@ export default class RepoAgents extends View {
       `Sort agents: ${grouped ? "Grouped by checkout" : "Priority"}`,
       () => {
         this.agents.focus.overlayOpening();
-        openOverlay({ mod: "repo-agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } });
+        openOverlay({ mod: "repo-agents", kind: "popup", ...popupSize(200, 140), props: { sortMenu: true } });
       });
     return v_flex().size_full().min_h(0).text_size(13)
       .on_key_down((e, cx) => this.agents.focus.keyMoved(e, cx))
@@ -104,15 +105,15 @@ export default class RepoAgents extends View {
   /** @param {Palette} t */
   sortMenu(t) {
     const on = sortOf().id;
-    return v_flex()
-      .w_full()
+    return v_flex().id("agent-sort-menu")
+      .w_full().min_h(0).overflow_y_scrollbar()
       .p(5)
       .bg(t.popover)
       .text_size(12.8)
       .child(div().px(8).pt(4).pb(6).text_size(11).text_color(t.dim).child("Sort agents"))
       .children(SORTS.map((s) => h_flex()
         .id(`sort-${s.id}`)
-        .h(31)
+        .h(31).flex_none()
         .px(8)
         .gap(9)
         .rounded(7)
@@ -124,7 +125,7 @@ export default class RepoAgents extends View {
           closeOverlay(props().overlay);
         })
         .child(svg(`mods/workspace-chrome/${s.icon}.svg`).size(14).flex_none().text_color(t.muted))
-        .child(div().flex_1().child(s.label))
+        .child(div().flex_1().min_w(0).truncate().child(s.label))
         .when(s.id === on, (el) => el.child(svg("mods/workspace-chrome/check.svg").size(14).flex_none().text_color(t.foreground)))));
   }
 

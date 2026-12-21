@@ -13,6 +13,10 @@ const host = `
       if (key === "child") row.push(arg);
       if (key === "children") row.push(...arg);
       if (key === "id") row.name = arg;
+      if (key === "overflow_y_scrollbar") row.scrolls = true;
+      if (key === "min_h") row.minHeight = arg;
+      if (key === "p") row.padding = arg;
+      if (key === "track_scroll") row.scroll = arg;
       if (key === "tooltip") row.tip = arg;
       if (key === "disabled") row.off = arg;
       if (key === "checked") row.selected = arg;
@@ -25,12 +29,13 @@ const host = `
   });
   export const h_flex = div, v_flex = div, svg = div, Button = { new: (id) => div().id(id) };
   export const Radio = Button, RadioGroup = Button;
+  export const ScrollHandle = { new: () => ({ scroll_to_item(index) { this.at = index; } }) };
   export const InputState = { new: () => ({
     text: "", value() { return this.text; }, on(event, fn) { this[event] = fn; },
     edit(text, cx) { this.text = text; this.change({}, cx); },
   }) };
   export const Input = { new: (state) => div().child(state) };
-  export const theme = () => ({}), props = () => app.props, checking = () => true;
+  export const theme = () => ({}), props = () => app.props, checking = () => !app.viewport, settings = () => ({ zoom: 3 });
   export const closeOverlay = (id) => app.closed.push(id);
   export const setShared = (key, value) => { app.shared[key] = value; };
   export const run = (name) => app.runs.push(name);
@@ -59,6 +64,41 @@ function dialog(fields = {}) {
   const inputs = () => render().flat(Infinity).filter((v) => v?.edit);
   return { render, control, inputs, select: (id) => control(id).change(true, cx) };
 }
+
+test("the smallest review still leaves room for a field and the action buttons", () => {
+  const { render } = dialog();
+  globalThis.window = { viewport_size: () => app.viewport };
+  app.viewport = { width: 780, height: 345 };
+  try {
+    const root = render();
+    assert.equal(root.padding, 4);
+    assert.equal(find(root, "esc"), undefined);
+    assert.ok(find(root, "cancel"));
+    assert.ok(find(root, "confirm"));
+    app.viewport.height = 660;
+    assert.equal(render().padding, 4, "the open dialog stays short when the window grows");
+  } finally {
+    delete app.viewport;
+    delete globalThis.window;
+  }
+});
+
+test("a short review scrolls the files and fields while keeping the buttons outside the scroll area", () => {
+  const { control, inputs, select } = dialog();
+  const form = control("review-form");
+  assert.ok(form?.scrolls);
+  assert.ok(find(form, "paths").minHeight >= 29);
+  assert.equal(find(form, "confirm"), undefined);
+  assert.equal(find(form, "cancel"), undefined);
+  inputs()[0].focus({}, cx);
+  assert.equal(form.scroll.at, 3);
+  select("pr");
+  assert.equal(form.scroll.at, 1);
+  inputs()[1].focus({}, cx);
+  assert.equal(form.scroll.at, 4);
+  inputs()[0].focus({}, cx);
+  assert.equal(form.scroll.at, 3);
+});
 
 test("only a named action with a message can confirm, once", () => {
   const { control, inputs, render, select } = dialog();

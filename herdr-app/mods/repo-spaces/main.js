@@ -26,10 +26,11 @@ import { IDS_EVERY, SessionHistory, resumeSaved, terminalList } from "./sessions
 import { GitEngine, AUTOFETCH_TICK } from "./git.js";
 import { factsOf } from "./git-io.js";
 import { RowFocus, RING } from "./focus.js";
+import { popupSize, START_SIZE } from "./popup.js";
 import { readyRows, stateDetail } from "./live.js";
 import { machineRows, symbol, dot, logo, number, stateIcon, total } from "./status.js";
 import {
-  search, ROW_HEIGHT, pad, rowButton, foldButton, pencil, countChip, alertButton, menuLine, menuList, popupSize,
+  search, ROW_HEIGHT, pad, rowButton, foldButton, pencil, countChip, alertButton, menuLine, menuList,
   savedNote, summary, summaryDetail, unreported, herdLabel, treeLines, waitingList, waitingLine, compact,
 } from "./rows.js";
 
@@ -447,7 +448,7 @@ export default class RepoSpaces extends View {
   openStart(props) {
     const { items, open } = sidebar(spaces(), this.pins);
     const { sessions, busy } = startContext(items);
-    this.showOverlay({ mod: "repo-start", kind: "popup", width: 420, height: 440, props: { ...props, open, sessions, busy, engine: this.engine.copyId } });
+    this.showOverlay({ mod: "repo-start", kind: "popup", ...START_SIZE, props: { ...props, open, sessions, busy, engine: this.engine.copyId } });
   }
 
   // The Accounts dialog: each tool's accounts, their usage and limits.
@@ -460,7 +461,7 @@ export default class RepoSpaces extends View {
   /** @param {OverlaySpec} spec */
   showOverlay(spec) {
     this.focus.overlayOpening();
-    openOverlay(spec);
+    openOverlay({ ...spec, ...popupSize(spec.width, spec.height) });
   }
 
   // Runs `command` on the space `id`, which opens Herdr's own prompt: the

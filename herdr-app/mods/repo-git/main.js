@@ -16,6 +16,7 @@ import {
   TABS, tabAfter, INTERVALS, gitArgs, readArgs, globalFileArgs, writeArgs, writeFailed, fieldWrites, parseConfig, parseNames, settings, otherStrategy,
   originLabel, repoLabel, checkoutCount, logPath, logEntries, shownEntries, commandLine, duration, ago, outputMarkdown,
 } from "./model.js";
+import { overlaySize } from "./popup.js";
 
 /** @import { Color, Context, Element, KeyEvent } from "gpui-kit" */
 /** @import { Choices, Field, LogEntry, Scope, Setting, TabId } from "./model.js" */
@@ -53,6 +54,7 @@ const tilde = (path) => (path.startsWith(`${home()}/`) ? `~${path.slice(home().l
 export default class RepoGit extends View {
   /** @param {unknown} _props @param {Context} cx */
   init(_props, cx) {
+    this.openingSize = overlaySize();
     /** @type {{tab?: TabId, repo?: string, path?: string}} */
     const p = props() ?? {};
     /** @type {TabId} */
@@ -221,21 +223,22 @@ export default class RepoGit extends View {
           .on_click((_e, cx) => { this.handle.focus(); this.showTab(tab, cx); })
           .child(label);
       }));
-    return h_flex().id("rg-tab-list").track_focus(this.handle).tab_index(0).flex_none().mt(10).p(2).rounded(8)
+    return h_flex().id("rg-tab-list").track_focus(this.handle).tab_index(0).flex_none().mt(this.short ? 0 : 10).p(2).rounded(8)
       .border_1().border_color(t.popover).focus((s) => s.border_color(t.accent))
       .on_key_down((e, cx) => this.onTabKey(e, cx))
       .child(tabs);
   }
 
-  // A RadioGroup drawn as one row of segments; `options` are [value, label].
+  // Keep the keyboard axis in sync with the direction of the segments.
   /**
    * @template T
    * @param {Theme} t @param {string} id @param {string} label
    * @param {[T, string][]} options @param {T} current @param {(value: T, cx: Context) => void} choose
    */
   segments(t, id, label, options, current, choose, disabled = false) {
-    return RadioGroup.new(id).axis("horizontal").accessibility_label(label)
-      .flex().flex_row().flex_none().p(2).gap(2).rounded(8).border_1().border_color(t.border).bg(t.background)
+    const vertical = this.narrow && options.length > 2;
+    return RadioGroup.new(id).axis(vertical ? "vertical" : "horizontal").accessibility_label(label)
+      .flex().flex_row().when(vertical, (el) => el.flex_col()).flex_none().p(2).gap(2).rounded(8).border_1().border_color(t.border).bg(t.background)
       .children(options.map(([value, text], i) => {
         const on = value === current;
         return Radio.new(`${id}-${i}`).checked(on).disabled(disabled).set_position(i + 1, options.length).accessibility_label(text)
@@ -374,7 +377,7 @@ export default class RepoGit extends View {
     return v_flex().id("rg-settings").flex_1().min_h(0).overflow_y_scrollbar()
       .child(div().pt(12).text_size(12.8).line_height("19px").text_color(t.muted)
         .child("Herdr's buttons run plain `git pull` and `git fetch`, so these are the settings a terminal uses too."))
-      .child(h_flex().pt(14).gap(10).items_center()
+      .child((this.narrow ? v_flex() : h_flex().items_center()).flex_none().pt(14).gap(10)
         .child(div().text_size(11.5).font_medium().text_color(t.dim).child("Applies to"))
         .child(this.segments(t, "rg-scope", "Applies to", scopes, this.scope, chooseScope)))
       .when(Boolean(this.readError), (el) => el.child(note(`Couldn't reload git config: ${this.readError}`, t.blocked)))
@@ -423,27 +426,34 @@ export default class RepoGit extends View {
       .child(icon("terminal").text_color(t.muted)).child("Open a terminal here");
     /** @param {boolean} only @param {Context} cx */
     const chooseFilter = (only, cx) => { this.onlyHere = only; cx.notify(); };
+    const tools = (this.narrow ? v_flex() : h_flex().items_center()).flex_none().gap(8)
+      .child(this.segments(t, "rg-filter", "Show commands from", [[true, "This checkout"], [false, "All"]], Boolean(here), chooseFilter))
+      .when(!this.narrow, (el) => el.child(div().flex_1()))
+      .child(terminal);
+    const log = v_flex().id("rg-log").flex_1().min_h(0).overflow_y_scrollbar();
+    // A fixed toolbar can take the entire tab in a small window.
+    if (this.short || this.narrow) return log.when(Boolean(this.checkout), (el) => el.child(tools)).children(list);
     return v_flex().flex_1().min_h(0).pt(12).gap(6)
-      .when(Boolean(this.checkout), (el) => el.child(h_flex().gap(8).items_center()
-        .child(this.segments(t, "rg-filter", "Show commands from", [[true, "This checkout"], [false, "All"]], Boolean(here), chooseFilter))
-        .child(div().flex_1())
-        .child(terminal)))
-      .child(v_flex().id("rg-log").flex_1().min_h(0).overflow_y_scrollbar().children(list));
+      .when(Boolean(this.checkout), (el) => el.child(tools))
+      .child(log.children(list));
   }
 
   // The dialog's fixed height holds both tabs, so a switch never resizes it.
   render() {
     const t = /** @type {Theme} */ (theme());
+    const { width, height } = overlaySize(this.openingSize);
+    this.narrow = width < 410;
+    this.short = height < 180;
     const panel = this.tab === "settings" ? this.settingsTab(t) : this.outputTab(t);
     return v_flex().id("repo-git").on_key_down((e, cx) => this.onKey(e, cx))
-      .size_full().min_h(0).p(18).bg(t.popover).text_color(t.foreground)
-      .child(h_flex().items_center()
+      .size_full().min_h(0).p(this.short || this.narrow ? 4 : 18).bg(t.popover).text_color(t.foreground)
+      .when(!this.short, (el) => el.child(h_flex().items_center()
         .child(div().flex_1().text_size(15).font_semibold().child("Git"))
         .child(Button.new("rg-esc").px(6).py(2).rounded(5).text_size(11).text_color(t.dim).cursor_pointer()
           .hover((s) => s.bg(t.hover).text_color(t.foreground)).focus((s) => s.bg(t.hover))
           .accessibility_label("Close").on_click(() => this.close())
-          .child("Esc")))
-      .child(h_flex().child(this.tabList(t)))
+          .child("Esc"))))
+      .child(h_flex().flex_none().child(this.tabList(t)))
       .child(v_flex().id("rg-panel").flex_1().min_h(0).role("tab_panel").accessibility_label(TABS.find(([id]) => id === this.tab)[1])
         .child(panel));
   }

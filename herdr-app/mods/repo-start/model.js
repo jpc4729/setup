@@ -30,7 +30,7 @@ import { actionRows, cleanupRows } from "./actions.js";
  *   action?: "empty" | "branch" | "create" | "cleanup" | "terminal" | "saved"
  * }} Row
  */
-/** @typedef {{header?: string, at?: number}} ListLine */
+/** @typedef {{header?: string, at?: number, warning?: boolean}} ListLine */
 /**
  * @typedef {["repos", Repo[], string?] | ["checkouts", Branches, string?, Target?, number?] |
  *   ["actions", ActionInput] | ["cleanup", CleanupInput] | ["loss", PendingLoss["text"]] |
@@ -172,7 +172,7 @@ const namesBranch = ({ local, branches = [], remote }, name) =>
 
 // Only rows the cursor can pick, in display order. Loading messages, section
 // headers and extra usage pools never take a cursor position. The branch
-// list's actions come last, pinned below it: New worktree, Create for typed
+// list's actions come last, pinned below it when space permits: New worktree, Create for typed
 // text that names no branch exactly, and with no typed text Clean up for the
 // `merged` count (see mergedCount) above 0. The actions step takes
 // actionRows' input as `list`, the cleanup step cleanupRows', and the loss

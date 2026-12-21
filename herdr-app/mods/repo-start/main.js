@@ -23,13 +23,14 @@
 // of a worktree or local branch, Esc goes back or closes. The branch list
 // shows each row's state from git, wt and gh, read after the list shows and
 // kept per repo in localStorage. A removal that loses work asks first in a
-// second step. The branch list's pinned "Clean up N merged…" and the cleanup
+// second step. The branch list's "Clean up N merged…" and the cleanup
 // step list wt's prune preview, checked unless skipped; Space unchecks, ⌘↵
 // sends one request for the checked ones. The lists and cursor rules are in model.js.
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle, v_virtual_list, VirtualListScrollHandle, Scrollbar } from "gpui-base";
 import { exec, run, props, closeOverlay, theme, home, knownAgents, checking, notify, setShared, settings } from "herdr";
+import { overlaySize, START_SIZE } from "./popup.js";
 import {
   firstStep, enterAt, hasActions, targetsBranch, lineAt, listLines, startAt, keyHints, ACTIONS_KEY, RUN_KEY,
   profiles, otherClaudeProfiles, claudeHome, repos, withPins, expandHome, choices, loadingText, failedText,
@@ -86,13 +87,11 @@ function logo(agent, t) {
 }
 
 // A usage column: the percent, in the blocked color from 90%.
-/** @param {number} n @param {Theme} t */
-const usage = (n, t) => div().w(44).flex_none().text_right().text_size(11.5)
+/** @param {number} n @param {Theme} t @param {number} width */
+const usage = (n, t, width) => div().w(width).flex_none().text_right().text_size(11.5)
   .text_color(n == null ? t.dim : n >= 90 ? t.blocked : t.muted).child(n == null ? "-" : `${n}%`);
 /** @param {string} s @param {Theme} t */
 const resets = (s, t) => div().w(52).flex_none().text_right().text_size(11.5).text_color(t.dim).child(s ?? "-");
-/** @param {string} text @param {Theme} t */
-const hint = (text, t) => div().flex_none().text_size(11).text_color(t.dim).child(text);
 /** @param {number} n */
 const percent = (n) => (n == null ? "unknown" : `${n}%`);
 /** @param {Color} color */
@@ -125,32 +124,38 @@ function rowKey(r) {
   return r.act ? `x:${r.act}:${r.deleteBranch ?? ""}` : `a:${r.action}`;
 }
 
-// The virtual list counts section headers and skips the pinned actions.
-// Keep its line number for each cursor position until the rows change.
-/** @param {Row[]} rows */
-function branchLayout(rows) {
+// Keep line numbers for the cursor until the rows or the pinning change.
+/** @param {Row[]} rows @param {boolean} pin @param {boolean} scrollWarning */
+function branchLayout(rows, pin, scrollWarning) {
   const lines = listLines(rows);
+  if (scrollWarning) lines.unshift({ warning: true });
+  if (!pin) rows.forEach((row, at) => { if (row.action) lines.push({ at }); });
   /** @type {number[]} */
   const positions = [];
   const sizes = lines.map((line, i) => {
     if (line.header) return SECTION_HEIGHT;
+    if (line.warning) return ROW_HEIGHT;
     positions[line.at] = i;
     return ROW_HEIGHT;
   });
   const height = Math.min(11 * ROW_HEIGHT, sizes.reduce((sum, size) => sum + size, 0));
   const pinned = [];
   for (let i = positions.length; i < rows.length; i++) pinned.push(i);
-  return { lines, sizes, height, positions, pinned };
+  return { lines, sizes, height, positions, pinned, pin, scrollWarning };
 }
 
 /** @type {Partial<Record<ActionRow["act"], string>>} */
 const ACT_ICONS = { pr: "git-compare", "create-pr": "git-compare", back: "chevron-left" };
 
 export default class RepoStart extends View {
+  /** @type {ReturnType<typeof branchLayout> | null} */
+  branchLayout;
+
   /** @param {unknown} _props @param {Context} cx */
   init(_props, cx) {
     /** @type {StartProps} */
     const p = props() ?? {};
+    this.openingSize = overlaySize(START_SIZE);
     this.open = p.open ?? [];
     this.sessions = p.sessions ?? [];
     this.busy = p.busy ?? [];
@@ -361,7 +366,7 @@ export default class RepoStart extends View {
     else if (step === "branch") rows = choices(step);
     else rows = choices(step, lists[step], rowsQuery, target);
     this.rows = rows;
-    this.branchLayout = step === "checkouts" && rows.length ? branchLayout(rows) : null;
+    this.branchLayout = null;
     if (repoKey) this.at = Math.max(0, this.rows.findIndex((r) => r.repo?.key === repoKey));
   }
 
@@ -473,7 +478,7 @@ export default class RepoStart extends View {
       return line.id("rs-warning").text_color(t.blocked).tooltip(list.warning)
         .child(div().flex_1().min_w(0).truncate().child(`Couldn't read remote branches: ${list.warning}`));
     }
-    if (this.step === "checkouts" && list && !this.branchLayout?.lines.length) return line.text_color(t.dim).child("No matching branches");
+    if (this.step === "checkouts" && list && this.rows[0]?.action) return line.text_color(t.dim).child("No matching branches");
     if (this.step === "profiles" && list && !this.rows.length) {
       return line.text_color(t.dim).child(icon("x")).child("No profiles available. Press Esc to go back.");
     }
@@ -884,7 +889,7 @@ export default class RepoStart extends View {
     if (session) return { lead: h_flex().w(14).flex_none().justify_center().child(dot(t[session.status] ?? t.muted)), label: `Go to “${session.title}”`, hint: session.status };
     if (profile) return {
       lead: logo(this.agent(profile.tool), t), label: profile.label,
-      rest: [usage(profile.fiveHour, t), usage(profile.week, t), resets(profile.resets, t)],
+      rest: this.usageCells(profile, t),
       said: [`5-hour ${percent(profile.fiveHour)}`, `week ${percent(profile.week)}`, profile.resets && `resets ${profile.resets}`],
     };
     if (action === "terminal") return { lead: icon("terminal").text_color(t.muted), label: "Terminal", hint: "shell" };
@@ -907,7 +912,7 @@ export default class RepoStart extends View {
         h_flex().w(22).flex_none().gap(3).items_center().text_size(11).text_color(t.muted)
           .when(count > 0 || Boolean(c?.open), (el) => el.child(dot(t.muted)))
           .when(count > 0, (el) => el.child(String(count))),
-        div().w(84).flex_none().text_right().truncate().text_size(11).text_color(t[state?.tone] ?? t.dim).child(state?.text ?? ""),
+        div().w(this.stateWidth).flex_none().text_right().truncate().text_size(11).text_color(t[state?.tone] ?? t.dim).child(state?.text ?? ""),
         actions && (i === this.at || i === this.hovered) ? this.actionsButton(r, t) : div().w(ACTIONS_LANE).flex_none(),
       ],
       said: [state?.text, count > 0 && `${count} ${count === 1 ? "session" : "sessions"}`, actions && `actions ${ACTIONS_KEY.label}`],
@@ -951,29 +956,38 @@ export default class RepoStart extends View {
     const c = r.checkout;
     const lanes = c || r.branch || r.remote ? this.lanes(i, r, t) : { cells: [], said: [] };
     const here = c && (c.open || sessionsAt(this.sessions, c.path).length > 0);
-    return h_flex().id(id).h(ROW_HEIGHT).flex_none().px(8).gap(9).rounded(7).items_center().cursor_pointer()
+    const description = [label, note, ...said, ...lanes.said].filter(Boolean).join(", ");
+    return h_flex().id(id).h(ROW_HEIGHT).flex_none().px(8).gap(this.gap).rounded(7).items_center().cursor_pointer()
       .text_color(t.foreground)
       .role("list_box_option").aria_selected(i === this.at)
-      .accessibility_label([label, note, ...said, ...lanes.said].filter(Boolean).join(", "))
+      .accessibility_label(description)
       .when(i === this.at, (el) => el.bg(t.selected).aria_active_descendant())
       .hover((s) => s.bg(t.hover))
+      .when(Boolean(r.profile || r.branch || note || r.act || r.prune), (el) => el.tooltip(r.prune?.path ? `${description}\n${r.prune.path}` : description))
       .when(Boolean(c), (el) => el.tooltip(here ? `${c.path}: sessions run here` : c.path))
       .when(Boolean(r.remote), (el) => el.tooltip(r.remote.base))
-      .when(Boolean(r.prune?.path), (el) => el.tooltip(r.prune.path))
       .child(lead)
       .child(div().flex_1().min_w(0).truncate().when(dim, (el) => el.text_color(t.muted)).when(Boolean(tone), (el) => el.text_color(tone)).child(label))
       .children(rest)
       .children(lanes.cells)
-      .when(note != null, (el) => el.child(hint(note, t)))
+      .when(note != null, (el) => el.child(div().flex_initial().min_w(0).max_w(this.hintWidth).truncate().text_size(11).text_color(t.dim).child(note)))
       .when(Boolean(r.repo), (el) => el.child(this.pinButton(i, r, t)));
+  }
+
+  /** @param {Usage} p @param {Theme} t */
+  usageCells(p, t) {
+    const cells = [usage(p.fiveHour, t, this.usageWidth), usage(p.week, t, this.usageWidth)];
+    if (this.showResets) cells.push(resets(p.resets, t));
+    return cells;
   }
 
   // A second pool of the profile above, as agy has: a line the cursor skips.
   /** @param {Usage} p @param {Theme} t */
   pool(p, t) {
-    return h_flex().h(22).flex_none().pl(31).pr(8).gap(9).items_center().text_color(t.dim)
+    return h_flex().h(22).flex_none().pl(22 + this.gap).pr(8).gap(this.gap).items_center().text_color(t.dim)
       .child(div().flex_1().min_w(0).truncate().text_size(11.5).child(p.label))
-      .child(usage(p.fiveHour, t)).child(usage(p.week, t)).child(resets(p.resets, t));
+      .when(Boolean(p.resets), (el) => el.tooltip(`${p.label}, resets ${p.resets}`))
+      .children(this.usageCells(p, t));
   }
 
   // The branch name of a new worktree, with the rule's message, else where
@@ -992,19 +1006,22 @@ export default class RepoStart extends View {
   }
 
   // Repos can have thousands of remote branches. Only build the visible
-  // lines of the list. Its actions stay pinned below it.
+  // lines of the list. Shrink the list before its pinned actions.
   /** @param {Theme} t @param {Element} note */
   branchList(t, note) {
     const rows = this.rows;
-    const { lines, sizes, height, pinned } = this.branchLayout;
+    const { lines, sizes, height, pinned, scrollWarning } = this.branchLayout;
     // A popup sizes to its content. The virtual list needs a definite height.
-    const listHeight = height + (note ? ROW_HEIGHT : 0);
+    const listHeight = height + (note && !scrollWarning ? ROW_HEIGHT : 0);
     /** @param {ListLine} l */
-    const key = (l) => (l.header ? `h:${l.header}` : rowKey(rows[l.at]));
+    const key = (l) => l.warning ? "warning" : l.header ? `h:${l.header}` : rowKey(rows[l.at]);
     /** @param {string} id */
     const at = (id) => (this.rows === rows ? rows.findIndex((r) => rowKey(r) === id) : -1);
     const list = v_virtual_list("rs-branches", lines.length, sizes, (i) => key(lines[i]),
-      ({ start, end }) => lines.slice(start, end).map((l) => (l.header ? sectionHeader(key(l), l.header, t) : this.row(key(l), l.at, rows[l.at], t))))
+      ({ start, end }) => lines.slice(start, end).map((l) => {
+        if (l.warning) return note;
+        return l.header ? sectionHeader(key(l), l.header, t) : this.row(key(l), l.at, rows[l.at], t);
+      }))
       .size_full().track_scroll(this.branchScroll)
       .on_item_click((id, cx) => {
         const i = at(id);
@@ -1021,16 +1038,16 @@ export default class RepoStart extends View {
       return this.row(`rs-${rowKey(r)}`, i, r, t)
         .on_click((_e, cx) => { if (this.rows[i] === r) this.choose(i, cx); });
     });
-    return v_flex().flex_none()
+    return v_flex().flex_initial().min_h(0)
       .child(v_flex().h(listHeight).min_h(0)
-        .when(Boolean(note), (el) => el.child(note))
+        .when(Boolean(note) && !scrollWarning, (el) => el.child(note))
         .child(div().id("rs-branch-area").relative().flex_1().min_h(0).role("list_box").accessibility_label(this.title())
           .on_mouse_move((e, cx) => this.trackHover(e, sizes, lines, cx))
           .on_hover((inside, cx) => { if (!inside) this.trackHover(null, sizes, lines, cx); })
           .on_mouse_down("left", (e) => { this.laneHit = this.onActionsLane(e); })
-          .child(list).child(Scrollbar.vertical("rs-branches").absolute().inset_0())))
-      .child(v_flex().flex_none().mt(4).pt(4).border_t_1().border_color(t.border)
-        .role("list_box").accessibility_label("Actions").children(actions));
+          .child(list).child(Scrollbar.vertical("rs-branches").absolute().inset_0().mode("always"))))
+      .when(actions.length > 0, (el) => el.child(v_flex().flex_none().mt(4).pt(4).border_t_1().border_color(t.border)
+        .role("list_box").accessibility_label("Actions").children(actions)));
   }
 
   // Whether the press `e` in the branch list is on a row's actions lane.
@@ -1050,15 +1067,24 @@ export default class RepoStart extends View {
     cx.notify();
   }
 
-  /** @param {Theme} t */
-  list(t) {
+  /** @param {Theme} t @param {number} [height] */
+  list(t, height = Infinity) {
     const note = this.note(t);
     const count = this.rows.length;
     this.at = Math.max(0, Math.min(this.at, count - 1));
+    if (this.step === "checkouts" && count && !this.rows[0].action) {
+      // Leave a full row above the divider and the one or two actions.
+      const actions = this.rows[count - 2]?.action ? 2 : 1;
+      const pin = height >= 9 + (actions + 1) * ROW_HEIGHT + (note ? ROW_HEIGHT : 0);
+      const scrollWarning = Boolean(note) && height < 2 * ROW_HEIGHT;
+      if (this.branchLayout?.pin !== pin || this.branchLayout.scrollWarning !== scrollWarning) {
+        this.branchLayout = branchLayout(this.rows, pin, scrollWarning);
+      }
+    }
     const layout = this.branchLayout;
     // Bring the cursor's row into view when it moves. A pinned action is in view.
     const at = !count ? -1 : layout ? layout.positions[this.at] ?? -1 : this.at + (note ? 1 : 0);
-    const shown = `${this.step}:${at}`;
+    const shown = `${this.step}:${at}:${height}:${layout?.pinned.length}`;
     if (shown !== this.shown) {
       this.shown = shown;
       if (at >= 0 && layout) this.branchScroll.scroll_to_item(at, "center");
@@ -1081,17 +1107,32 @@ export default class RepoStart extends View {
 
   render() {
     const t = /** @type {Theme} */ (theme());
-    return v_flex().id("repo-start").track_focus(this.handle).size_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
+    const { width, height } = overlaySize(this.openingSize);
+    // Below 300 px the regular columns leave less than 82 px for a profile name.
+    this.gap = width < 300 ? 4 : 9;
+    this.hintWidth = width / 3;
+    this.usageWidth = width < 300 ? 34 : 44;
+    this.showResets = width >= 240;
+    this.stateWidth = width < 300 ? 52 : 84;
+    // The frame has a 1 px border. Keep the filter and one option in short windows.
+    const room = height - 2 - 10 - (this.filterInput ? 40 : 0);
+    const minList = this.step === "checkouts" && this.lists.checkouts?.warning ? 2 * ROW_HEIGHT : ROW_HEIGHT;
+    const title = room >= 26 + minList ? 26 : 0;
+    const footer = room >= title + SECTION_HEIGHT + 4 + minList ? SECTION_HEIGHT + 4 : 0;
+    return v_flex().id("repo-start").track_focus(this.handle).size_full().max_w(width - 2).max_h(height - 2).min_h(0).p(5).bg(t.popover).text_size(12.8)
       .on_key_down((e, cx) => this.onKey(e, cx))
-      .child(h_flex().h(26).flex_none().px(8).gap(9).items_center().text_size(11.5).text_color(t.dim)
+      .when(title > 0, (root) => root.child(h_flex().h(title).flex_none().px(8).gap(this.gap).items_center().text_size(11.5).text_color(t.dim)
         .child(div().flex_1().min_w(0).truncate().child(this.title()))
-        .when(this.step === "profiles" || this.step === "continue", (el) => el.child(div().w(44).text_right().child("5h")).child(div().w(44).text_right().child("week")).child(div().w(52).text_right().child("resets"))))
+        .when(this.step === "profiles" || this.step === "continue", (el) => el
+          .child(div().w(this.usageWidth).text_right().child("5h"))
+          .child(div().w(this.usageWidth).text_right().child("week"))
+          .when(this.showResets, (line) => line.child(div().w(52).text_right().child("resets"))))))
       .when(Boolean(this.filterInput), (el) => el.child(h_flex().h(36).flex_none().mx(3).mb(4).px(8).gap(9).items_center().rounded(9).border_1()
         .border_color(this.focusedInput === this.filterInput ? t.accent : t.input).bg(t.background)
         .child(icon("search").text_color(t.dim))
         .child(Input.new(this.filterInput).flex_1().h_full().text_size(12.8).text_color(t.foreground))))
-      .child(this.list(t))
-      .child(this.footer(t));
+      .child(this.list(t, room - title - footer))
+      .when(footer > 0, (el) => el.child(this.footer(t)));
   }
 
   // The keys of this step, right-aligned below the list.

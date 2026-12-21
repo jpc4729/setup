@@ -348,7 +348,7 @@ const host = `
   export const InputState = { new: () => ({ on() {} }) }, ScrollHandle = { new() {} };
   export const div = null, svg = null, image = null, v_flex = null, h_flex = null, Button = null, Input = null;
   export const run = null, props = null, closeOverlay = null, theme = null, home = () => ${JSON.stringify(HOME)};
-  export const checking = () => false, appHome = () => "/app";
+  export const checking = () => false, appHome = () => "/app", settings = () => ({ zoom: 1 });
   export const knownAgents = () => globalThis.tools.promise, exec = (...args) => globalThis.execute(...args);
 `;
 registerHooks({

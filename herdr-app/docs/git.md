@@ -10,13 +10,13 @@ Click the branch beside Notes. Review the files and target, choose an action and
 - “Commit all and push” includes new files Git does not ignore and pushes earlier outgoing commits too. On `main` it pushes directly to `main`. If the push fails, the commit stays local.
 - “Move to a new worktree and open a PR” backs up changes in a stash and moves them to a new branch. The original branch must be on GitHub. It becomes the PR base. The current checkout stays on its branch.
 
-Choose “Git: Show git output” in the command palette for errors and recovery steps.
+In a small window, scroll the commit form or confirmation to review the details above the buttons. Choose “Git: Show git output” in the command palette for errors and recovery steps.
 
 ## Manage worktrees
 
 Open “…” on a repository in Spaces.
 
-- Choose “New session in a checkout…” to search local and remote branches. Fetch first to refresh the list.
+- Choose “New session in a checkout…” to search local and remote branches. Fetch first to refresh the list. In a short window, scroll to the end of the list for the worktree actions. From the first row, press Up to reach the last action.
 - Choose “New worktree…”, enter a `<type>/<slug>` branch name and select a profile to create a worktree.
 - “Clean up merged…” skips worktrees with changes or open sessions and branches merged less than a day ago. Press Space to uncheck a row and `Cmd Enter` to remove the checked items.
 

@@ -4,11 +4,11 @@ This repo exists only to share my personal setup. The shortcuts, models, layout,
 
 I usually have a feature in progress, a fix waiting for an answer, and a review I need to read. Three tabs called `main` tell me very little. I want to see which checkout each task belongs to, who needs me, and what I can safely leave running.
 
-![Herdr with the api and web repositories open. The login fix needs an answer, the dark mode tests are done, and the picker previews three files on feat/rate-limit.](docs/images/workbench.png)
+![Codex shows three rate limit tickets on feat/rate-limit. In the Herdr sidebar, the login fix needs an answer and the dark mode tests are done.](docs/images/workbench.png)
 
-Herdr is the terminal app I use on macOS. I call my [desktop layout](herdr-app/README.md) Workbench. The `workbench` command helps me find a session. The Workbench skill lets one agent coordinate several others. All three screenshots show the running app with sample repositories, sessions, agent states, and usage figures.
+Herdr is the terminal app I use on macOS. I call my [desktop layout](herdr-app/README.md) Workbench. The `workbench` command helps me find a session. The Workbench skill lets one agent coordinate several others. The screenshots show the running app with sample repositories, conversations, agent states, and usage figures.
 
-[Sidebar](#the-sidebar) · [Worktrees](#worktrees) · [Session picker](#workbench) · [Agent rules](#why-i-use-agentsmd) · [Parallel agents](#workbench-subagents) · [Install](#install) · [Credits](#references-and-credits)
+[Sidebar](#the-sidebar) · [Worktrees](#worktrees) · [Session picker](#workbench) · [Agent rules](#why-i-use-agentsmd) · [Native and Workbench agents](#workbench-subagents) · [Install](#install) · [Credits](#references-and-credits)
 
 ## The sidebar
 
@@ -52,45 +52,55 @@ The [picker reference](herdr-app/workbench-cli/README.md) covers profile changes
 
 ## Why I use AGENTS.md
 
-I want a fresh session to know which decisions it can make without interrupting me. I write the rules for [Claude Code](claude/CLAUDE.md) first, then adapt them for [Codex](codex/AGENTS.md) and [Grok](grok/AGENTS.md). I keep the [checkout rules](src/AGENTS.md) in `~/.local/src` because a branch switch there could change the files under another session.
+When I ask for a rate limit, I want to decide how many requests a customer gets. I don’t want to decide which files to read, which tests to run, or whether two workers can safely edit the same checkout. My agent instructions make those choices consistent across sessions.
 
-- For a simple fix, the main agent does the work directly. When one change depends on another, I use a plan so the next worker starts only after the required checks pass.
-- I give each task one owner. One worker can edit the rate limiter while another writes the tests. If both need the same file, they take turns so the second worker sees the first worker’s changes.
-- A rate limiter can pass a test with one API key and still block every customer. I want a test that shows a second key still works after the first hits its limit. The main agent checks the combined diff and runs the full CI test suite for code changes.
-- Agents can run local checks without asking each time. I decide which changes to save and share, so Git writes such as commits and pushes need my explicit request. I also require approval before an agent spends money, changes access, or deletes data it cannot recover.
+I write the rules for [Claude Code](claude/CLAUDE.md) first, then adapt them for [Codex](codex/AGENTS.md) and [Grok](grok/AGENTS.md). The [checkout rules](src/AGENTS.md) live in `~/.local/src` because a branch switch there could change the files under another session. Agents can run local checks on their own. Commits and pushes need my explicit request. Spending money, changing access, or deleting data I can’t recover needs my approval.
 
 ## Workbench subagents
 
-The [Workbench skill](skills/my-skills/workbench/SKILL.md) lets the main session start workers in Herdr Core terminals. Workers use the coordinator’s tool by default. For a review in a separate Workbench terminal, I ask for a different tool by name. I can open a worker’s terminal to see why it stopped. The coordinator gets a short report and checks the actual changes.
+The main session coordinates the work and owns the result. For a small fix, it usually makes the edit itself. I give it two ways to delegate.
 
-I use native subagents for quick research and specialist checks. I use Workbench when independent tasks have clear file boundaries and I want to follow them in separate terminals. Several workers can share one checkout. A separate branch still needs a separate worktree.
+- A native subagent runs inside the tool I’m already using. I use one for a short task, a specialist check, or work that needs close coordination. A scout can trace how the API identifies a customer and return the relevant files without filling the main conversation with search results.
+- A [Workbench subagent](skills/my-skills/workbench/SKILL.md) runs in its own Herdr Core terminal. I use one for a large, independent task with its own files and check, or whenever I explicitly request Workbench, even for a small task. I can watch the terminal, see a blocked worker in the sidebar, or [take over](docs/agents.md#when-a-worker-goes-quiet).
+
+A worker can run either way. In the same task, a native planner can write the tickets, Workbench workers can implement them, and a native reviewer can check the result. They share one checkout, so each file has one owner at a time.
 
 ### An example request
 
-Here I start Claude Code in a local Herdr desktop terminal. Claude Code runs the two workers. I ask Codex to review their work. Grok also uses `/workbench`. A Codex coordinator uses `$workbench`.
+In the Codex session above, I can follow up with this request. Claude Code and Grok use `/workbench` in place of `$workbench`.
 
 ```text
-/workbench Add a rate limit of 100 requests per API key per minute.
+$workbench Implement the rate limit plan.
 Please trigger parallel workbench subagents.
-
-Give the implementation worker src/limits.ts and src/middleware/rate-limit.ts.
-Give the test worker tests/rate-limit.test.ts. Check that one key hitting
-the limit leaves a second key usable.
-
-After both finish, have a fresh Codex Workbench reviewer check the combined diff.
+Check that key B still works after key A exceeds 100 requests in a minute.
 Run the API tests and report what passed. Do not stage, commit, or push.
 ```
 
+Workers use the coordinator’s tool by default. If I’m in Claude Code and want a separate Codex review, I ask for a Codex Workbench reviewer.
+
 ### How I keep workers coordinated
 
-1. The coordinator records the tasks, owners, and checks in a run log. It queues the review until both edits are ready.
-2. Each editing worker gets a brief and a set of paths. `herd.py start --owns` refuses overlapping assignments registered by live workers. This check depends on workers declaring and respecting their paths.
-3. Each attempt and follow-up gets a separate report. A worker can ask a question or report that it is still waiting. The coordinator reads the result, checks the diff, and acknowledges it. If a file changes after that, Workbench can flag it for another check.
-4. The main session checks the combined work. Cleanup waits for confirmation that the workers have finished. If I take over a worker, the coordinator stops sending it tasks.
+When one part must pass before another can start, a [planner](claude/agents/planner.md) writes a plan. The main session shows me its path and the ticket list before work starts. Each ticket gives one fresh worker a goal, the files it owns, an example to follow, a check, and any tickets it must wait for.
 
-The coordinator can run three direct Workbench workers or reviewers across all runs. Each can start one Workbench child. The child cannot start another. Idle and blocked workers still occupy slots. Native subagents have separate limits.
+1. T1 adds the counter in `src/limits.ts`. The main session runs the ticket’s check. Request 100 must pass and request 101 must fail for the same key within a minute.
+2. T2 and T3 both say `After: T1`. Once T1 passes, one worker connects the counter to `src/middleware/rate-limit.ts`. Another tests the counter directly in `tests/rate-limit.test.ts`. They can start together because neither needs the other’s changes. If they needed the same file, the planner would put them in sequence.
+3. The main session [checks each ticket](claude/plan-build.md) and runs the shared build or type check. A failed check goes back to the worker with the command and the failing lines. Only tickets that pass get `Status: done` and a `Result:` in the plan.
 
-The [coordination guide](docs/agents.md#running-workbench) explains the six templates, account selection, stalled workers, and how to recover reports.
+Here’s why I check the pieces together. The counter could pass every unit test while the middleware sends it the same key for every customer. In one minute, request 101 from key A should get HTTP 429 and the first request from key B should get HTTP 200.
+
+The main session checks the combined diff and runs the full CI test suite for code changes. For planned work, a [reviewer](docs/agents.md#native-roles-and-review) looks for defects and a verifier checks the reported results.
+
+### What I keep and what goes in /tmp
+
+- The checkout holds the code and tests I want to review together.
+- The planner saves this example in `~/.local/state/plans/acme/api/key-limits.md`, outside Git. The plan and ticket results stay there until I ask to delete them.
+- [`scratch herd-key-limits`](bin/scratch) gives each Workbench run a fresh folder such as `/tmp/agents/acme/api/herd-key-limits.aB3cD4/`. Temporary scripts go in `scripts/`, downloads in `downloads/<name>/`, and coordination files in `logs/`.
+
+If I return to a blocked run, `logs/run.md` tells me who owns each task and which questions are open. For T1, I can compare the assignment in `logs/counter.brief.md` with the worker’s report in `logs/counter.a1.r1.md`. Each attempt and follow-up gets a separate report, so a late answer can’t replace a newer one.
+
+After the checks and review, the coordinator stops its finished workers and uses `herd.py clean` to remove that run’s folder. I can close the terminals, keep the plan, and review just the three files in the commit dialog below.
+
+The [coordination guide](docs/agents.md#running-workbench) explains how Workbench checks declared paths for overlap, queues tasks when all three direct slots are full, and recovers reports after a restart.
 
 ## Review and finish
 

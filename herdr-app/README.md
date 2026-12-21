@@ -21,7 +21,7 @@ At the next macOS login, [the login agent](workbench-cli/com.jpc4729.herdr-login
 
 ## Find the right terminal
 
-![Spaces groups terminals under api and web. Agents groups a question, an unread result, and a running task by priority. The terminal shows the Workbench picker with example data.](../docs/images/workbench.png)
+![An open Codex session shows a sample rate limit plan. Spaces groups the terminals by repository and checkout. Agents puts the blocked login fix above the completed tests and the running database task.](../docs/images/workbench.png)
 
 - If I know the project, I use Spaces. The upper list groups repositories, checkouts, and live terminals. A folded row keeps the most urgent status from its children. I can pin a repo with `Ctrl-S` in the Start popup to keep it visible after the last terminal closes.
 - If I know the status, I choose [Sessions beside Spaces](docs/sessions.md#find-a-live-session). I can filter live agents and sub-agents across projects by Blocked, Running or Completed. Completed keeps results I have read while the agent stays open and its latest report is `done`.

@@ -5,8 +5,8 @@ I develop the workflow in [Claude Code](../claude/README.md) first. [Codex](../c
 ## Choose the right kind of help
 
 - For a short edit, I keep the work in the main session.
-- For a focused question, I use a native subagent. A scout can map a call path without putting every file in the main conversation.
-- For independent edits I want to watch, I use [Workbench workers](#running-workbench). I can inspect each terminal, answer a question, or take over a session.
+- For short tasks, specialist checks, or work that needs close coordination, I use a native subagent. A scout can map a call path without putting every file in the main conversation.
+- For large, independent tasks, I use [Workbench workers](#running-workbench). I can inspect each terminal, answer a question, or take over a session. An explicit Workbench request also applies to a small task.
 - For two changes that need the same file, I assign them in sequence. For changes that need separate branches, I use [separate worktrees](local-src.md).
 
 ## Running Workbench

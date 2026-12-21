@@ -4,10 +4,22 @@ import { herdOpen } from "./model.js";
 import { urgency } from "./live.js";
 
 /** @import { SpaceInfo } from "herdr" */
-/** @import { Entry, Group, Item, Kid, Place, Row, Saved, SavedState } from "./model.js" */
+/** @import { Entry, Group, Item, Kid, Place, Row, Saved, SavedState, SessionItem } from "./model.js" */
 /** @typedef {{kind: "repo", group: Group} | {kind: "place", place: Place, repo: string} | {kind: "session", entry: Entry, place: Place, open: boolean} | {kind: "kid", kid: Kid} | {kind: "note", text: string} | {kind: "saved", saved: Saved, place: Place, state: SavedState}} Content */
 /** @typedef {Content & {id: string, depth: number, last?: number}} Line */
 /** @typedef {{kind: "rail", id: string, space: SpaceInfo, number: number, entries: Row[], top: Row}} Rail */
+/** @typedef {{kind: "result", id: string, item: SessionItem}} Result */
+
+/** @param {SessionItem} item */
+export const resultId = (item) => `result-${item.key}`;
+
+/** @param {SessionItem[]} choices @param {string} target */
+export function sessionRows(choices, target) {
+  /** @type {Result[]} */
+  const out = choices.map((item) => ({ kind: "result", id: resultId(item), item }));
+  const peek = target ? choices.findIndex(({ row }) => row.terminal === target) : -1;
+  return { out, activeAt: peek < 0 ? choices.findIndex(({ row }) => row.selected) : peek };
+}
 
 /**
  * @param {Item[]} items

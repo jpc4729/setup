@@ -7,9 +7,21 @@ import { ROW_HEIGHT } from "./layout.js";
 // ScrollHandle reports script pixels after layout. Before the first
 // measurement the whole window is an upper bound on the list height.
 export class RowViewport {
+  constructor(rowHeight = ROW_HEIGHT) {
+    this.rowHeight = rowHeight;
+    this.end = checking() ? 0 : Math.ceil(window.viewport_size().height / (Number(settings().zoom) || 1) / rowHeight);
+  }
+
   first = 0;
-  end = checking() ? 0 : Math.ceil(window.viewport_size().height / (Number(settings().zoom) || 1) / ROW_HEIGHT);
   count = 0;
+  /** @type {string} */
+  activeId = null;
+  /** @type {string} */
+  revealed = null;
+  /** @type {string} */
+  focusedRow = null;
+  /** @type {string} */
+  lastFocus = null;
   /** @type {import("gpui-kit").Task} */
   pending = null;
   hovered = false;
@@ -17,6 +29,12 @@ export class RowViewport {
   /** @param {number} index */
   includes(index) {
     return index >= this.first && index < this.end;
+  }
+
+  pause() {
+    this.hovered = false;
+    this.pending?.cancel();
+    this.pending = null;
   }
 
   // Wheel, resize, scrollbar drag and reveal can all arrive before layout.
@@ -38,14 +56,14 @@ export class RowViewport {
       }
       const y = scroll.offset().y;
       // Allow a few rows for the next frame of a wheel gesture.
-      const first = Math.max(0, Math.floor(y / ROW_HEIGHT) - 3);
-      const end = Math.ceil((y + height) / ROW_HEIGHT) + 3;
+      const first = Math.max(0, Math.floor(y / this.rowHeight) - 3);
+      const end = Math.ceil((y + height) / this.rowHeight) + 3;
       if (first !== this.first || end !== this.end) {
         this.first = first;
         this.end = end;
         cx.notify();
         this.watch(scroll, cx);
-      } else if (this.hovered && this.count * ROW_HEIGHT > height) {
+      } else if (this.hovered && this.count * this.rowHeight > height) {
         this.watch(scroll, cx, 80);
       }
     });

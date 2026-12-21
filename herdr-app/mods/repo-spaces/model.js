@@ -8,7 +8,8 @@ export { clean };
 /** @import { Helper, Summary } from "./live.js" */
 /** @typedef {import("./live.js").Terminal} Terminal */
 /** @typedef {{path: string, machine: string}} Location */
-/** @typedef {{terminal: string, pane: string, tab: string, space: string, title: string, cwd: string, program: Program, status: Status | null, selected: boolean, detail?: string}} LiveRow */
+/** @typedef {{state: "blocked" | "running" | "completed", checkout: string, tool: string, since: number | null, ageText: string | null, reason: string | null}} SessionReport */
+/** @typedef {{terminal: string, pane: string, tab: string, space: string, title: string, cwd: string, program: Program, status: Status | null, selected: boolean, detail?: string, session?: SessionReport}} LiveRow */
 /** @typedef {LiveRow & {key: string, branch: string, root: string}} Session */
 /** @typedef {Session & {id: string, kids: Kid[], kidStatus: Status | null, place?: never}} Entry */
 /** @typedef {LiveRow & {depth: number, lines: string[], machine: string, place?: Location, key?: never, id?: never, kids?: never}} Kid */
@@ -20,6 +21,7 @@ export { clean };
 /** @typedef {{key: string, path: string}} Pin */
 /** @typedef {{shown: string, row: string}} Jump */
 /** @typedef {{key: string, row: Row, place: Place, path: string}} WaitingItem */
+/** @typedef {WaitingItem & SessionReport} SessionItem */
 /** @typedef {ReturnType<typeof build>} Sidebar */
 /** @typedef {ReturnType<typeof liveAgents>[number]} LiveAgent */
 
@@ -60,15 +62,32 @@ function kidRow({ terminal: k, pane, title, status, lines }, spaceOf) {
 /** @param {{program: Program, status: string}} p */
 const isAgent = (p) => p.program?.agent || Boolean(p.status);
 
-// The rows of a space: one per agent, or with no agent its first terminal, or
-// with no terminal the space itself, so a click always reaches it. A shell
-// beside an agent gets no row.
-/** @param {SpaceInfo} s @param {PaneInfo[]} own @param {Set<string>} roots @param {string} home @returns {Session[]} */
-function entriesOf(s, own, roots, home) {
-  const agents = own.filter((p) => p.terminal && isAgent(p));
+// A visible "done" marks an unread result, even for a raw "idle" report.
+// Reading a real completion changes the pane to "idle" but leaves the raw report.
+/** @param {Row} row @param {Terminal} terminal @returns {SessionReport["state"] | null} */
+function sessionState(row, terminal) {
+  if (!row.status || row.program?.shell || terminal?.program?.shell || (terminal && terminal.state !== "live")) return null;
+  if (row.status === "blocked") return "blocked";
+  if (row.status === "working") return "running";
+  return terminal?.status === "done" ? "completed" : null;
+}
+
+/** @param {ReturnType<typeof placeOf>} at @param {string} branch @param {string} repo */
+function sessionCheckout(at, branch, repo) {
+  if (at.machine) return `${at.machine} › ${at.path || at.label}`;
+  if (at.repo) return `${repo ?? at.name} › ${branch || at.label}`;
+  return branch ? `${at.label} › ${branch}` : at.label;
+}
+
+// Keep shells with live children so another agent in the same space cannot hide them.
+// With neither, use the first terminal or the space itself as the click target.
+/** @param {SpaceInfo} s @param {PaneInfo[]} own @param {Set<string>} roots @param {string} home
+ * @param {(address: string) => boolean} hasKids @returns {Session[]} */
+function entriesOf(s, own, roots, home, hasKids) {
+  const sessions = own.filter((p) => p.terminal && (isAgent(p) || hasKids(p.terminal)));
   const first = own.find((p) => p.terminal) ?? null;
   const root = addSpaceRoot(s, first, roots, home);
-  return (agents.length ? agents : [first]).map((p) => ({
+  return (sessions.length ? sessions : [first]).map((p) => ({
     key: p?.pane ?? s.id,
     space: s.id,
     tab: p?.tab ?? null,
@@ -138,16 +157,39 @@ export function build(sp, ps, ts, home, saved = [], pins = [], agents = []) {
   }
   /** @type {Set<string>} */
   const roots = new Set();
-  const entries = sp.flatMap((s) => entriesOf(s, mine.get(s.id), roots, home));
-  const { nested, kidsOf } = liveTree(entries.map((e) => e.terminal), ts, paneOf);
+  const folders = { src, home, roots };
+  const { nested, kidsOf, hasKids } = liveTree([...paneOf.keys()], ts, paneOf);
+  const entries = sp.flatMap((s) => entriesOf(s, mine.get(s.id), roots, home, hasKids));
   const report = reports(agents, ts);
-  /** @param {Row} row @param {Session} parent */
-  const detail = (row, parent) => {
+  // A child can be the only session in its repository. Count each owner once.
+  /** @type {Map<string, Set<string>>} */
+  const reposByName = new Map();
+  /** @param {string} key @param {string} name */
+  const noteRepo = (key, name) => {
+    if (!reposByName.has(name)) reposByName.set(name, new Set());
+    reposByName.get(name).add(key);
+  };
+  /** @param {string} key @param {string} name */
+  const repoLabel = (key, name) => reposByName.get(name)?.size > 1 ? key : name;
+  /** @param {Row} row @param {Session} parent @param {ReturnType<typeof placeOf>} at */
+  const describe = (row, parent, at) => {
     const space = byId.get(row.space) ?? byId.get(parent.space);
     const pane = paneOf.get(row.terminal);
-    const { app, ageText, reason } = report(row.terminal, row.status, !row.pane);
-    const where = [row.place?.machine ?? space.machine, row.cwd || parent.cwd || space.name, "branch" in row ? row.branch : pane?.branch];
-    return [row.title, row.program?.name || pane?.app || app, ...where, stateDetail(row.status, ageText, reason)].filter(Boolean).join(" · ");
+    const { app, ageText, reason, terminal, since } = report(row.terminal, row.status, !row.pane);
+    const branch = "branch" in row ? row.branch : pane?.branch;
+    const where = [row.place?.machine ?? space.machine, row.cwd || (row.place ? row.place.path : parent.cwd || space.name), branch];
+    const tool = row.program?.name || pane?.app || app;
+    row.detail = [row.title, tool, ...where, stateDetail(row.status, ageText, reason)].filter(Boolean).join(" · ");
+    const state = sessionState(row, terminal);
+    if (!state) return;
+    if (row.place?.path && at.repo) noteRepo(at.repo, at.name);
+    row.session = {
+      state, tool, since, ageText, reason: reason ?? null,
+      get checkout() {
+        if (row.place && !row.place.path) return row.place.machine || "Local";
+        return sessionCheckout(at, branch, repoLabel(at.repo, at.name));
+      },
+    };
   };
   // A kept child can have a pane without an agent status or a session row.
   const active = sp.find((s) => s.active);
@@ -170,8 +212,6 @@ export function build(sp, ps, ts, home, saved = [], pins = [], agents = []) {
   const groups = new Map();
   /** @type {Map<string, Place>} */
   const places = new Map();
-  /** @type {Map<string, number>} */
-  const names = new Map();
   /** @param {string} machine */
   const itemsOf = (machine) => {
     if (!machines.has(machine)) machines.set(machine, []);
@@ -183,24 +223,31 @@ export function build(sp, ps, ts, home, saved = [], pins = [], agents = []) {
     const group = { id: `repo-${key}`, key, name, label: name, path, places: [], ...emptySummary(), selected: false };
     groups.set(key, group);
     itemsOf("").push({ group });
-    names.set(name, (names.get(name) ?? 0) + 1);
+    noteRepo(key, name);
     return group;
   };
   for (const entry of entries) {
     if (nested.has(entry.terminal)) continue;
     const kids = kidsOf(entry.terminal).map((k) => kidRow(k, spaceOf));
     const e = { ...entry, id: `session-${entry.key}`, kids, kidStatus: topStatus(kids) };
-    e.detail = detail(e, e);
+    const at = placeOf(e, byId.get(e.space), folders);
+    describe(e, e, at);
     consider(e);
     for (const k of e.kids) {
       consider(k);
       // A kept worker can run in another checkout or on another machine.
       const space = byId.get(k.space);
-      if (space) k.place = placeOf({ cwd: k.cwd || space.folder }, space, { src, home, roots });
-      else if (k.cwd) k.place = { path: k.cwd, machine: k.machine ?? byId.get(e.space).machine };
-      k.detail = detail(k, e);
+      let checkout = at;
+      if (space) {
+        checkout = placeOf({ cwd: k.cwd || space.folder }, space, folders);
+        k.place = checkout;
+      } else {
+        const machine = k.machine === undefined ? at.machine : k.machine ?? "";
+        if (k.cwd || machine !== at.machine) k.place = { path: k.cwd ?? null, machine };
+        if (k.cwd) checkout = placeOf(k, { id: k.terminal, name: k.cwd, machine }, folders);
+      }
+      describe(k, e, checkout);
     }
-    const at = placeOf(e, byId.get(e.space), { src, home, roots });
     let place = places.get(at.key);
     if (!place) {
       place = {
@@ -245,8 +292,7 @@ export function build(sp, ps, ts, home, saved = [], pins = [], agents = []) {
   for (const x of places.values()) arrange(x.entries, (e) => e);
   for (const g of groups.values()) {
     arrange(g.places, (x) => x);
-    // Two owners with the same repo name show as owner/repo.
-    g.label = names.get(g.name) > 1 ? g.key : g.name;
+    g.label = repoLabel(g.key, g.name);
     if (g.places.length) g.path = (g.places.find((x) => x.label === "main" || x.label === "master") ?? g.places[0]).path;
   }
   const items = [...machines.values()].flat();
@@ -312,11 +358,10 @@ const stillShown = (jump, shown) => Boolean(jump) && jump.shown === (shown && id
 /** @param {Place} place */
 export const placeName = (place) => place.path && !place.machine && place.branch?.replaceAll("/", "-") === place.label ? place.branch : place.label;
 
-// Build just the open list. The live tree already gives depth-first display
-// order, including kept children. Keep the entire route in the key so a move
-// or a replacement in the same pane invalidates an outstanding choice.
-/** @param {Group | Place} scope */
-export function waitingIn(scope) {
+// The live tree already gives depth-first display order, including kept
+// children. A move or a replacement in the same pane invalidates the key.
+/** @param {Group | Place} scope @param {(row: Row) => boolean} include */
+function choicesIn(scope, include) {
   /** @type {WaitingItem[]} */
   const items = [];
   for (const place of "places" in scope ? scope.places : [scope]) {
@@ -325,18 +370,37 @@ export function waitingIn(scope) {
     for (const entry of place.entries) {
       for (const row of [entry, ...entry.kids]) {
         parents.length = "depth" in row ? row.depth + 1 : 0;
-        if (row.status === "blocked" || row.status === "done") {
+        if (include(row)) {
           const route = [...parents, row].map((x) => [x.terminal, x.pane, x.tab, x.space, x.cwd, x.place?.machine ?? ("machine" in x && x.machine)]);
           const key = JSON.stringify([place.key, place.machine, entry.branch, route]);
-          const location = row.place?.path && row.place.path !== place.path ? row.place.path : placeName(place);
-          const path = [location, ...parents.map((x) => x.title)].join(" / ");
+          const location = row.place && row.place.path !== place.path ? row.place.path : placeName(place);
+          const path = [location, ...parents.map((x) => x.title)].filter(Boolean).join(" / ");
           items.push({ key, row, place, path });
         }
         parents.push(row);
       }
     }
   }
-  return items.sort((a, b) => urgency(b.row.status) - urgency(a.row.status));
+  return items;
+}
+
+/** @param {Group | Place} scope */
+export function waitingIn(scope) {
+  return choicesIn(scope, (row) => row.status === "blocked" || row.status === "done")
+    .sort((a, b) => urgency(b.row.status) - urgency(a.row.status));
+}
+
+/** @param {Item[]} items @returns {SessionItem[]} */
+export function sessionsIn(items) {
+  return items.flatMap(({ group, place }) => choicesIn(group ?? place, (row) => Boolean(row.session)))
+    .map((item) => ({ ...item, ...item.row.session }));
+}
+
+/** @param {SessionItem[]} choices */
+export function sessionCounts(choices) {
+  const totals = { all: choices.length, blocked: 0, running: 0, completed: 0 };
+  for (const { state } of choices) totals[state]++;
+  return totals;
 }
 
 // Focusing a pane changes the shown row. A preview leaves it where it was.

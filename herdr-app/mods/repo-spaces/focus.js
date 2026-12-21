@@ -113,11 +113,13 @@ export class RowFocus {
   // The "focus" command: pane navigation (pane.go) gave the list the
   // keyboard, or an overlay over it closed. After an overlay that this copy
   // opened while the keyboard was elsewhere, it stays where that overlay left it.
-  /** @param {string | null} first */
-  focusCommand(first) {
+  /** @param {string | null} first @param {FocusHandle} [empty] */
+  focusCommand(first, empty) {
     const hadKeys = this.overlayKeys;
     this.overlayKeys = null;
-    if (hadKeys !== false) this.enter(first);
+    if (hadKeys === false) return;
+    if (empty && !this.listed.length) return empty.focus();
+    this.enter(first);
   }
 
   // Whether a row, or a menu that opened while one had it, has the keyboard.

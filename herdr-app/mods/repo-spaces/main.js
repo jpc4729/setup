@@ -14,10 +14,10 @@ import {
 } from "herdr";
 import {
   build, reorder, moves, nextWaiting, freshProfiles, pinnedRepos, sessionLabel, ownerHint, revealTarget, hasKid,
-  toggleHerds, keepShutAfter, startContext, sessionId, placeName, waitingIn, waitingJump,
+  toggleHerds, keepShutAfter, startContext, sessionId, placeName, waitingIn, waitingJump, sessionsIn, sessionCounts,
 } from "./model.js";
-import { ROW_HEIGHT, SidebarWidth } from "./layout.js";
-import { orderedRows, railRows } from "./outline.js";
+import { ROW_HEIGHT, SESSION_HEIGHT, SidebarWidth } from "./layout.js";
+import { orderedRows, railRows, resultId, sessionRows } from "./outline.js";
 import { RowViewport } from "./viewport.js";
 import {
   capital, errorText, paletteHint, countParts, placeLabel, menuHeader, sidebarLayout, rowLanes, placeKind, factsPath,
@@ -33,18 +33,19 @@ import { popupSize, START_SIZE } from "./popup.js";
 import { readyRows, stateDetail } from "./live.js";
 import { machineRows, symbol, dot, logo, number, stateIcon, total } from "./status.js";
 import {
-  search, pad, rowButton, foldButton, pencil, countChip, alertButton, menuLine, menuList,
+  search, viewSwitch, sessionResult, filterTabs, filterPicker, emptySessions, resumedSession,
+  pad, rowButton, foldButton, pencil, countChip, alertButton, menuLine, menuList,
   savedNote, summary, summaryDetail, unreported, herdLabel, treeLines, waitingList, waitingLine, compact, offscreen,
 } from "./rows.js";
 
 /** @import { ClickEvent, Context, Element, MouseMoveEvent, MouseButtonEvent, Point, Task } from "gpui-kit" */
 /** @import { OverlaySpec, SpaceInfo } from "herdr" */
-/** @import { Entry, Group, Jump, Kid, Pin, Place, Row, Saved, SavedState } from "./model.js" */
-/** @import { Line, Rail } from "./outline.js" */
+/** @import { Entry, Group, Jump, Kid, Pin, Place, Row, Saved, SavedState, SessionItem } from "./model.js" */
+/** @import { Line, Rail, Result } from "./outline.js" */
 /** @import { Actions, MenuLine, Palette, RowKind } from "./menus.js" */
 /** @import { Facts, Git } from "./git-state.js" */
 /** @import { HistoryScope } from "./sessions.js" */
-/** @import { RowAction, RowButton } from "./rows.js" */
+/** @import { RowAction, RowButton, SessionFilter } from "./rows.js" */
 /** @typedef {Awaited<ReturnType<typeof knownAgents>>} KnownAgents */
 /** @typedef {ReturnType<GitEngine["prOf"]>} Pr */
 /** @typedef {{step?: string, repo?: string, path?: string, worktree?: string, branch?: string, folder?: string, label?: string, agents?: KnownAgents, profileTsv?: string, session?: Pick<Saved, "target" | "title" | "profile">}} Start */
@@ -130,8 +131,16 @@ export default class RepoSpaces extends View {
   menuScroll = ScrollHandle.new();
   scroll = ScrollHandle.new();
   viewport = new RowViewport();
-  /** @type {string} */
-  focusedRow = null;
+  rail = false;
+  sessionsView = false;
+  /** @type {SessionFilter} */
+  sessionFilter = "all";
+  /** @type {{at: number} | null} */
+  picker = null;
+  /** @type {string | null} */
+  resumedId = null;
+  sessionScroll = ScrollHandle.new();
+  sessionViewport = new RowViewport(SESSION_HEIGHT);
 
   /** @param {unknown} _props @param {Context} cx */
   init(_props, cx) {
@@ -144,8 +153,6 @@ export default class RepoSpaces extends View {
     this.pressed = null;
     /** @type {string} */
     this.over = null;
-    /** @type {string} */
-    this.revealed = null;
     /** @type {string} */
     this.keepShut = null; // the reveal target on which the user shut its collapsed session again, until the reveal moves on
     // The git reads and operations of the local places; an operation's end
@@ -164,6 +171,8 @@ export default class RepoSpaces extends View {
     /** @type {string} */
     this.held = null; // the id of the row whose hold ran, whose next click does nothing
     this.focus = new RowFocus(cx.focus_handle()); // the rows' keyboard focus, with their menu's
+    this.viewFocus = cx.focus_handle();
+    this.filterFocus = cx.focus_handle();
     /** @type {KnownAgents} */
     this.agents = [];
     /** @type {{key: string, at: number, tries: number}} */
@@ -182,7 +191,7 @@ export default class RepoSpaces extends View {
       this.engine.expireCommands();
       this.engine.autoFetch(cx);
     });
-    cx.timer.every(30000, (cx) => { if (window()?.visible && (this.hovered || this.focus.hasKeyboard())) cx.notify(); });
+    cx.timer.every(30000, (cx) => { if (window()?.visible && (this.sessionsView || this.hovered || this.focus.hasKeyboard())) cx.notify(); });
     cx.spawn(async (cx) => {
       try { this.agents = await knownAgents(); } catch { this.agents = []; }
       cx.notify();
@@ -191,7 +200,7 @@ export default class RepoSpaces extends View {
     cx.spawn(async (cx) => {
       for (;;) {
         const command = await nextCommand();
-        if (command === "next-waiting") this.showNextWaiting();
+        if (command === "next-waiting") this.showNextWaiting(cx);
         if (command === "accounts") this.openAccounts();
         if (command === "reopen-closed") this.sessions.reopenLast(cx);
         if (command === "show-panels") {
@@ -208,8 +217,12 @@ export default class RepoSpaces extends View {
   }
 
   close() {
-    this.viewport.pending?.cancel();
+    this.viewport.pause();
+    this.sessionViewport.pause();
     this.scroll.release();
+    this.sessionScroll.release();
+    this.viewFocus.release();
+    this.filterFocus.release();
     this.menuScroll.release();
     this.engine.close();
   }
@@ -275,10 +288,12 @@ export default class RepoSpaces extends View {
 
   // Shows the next waiting session or sub-agent, from the app's state now. A
   // jump is a new reveal, so a chip click from an earlier one no longer holds.
-  showNextWaiting() {
+  /** @param {Context} cx */
+  showNextWaiting(cx) {
     const next = nextWaiting(sidebar(spaces()), this.jump);
     this.jump = next.jump;
     if (!next.row) return;
+    if (this.sessionsView && !this.matchesFilter(next.row.session)) this.chooseFilter("all", cx);
     this.keepShut = null;
     show(next.row);
   }
@@ -308,7 +323,7 @@ export default class RepoSpaces extends View {
     this.closeMenu(cx, false);
     this.setFolded(scope.key, false, cx);
     this.setFolded(item.place.key, false, cx);
-    this.keepShut = this.revealed = null;
+    this.keepShut = this.viewport.revealed = null;
     this.jump = waitingJump(item.row, shown);
     show(item.row);
   }
@@ -470,11 +485,59 @@ export default class RepoSpaces extends View {
     run(command, { id });
   }
 
-  // The "focus" command: the shown session's row takes the keyboard, else
-  // the first row (see focusCommand in focus.js).
+  /** @param {boolean} sessions @param {Context} cx */
+  switchView(sessions, cx) {
+    if (this.sessionsView === sessions) return;
+    this.closeMenu(null, false);
+    this.hovered = null;
+    this.resumedId = null;
+    this.sessionsView = sessions;
+    cx.notify();
+  }
+
+  /** @param {SessionFilter} filter @param {Context} cx */
+  chooseFilter = (filter, cx) => {
+    this.picker = null;
+    this.resumedId = null;
+    if (this.sessionFilter !== filter) {
+      if (this.focus.hasKeyboard()) this.filterFocus.focus();
+      this.sessionFilter = filter;
+      this.sessionViewport.lastFocus = this.sessionViewport.revealed = null;
+      this.sessionScroll.scroll_to_item(0);
+      this.sessionViewport.count = -1; // Remeasure even if both filters have the same count.
+    }
+    cx.notify();
+  };
+
+  /** @param {Row["session"]} item */
+  matchesFilter = (item) => this.sessionFilter === "all" || item?.state === this.sessionFilter;
+
+  // A terminal can move, exit or start a new turn before this row receives
+  // its click or Enter. Never act on an old row or its replacement by index.
+  /** @param {SessionItem} item @param {Context} cx */
+  pickSession(item, cx) {
+    if (!this.sessionsView || sidebarLayout(this.sidebar.read()).rail) return;
+    const { items, shown } = sidebar(spaces(), this.pins);
+    const fresh = sessionsIn(items).find((choice) => choice.key === item.key);
+    if (!fresh || !this.matchesFilter(fresh) || fresh.state !== item.state || fresh.row.status !== item.row.status ||
+      fresh.checkout !== item.checkout || fresh.tool !== item.tool || fresh.since !== item.since) {
+      cx.notify();
+      return;
+    }
+    this.jump = waitingJump(fresh.row, shown);
+    show(fresh.row);
+  }
+
+  // Each view keeps its keyboard row until the active pane changes.
   focusCommand() {
-    const { shown } = sidebar(spaces(), this.pins);
+    const { shown, items } = sidebar(spaces(), this.pins);
     if (sidebarLayout(this.sidebar.read()).rail) return this.focus.focusCommand(shown?.space && `space-${shown.space}`);
+    const { lastFocus } = this.sessionsView ? this.sessionViewport : this.viewport;
+    if (lastFocus && this.focus.listed.includes(lastFocus)) return this.focus.focusCommand(lastFocus);
+    if (this.sessionsView) {
+      const item = sessionsIn(items).find((item) => item.row === shown && this.matchesFilter(item));
+      return this.focus.focusCommand(item && resultId(item), this.filterFocus);
+    }
     this.focus.focusCommand(shown && (shown.kids ? shown.id : `sub-${shown.terminal}`));
   }
 
@@ -1032,10 +1095,12 @@ export default class RepoSpaces extends View {
       });
   }
 
-  /** @param {Line | Rail} row @param {boolean} visible @param {string} target @param {boolean} inline @param {Palette} t */
+  /** @param {Line | Rail | Result} row @param {boolean} visible @param {string} target @param {boolean} inline @param {Palette} t */
   drawRow(row, visible, target, inline, t) {
     switch (row.kind) {
       case "rail": return compact(row, this.focus, t, visible);
+      case "result": return sessionResult(row, this.focus, t, visible, this.compactSessions, row.item.row.terminal === target,
+        (cx) => this.pickSession(row.item, cx));
       case "repo": return this.repoRow(row.group, inline, t, visible);
       case "place": return this.placeRow(row.place, row.depth, row.repo, inline, t, visible);
       case "session": return this.sessionRow(row.entry, row.place, row.depth, row.open, target, t, visible);
@@ -1048,11 +1113,12 @@ export default class RepoSpaces extends View {
 
   // The count has its own Tab stop but scrolls with its parent. Keep menu
   // anchors and a drag's endpoints mounted until the interaction finishes.
-  /** @param {(Line | Rail)[]} lines @param {Map<string, string[]>} siblings @param {string} target @param {boolean} inline @param {number} reveal @param {Palette} t */
-  rows(lines, siblings, target, inline, reveal, t) {
+  /** @param {(Line | Rail | Result)[]} lines @param {Map<string, string[]>} siblings @param {string} target @param {boolean} inline
+   * @param {RowViewport} viewport @param {number} reveal @param {Palette} t */
+  rows(lines, siblings, target, inline, viewport, reveal, t) {
     const out = lines.map((line, index) => {
       const id = line.id;
-      const visible = this.viewport.includes(index) || index === reveal || id === this.focusedRow ||
+      const visible = viewport.includes(index) || index === reveal || id === viewport.focusedRow ||
         id === this.menu?.id || this.menu?.id === `summary-${id}` || this.pressed === id || this.over === id;
       const row = this.drawRow(line, visible, target, inline, t);
       return visible && siblings.has(id) ? this.draggable(row, id, siblings.get(id)) : row;
@@ -1062,7 +1128,7 @@ export default class RepoSpaces extends View {
     if (peers?.includes(this.pressed)) {
       const start = lines.findIndex((line) => line.id === this.over);
       const row = lines[start];
-      if (row && row.kind !== "rail") {
+      if (row && row.kind !== "rail" && row.kind !== "result") {
         const after = peers.indexOf(this.pressed) < peers.indexOf(this.over);
         const at = after ? row.last ?? start : start;
         const line = div().absolute().left(0).right(0).h(2).bg(t.accent);
@@ -1080,6 +1146,12 @@ export default class RepoSpaces extends View {
     // inline actions beside its label. The rail has no git.
     const { rail: collapsed, inline } = sidebarLayout(width);
     this.tight = width < 250;
+    this.compactSessions = width < 320;
+    const flat = !collapsed && this.sessionsView;
+    if (!flat || !this.compactSessions) this.picker = null;
+    const viewport = flat ? this.sessionViewport : this.viewport;
+    const scroll = flat ? this.sessionScroll : this.scroll;
+    (flat ? this.viewport : this.sessionViewport).pause();
     const key = checking() ? null : keys().find((k) => k.section === "global" && k.action === "app.palette");
     const hint = paletteHint(window(), width, key?.keys);
     const sp = spaces();
@@ -1092,25 +1164,49 @@ export default class RepoSpaces extends View {
     if (collapsed) this.closeMenu(null, false);
     const target = revealTarget(shown, this.jump, rows);
     this.keepShut = keepShutAfter(this.keepShut, target);
-    const { out: lines, activeAt } = collapsed ? railRows(order, byId, rows, target)
+    const choices = flat ? sessionsIn(items) : null;
+    const totals = flat ? sessionCounts(choices) : null;
+    const { out: lines, activeAt } = flat ? sessionRows(choices.filter(this.matchesFilter), target)
+      : collapsed ? railRows(order, byId, rows, target)
       : orderedRows(items, this, target, (x) => this.sessions.loadSaved(x, cx));
     // Loading saved rows above the active pane must not steal the user's scroll.
-    const selected = activeAt < 0 ? null : target ?? shown?.terminal ?? active;
-    let reveal = selected != null && (selected !== this.revealed || collapsed !== this.rail) ? activeAt : -1;
-    this.revealed = selected;
-    this.rail = collapsed;
+    const activeId = target ?? shown?.terminal ?? active;
+    const selected = activeAt < 0 ? null : activeId;
+    const changed = selected !== viewport.revealed || (!flat && collapsed !== this.rail);
+    let reveal = changed ? activeAt : -1;
+    // The active pane can enter or leave a filter without changing the keyboard row.
+    if (activeId !== viewport.activeId) viewport.lastFocus = null;
+    viewport.activeId = activeId;
+    viewport.revealed = selected;
+    if (!flat) this.rail = collapsed;
     const focused = this.focus.keyboard && this.focus.listed.find((id) => this.isFocused(id));
     const id = focused ? focused.replace(/^summary-/, "") : null;
-    if (id && id !== this.focusedRow) {
-      const at = lines.findIndex((line) => line.id === id);
-      if (at >= 0) reveal = at;
+    // GPUI drops focus when a result unmounts. Return it to the filter
+    // unless the user moved to another view or control in the meantime.
+    if (flat && id?.startsWith("result-") && !lines.some((line) => line.id === id)) {
+      viewport.lastFocus = null;
+      this.resumedId = id;
+      cx.timer.after(0, () => {
+        if (!this.sessionsView || sidebarLayout(this.sidebar.read()).rail || !this.focus.keyboard) return;
+        if (this.viewFocus.is_focused() || this.focus.listed.some((key) => this.isFocused(key))) return;
+        this.filterFocus.focus();
+      });
     }
-    this.focusedRow = id;
-    if (reveal >= 0) this.scroll.scroll_to_item(reveal);
-    const count = lines.length + offline.length;
-    if (reveal >= 0 || count !== this.viewport.count) this.viewport.watch(this.scroll, cx);
-    this.viewport.count = count;
-    const out = this.rows(lines, siblings, target, inline, reveal, t);
+    const resumed = flat && this.resumedId && choices.find((item) => item.state === "running" && resultId(item) === this.resumedId);
+    if (flat && !resumed) this.resumedId = null;
+    if (id && id !== viewport.focusedRow) {
+      const at = lines.findIndex((line) => line.id === id);
+      if (at >= 0) {
+        reveal = at;
+        viewport.lastFocus = focused;
+      }
+    }
+    viewport.focusedRow = id;
+    if (reveal >= 0) scroll.scroll_to_item(reveal);
+    const count = lines.length + (flat ? 0 : offline.length);
+    if (reveal >= 0 || count !== viewport.count) viewport.watch(scroll, cx);
+    viewport.count = count;
+    const out = this.rows(lines, siblings, target, inline, viewport, reveal, t);
     this.focus.sync(cx);
     const menu = this.menu;
     if (menu?.scope && !this.focus.listed.includes(menu.id)) {
@@ -1121,6 +1217,10 @@ export default class RepoSpaces extends View {
         this.closeMenu(cx);
       });
     }
+    const wideSessions = flat && !this.compactSessions;
+    const next = waitingLine(waiting, collapsed, t, (cx) => this.showNextWaiting(cx), !flat ? null : wideSessions || this.tight ? "icon" : "label");
+    const picker = this.picker;
+    const disconnected = machineRows(offline, collapsed, t, flat ? undefined : (i) => viewport.includes(out.length + i));
     return v_flex().id("repo-spaces").size_full().min_h(0).bg(t.chrome).text_size(13)
       .on_size_change(this.sidebar.measure)
       .on_hover((over, cx) => {
@@ -1130,11 +1230,11 @@ export default class RepoSpaces extends View {
       })
       .on_window_mouse_move((e, cx) => {
         this.windowMouseMove(e, cx);
-        if (e.pressed_button === "left") this.viewport.watch(this.scroll, cx);
+        if (e.pressed_button === "left") viewport.watch(scroll, cx);
       })
       .on_window_mouse_up("left", (e, cx) => {
         this.windowMouseUp(e, cx);
-        this.viewport.watch(this.scroll, cx);
+        viewport.watch(scroll, cx);
       })
       .on_key_down((e, cx) => this.focus.keyMoved(e, cx))
       .on_key_up((e, cx) => {
@@ -1143,24 +1243,40 @@ export default class RepoSpaces extends View {
       })
       .on_mouse_up("left", (_e, cx) => this.cancelDrag(cx))
       .when(hint !== null, (el) => el.child(search(t, hint)))
-      .child(h_flex().h(26).pl(14).pr(HEADER_RIGHT).items_center().justify_between().text_size(11).text_color(t.muted)
+      .child(h_flex().h(collapsed ? 26 : 38).flex_none().pl(7).pr(HEADER_RIGHT).items_center().justify_between().text_color(t.muted)
         .when(collapsed, (el) => el.pl(0).pr(0).justify_center())
-        .when(!collapsed, (el) => el.child(h_flex().items_center().gap(4).child(svg(chromeIcon("layers")).size(14)).child("Spaces")))
-        .child(h_flex().gap(2)
+        .when(!collapsed, (el) => el.child(viewSwitch(() => this.sessionsView, inline, this.viewFocus, t, (sessions, cx) => this.switchView(sessions, cx))))
+        .child(h_flex().gap(2).flex_none()
+          .when(wideSessions, (el) => el.children(next))
           .when(!collapsed, (el) => el.child(div().id("space-accounts").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover((s) => s.bg(t.hover).text_color(t.foreground))
             .role("button").accessibility_label("Show usage…").tooltip("Show usage…")
             .on_click(() => this.openAccounts()).child(svg(spacesIcon("users")).size(14))))
           .child(div().id("space-new").size(26).flex_none().flex().items_center().justify_center().rounded(6).hover((s) => s.bg(t.hover).text_color(t.foreground))
             .role("button").accessibility_label("Start a session in a repo, or an empty space").tooltip("Start a session in a repo, or an empty space")
             .on_click(() => this.openStart({})).child(svg(chromeIcon("plus")).size(14)))))
-      .children(waitingLine(waiting, collapsed, t, () => this.showNextWaiting()))
-      .child(v_flex().id("spaces-list").flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14).overflow_y_scrollbar().mode("always").track_scroll(this.scroll)
-        .on_size_change((_size, cx) => this.viewport.watch(this.scroll, cx))
-        .on_scroll_wheel((_e, cx) => this.viewport.watch(this.scroll, cx))
+      .when(!flat, (el) => el.children(next))
+      .when(wideSessions, (el) => el.child(filterTabs(() => this.sessionFilter, totals, this.filterFocus, t, this.chooseFilter)))
+      .when(flat && this.compactSessions, (el) => el.child(h_flex().flex_none().h(35).mx(8).mb(6).pb(6).items_center().justify_between()
+        .border_b(1).border_color(t.border)
+        .child(filterPicker(this.sessionFilter, totals, this.filterFocus, t, picker, (option, cx, selected) => {
+          if (picker !== this.picker) return;
+          if (picker && option) picker.at = option.at;
+          else this.picker = option;
+          if (selected) this.chooseFilter(selected, cx);
+          else cx.notify();
+        })).children(next)))
+      .child(v_flex().id(flat ? "sessions-list" : "spaces-list").flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14)
+        .overflow_y_scrollbar().mode("always").track_scroll(scroll)
+        .on_size_change((_size, cx) => viewport.watch(scroll, cx))
+        .on_scroll_wheel((_e, cx) => viewport.watch(scroll, cx))
         .on_hover((over, cx) => {
-          this.viewport.hovered = over;
-          if (over) this.viewport.watch(this.scroll, cx);
+          viewport.hovered = over;
+          if (over) viewport.watch(scroll, cx);
         })
-        .children(out).children(machineRows(offline, collapsed, t, (i) => this.viewport.includes(out.length + i))));
+        .children(out).when(!flat, (el) => el.children(disconnected))
+        .when(flat && !out.length, (el) => el.child(emptySessions(this.sessionFilter, totals, t, this.chooseFilter))))
+      .when(Boolean(resumed), (el) => el.child(resumedSession(resumed, t, this.chooseFilter)))
+      .when(flat && offline.length > 0, (el) => el.child(v_flex().id("sessions-offline").mx(8).max_h(3 * ROW_HEIGHT)
+        .border_t(1).border_color(t.border).overflow_y_scrollbar().children(disconnected)));
   }
 }

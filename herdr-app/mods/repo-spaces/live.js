@@ -39,7 +39,7 @@ export function reports(list, terminals) {
     const ageText = status && status === a?.status ? age(a.since, now) : null;
     const reason = status !== "blocked" ? null : noPane && k?.status === "error" ? "Error"
       : report?.state === "blocked" ? REASONS.get(report.kind) : null;
-    return { app, ageText, reason };
+    return { app, ageText, reason, terminal: k, since: a?.since ?? null };
   };
 }
 
@@ -152,5 +152,7 @@ export function liveTree(addresses, terminals, paneOf) {
     }
     return rows;
   }
-  return { nested, kidsOf };
+  /** @param {string} address */
+  const hasKids = (address) => children.has(address);
+  return { nested, kidsOf, hasKids };
 }

@@ -4,7 +4,7 @@ Spaces groups paths under `~/.local/src/<owner>/<repo>/<folder>` by repository a
 
 ## Start or resume
 
-Click `+` beside Spaces to find a repository or enter a folder path. Press `Ctrl-S` to pin a repository. The popup and the [terminal picker](../workbench-cli/README.md) share the same pin order. Pinned repositories stay in Spaces when their last session closes. Drag rows to set a separate order in the sidebar.
+Click `+` in the sidebar header to find a repository or enter a folder path. Press `Ctrl-S` to pin a repository. The popup and the [terminal picker](../workbench-cli/README.md) share the same pin order. Pinned repositories stay in Spaces when their last session closes. Drag rows to set a separate order in the sidebar.
 
 For a checkout or folder already in Spaces, open “…” or right-click the row.
 
@@ -28,7 +28,7 @@ If a resume fails, fix the problem shown in that terminal and run `workbench-rec
 
 ![The example web repository contains both a blocked login fix and a completed test. The Agents list puts the blocked session first.](../../docs/images/workbench.png)
 
-Press Tab to reach each row. Press Enter to select it or Shift-F10 to open its menu.
+The sidebar opens in Spaces. Press Tab to reach each row. Press Enter to select it or Shift-F10 to open its menu.
 
 The logo identifies the tool. The icon and right-hand indicator show the session state, in priority order.
 
@@ -38,4 +38,25 @@ The logo identifies the tool. The icon and right-hand indicator show the session
 4. Idle shows a moon and a gray ring.
 5. Unreported shows a small gray dot. Herdr has no status from the tool.
 
-A folded row counts live top-level sessions but shows the highest priority state across all sessions and their children. Click the count to see who is waiting. “Agents: Go to next waiting” searches all groups for blocked agents first, then unread results.
+A folded row counts live top-level sessions but shows the highest priority state across all sessions and their children. Click the count to see who is waiting.
+
+## Find a live session
+
+Choose Sessions beside Spaces for one flat list across projects, in Spaces order. Switching views keeps your active pane and folds. Each view keeps its own scroll position and keyboard focus. Herdr remembers the filter when you switch back, but saves neither the view nor the filter on exit.
+
+Sessions counts each matching agent and sub-agent once, even inside folded groups. It includes connected remote sessions and excludes shells, saved or closed sessions and agents on unavailable machines.
+
+If two owners have repositories with the same name, the checkout includes the owner. A sub-agent on a different machine with no reported folder shows the machine name or “Local”.
+
+- All combines Blocked, Running and Completed.
+- Blocked shows agents that need you.
+- Running shows agents that Spaces marks as Working.
+- Completed shows open agents whose latest terminal report is `done`. Reading the result on any client changes Unread to Read here and Done to Idle in Spaces. An `idle` report alone never counts as Completed, even if Spaces shows an unread result.
+
+The state icon comes first, followed by the tool logo when available, the session title and the age if known. The second line shows the checkout and state. From 200 to 319 px, Herdr replaces the state name with a reason, Read or Unread when available. A bent arrow marks a sub-agent. Click a row or press Enter to go to its pane. A sub-agent without a pane opens in a preview.
+
+Press Tab to reach the view switch or filters. Use Left and Right to change tabs. At 320 px or wider, each filter tab shows its count. From 200 to 319 px, press Enter to open the filter menu, Up or Down to move, Enter to choose or Escape to cancel. Below 200 px, the sidebar shows numbered spaces. Widen it to return to your view.
+
+If a filter has no matches, choose “Show all sessions”. If the row with keyboard focus leaves the list, focus returns to the filter. If the agent resumed work, choose “Show running sessions” to find it.
+
+“Agents: Go to next waiting” searches all groups for blocked agents first, then unread results. In Sessions, it switches to All if the filter hides the target. It can still open an unread result outside the list.

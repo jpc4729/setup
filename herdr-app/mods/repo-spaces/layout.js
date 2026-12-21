@@ -1,5 +1,6 @@
-// Scroll offsets count every sidebar row, including offline machines.
+// Spaces and the rail use single lines. Sessions uses two lines per result.
 export const ROW_HEIGHT = 26;
+export const SESSION_HEIGHT = 48;
 
 /** @param {number} width */
 export const railed = (width) => width < 200;

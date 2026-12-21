@@ -8,16 +8,17 @@ I usually have a feature in progress, a fix waiting for an answer, and a review 
 
 Herdr is the terminal app I use on macOS. I call my [desktop layout](herdr-app/README.md) Workbench. The `workbench` command helps me find a session. The Workbench skill lets one agent coordinate several others. All three screenshots show the running app with sample repositories, sessions, agent states, and usage figures.
 
-[Sidebar](#the-sidebar) · [Worktrees](#worktrees) · [Session picker](#workbench) · [Parallel agents](#workbench-subagents) · [Install](#install) · [Credits](#references-and-credits)
+[Sidebar](#the-sidebar) · [Worktrees](#worktrees) · [Session picker](#workbench) · [Agent rules](#why-i-use-agentsmd) · [Parallel agents](#workbench-subagents) · [Install](#install) · [Credits](#references-and-credits)
 
 ## The sidebar
 
-I use the two lists on the left to answer different questions.
+I start with what I know about the task.
 
-- The Spaces list tells me where I am. Expand `api` to see `main` and `feat/rate-limit`, then expand a checkout to see its terminals. The pencil means tracked files changed. `↑2` means two commits are ahead of the upstream I last fetched.
-- The Agents list tells me who needs me. It can show the tab name instead of the session title in Spaces. I click “Login redirect” under “Needs you” to answer “Fix login redirect”. “Settings” has an unread result for “Test dark mode”. “API” is still working on “Plan Postgres upgrade”.
+- If I know the checkout, I use Spaces. I expand `api` to see `main` and `feat/rate-limit`, then expand a checkout to see its terminals. The pencil means tracked files changed. `↑2` means two commits are ahead of the upstream I last fetched.
+- To see who needs an answer across projects, I choose [Sessions](herdr-app/docs/sessions.md#find-a-live-session) beside Spaces and select Blocked. I can also filter by Running or Completed. I can find a live subagent here without expanding its group in Spaces.
+- I keep the Agents list below sorted by priority. It can show the tab name instead of the session title. In the screenshot, I click “Login redirect” under “Needs you” to answer “Fix login redirect”. “Settings” has an unread result for “Test dark mode”. “API” is still working on “Plan Postgres upgrade”.
 
-Fold a repository and its most urgent state stays visible. Click the count to find the waiting session. From the keyboard, open the command palette with `Cmd Shift P` and choose “Agents: Go to next waiting”. It visits blocked agents before unread results.
+In Spaces, a folded repository still shows its most urgent state. Click the count to find the waiting session. From the keyboard, open the command palette with `Cmd Shift P` and choose “Agents: Go to next waiting”. It visits blocked agents before unread results.
 
 The [guide to all nine mods](herdr-app/README.md#what-each-mod-does) covers the menus, account limits, Git actions, notes, and the CPU, memory, and disk readings at the bottom.
 
@@ -48,6 +49,15 @@ When I already have the right folder, I run `workbench --here`. This works outsi
 I keep the test port in the repository note. The question “Does a second key still work after the first hits its limit?” belongs to the feature, so it goes in the worktree note. Both stay on this Mac, outside Git. [Stickies](herdr-app/docs/notes.md) keep a short reminder over the terminal.
 
 The [picker reference](herdr-app/workbench-cli/README.md) covers profile changes, session ownership, previews, and shortcuts. Herdr desktop and the [Herdr TUI](docs/install.md#herdr-in-the-terminal) have separate live sessions.
+
+## Why I use AGENTS.md
+
+I want a fresh session to know which decisions it can make without interrupting me. I write the rules for [Claude Code](claude/CLAUDE.md) first, then adapt them for [Codex](codex/AGENTS.md) and [Grok](grok/AGENTS.md). I keep the [checkout rules](src/AGENTS.md) in `~/.local/src` because a branch switch there could change the files under another session.
+
+- For a simple fix, the main agent does the work directly. When one change depends on another, I use a plan so the next worker starts only after the required checks pass.
+- I give each task one owner. One worker can edit the rate limiter while another writes the tests. If both need the same file, they take turns so the second worker sees the first worker’s changes.
+- A rate limiter can pass a test with one API key and still block every customer. I want a test that shows a second key still works after the first hits its limit. The main agent checks the combined diff and runs the full CI test suite for code changes.
+- Agents can run local checks without asking each time. I decide which changes to save and share, so Git writes such as commits and pushes need my explicit request. I also require approval before an agent spends money, changes access, or deletes data it cannot recover.
 
 ## Workbench subagents
 
@@ -80,7 +90,7 @@ Run the API tests and report what passed. Do not stage, commit, or push.
 
 The coordinator can run three direct Workbench workers or reviewers across all runs. Each can start one Workbench child. The child cannot start another. Idle and blocked workers still occupy slots. Native subagents have separate limits.
 
-The [coordination guide](docs/agents.md#running-workbench) explains the six templates, account selection, stalled workers, and how to recover reports. I build the rules in [Claude Code](claude/README.md) first, then adapt them for [Codex](codex/AGENTS.md) and [Grok](grok/AGENTS.md).
+The [coordination guide](docs/agents.md#running-workbench) explains the six templates, account selection, stalled workers, and how to recover reports.
 
 ## Review and finish
 
@@ -94,7 +104,9 @@ Herdr desktop stops the commit if it detects a working or blocked agent in the c
 
 ## Safety
 
-My defaults allow unattended commands outside the checkout. Claude Code uses `bypassPermissions`, Codex uses `never` with `danger-full-access`, and Grok uses `always-approve` with `yolo`. Changing account settings alone can still leave broad access. Check the [launch flags for Spaces and the picker](herdr-app/workbench-cli/README.md#choose-an-account) and the [worker and reviewer flags](docs/agents.md#accounts-and-permissions). My rules for Git writes and sensitive actions rely on the agent asking first. The [optional guard](docs/install.md#optional-guard) adds specific prompts and blocks. It still leaves broad access.
+My defaults allow unattended commands outside the checkout. Claude Code uses `bypassPermissions`, Codex uses `never` with `danger-full-access`, and Grok uses `always-approve` with `yolo`. Changing account settings alone can still leave broad access. Check the [launch flags for Spaces and the picker](herdr-app/workbench-cli/README.md#choose-an-account) and the [worker and reviewer flags](docs/agents.md#accounts-and-permissions).
+
+I rely on the agent to follow the approval rules in my instructions. The [optional guard](docs/install.md#optional-guard) adds prompts for selected commands and blocks some tools. It still leaves broad access.
 
 ## Install
 

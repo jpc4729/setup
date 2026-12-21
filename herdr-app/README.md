@@ -24,7 +24,8 @@ At the next macOS login, [the login agent](workbench-cli/com.jpc4729.herdr-login
 ![Spaces groups terminals under api and web. Agents groups a question, an unread result, and a running task by priority. The terminal shows the Workbench picker with example data.](../docs/images/workbench.png)
 
 - If I know the project, I use Spaces. The upper list groups repositories, checkouts, and live terminals. A folded row keeps the most urgent status from its children. I can pin a repo with `Ctrl-S` in the Start popup to keep it visible after the last terminal closes.
-- If I only know someone needs me, I use Agents. I can sort by priority or choose “Grouped by checkout”. “Agents: Go to next waiting” visits requests for input first, then completed work I have not seen.
+- If I know the status, I choose [Sessions beside Spaces](docs/sessions.md#find-a-live-session). I can filter live agents and sub-agents across projects by Blocked, Running or Completed. Completed keeps results I have read while the agent stays open and its latest report is `done`.
+- If I only know someone needs me, I use Agents. I can sort by priority or choose “Grouped by checkout”. “Agents: Go to next waiting” visits requests for input first, then unread results.
 - If I need a shell next to a running test, I right-click its checkout and choose “Terminal here”. If I need a different branch, I open the repository menu and choose “New session in a checkout…”.
 - If I closed a session, I look under “Recently closed” or use “Agents: Reopen last closed session”. For older conversations I open “Saved sessions” or run `workbench --here` in the folder.
 
@@ -56,7 +57,7 @@ The mods handle navigation and Git actions. The [terminal picker](workbench-cli/
 
 ## Accounts
 
-Click the people button beside Spaces to see usage and reset times. In a narrow dialog, usage appears below each account or pool. To reconnect an account, choose “Log in” or “Log in again”.
+Click the people button in the sidebar header to see usage and reset times. In a narrow dialog, usage appears below each account or pool. To reconnect an account, choose “Log in” or “Log in again”.
 
 To add a Claude Code or Codex account, select the connect row under the tool. Start the name with a lowercase letter or digit. Use up to 32 lowercase letters, digits, hyphens or underscores. Complete login. For a new Codex account, run `./install.sh` in the setup checkout to merge settings into that account’s `config.toml`.
 
@@ -66,7 +67,7 @@ To add a Claude Code or Codex account, select the connect row under the tool. St
 - Herdr Core (`hc`) runs terminals and agents. This repo supplies [worker templates](../herdr-core/templates/). The [Workbench CLI](workbench-cli/README.md) discovers and launches sessions.
 - The desktop [mods](mods/) provide the interface. [Spaces](mods/repo-spaces/) owns Git operations and shares sidebar and Git helpers through source links. The installer puts a regular file in each mod that uses one.
 - The [Git scheduler](mods/repo-spaces/git-reads.js) limits background scans. The [Start loader](mods/repo-start/loading.js) shares display hints between popups. Spaces checks current state before a Git operation.
-- [Layout helpers](mods/repo-spaces/layout.js) define the 200 px sidebar threshold and the height of a list row. [Spaces](mods/repo-spaces/outline.js) orders all rows before it draws the [visible range](mods/repo-spaces/viewport.js). Keep a keyboard target for each selectable row, including rows outside that range.
+- [Layout helpers](mods/repo-spaces/layout.js) define the 200 px rail threshold and the row heights for Spaces (26 px) and Sessions (48 px). The [sidebar](mods/repo-spaces/outline.js) orders all rows before it draws the [visible range](mods/repo-spaces/viewport.js). Keep a keyboard target for each selectable row, including rows outside that range.
 - Herdr rewrites `AGENTS.md` on launch. [AGENTS.local.md](AGENTS.local.md) directs agents to this source.
 
 Check the [test requirements](../docs/install.md#requirements), including Node.js with `registerHooks`. From the setup checkout, run these checks for the mods, session recovery, TUI plugin and installer. See [the picker tests](workbench-cli/README.md#test-and-record-the-picker) for the CLI. Run `herdr-app check` on a copy of a mod because it writes type files.

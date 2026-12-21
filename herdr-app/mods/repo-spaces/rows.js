@@ -1,16 +1,18 @@
 // Stateless controls for the full sidebar and compact rail.
 import { div, svg, image } from "gpui-kit";
-import { h_flex, v_flex, Button, Scrollbar } from "gpui-base";
+import { h_flex, v_flex, Button, Popup, Scrollbar, Tabs, Tab } from "gpui-base";
 import { run } from "herdr";
 import { popupSize } from "./popup.js";
-import { ROW_HEIGHT } from "./layout.js";
+import { ROW_HEIGHT, SESSION_HEIGHT } from "./layout.js";
 import { counts, placeName } from "./model.js";
-import { chromeIcon, countTip, spacesIcon } from "./menus.js";
+import { capital, chromeIcon, countTip, spacesIcon } from "./menus.js";
+import { RING } from "./focus.js";
 import { stateDetail, statusOrder } from "./live.js";
 import { dot, logo, number, stateIcon, symbol, total } from "./status.js";
 
-/** @import { Context, Element } from "gpui-kit" */
-/** @import { Group, Kid, Place, Row, WaitingItem } from "./model.js" */
+/** @import { Context, Element, FocusHandle } from "gpui-kit" */
+/** @import { Result } from "./outline.js" */
+/** @import { Group, Kid, Place, Row, WaitingItem, SessionItem, sessionCounts } from "./model.js" */
 /** @import { RowFocus, RowKeys } from "./focus.js" */
 /** @import { Palette } from "./menus.js" */
 /** @import { Git } from "./git-state.js" */
@@ -31,9 +33,175 @@ export function search(t, hint) {
 // Native lazy lists forbid handlers. Leave one cheap keyboard target per
 // offscreen row so native Tab order and scroll_to_item indices never change.
 /** @param {RowFocus} focus @param {string} id @param {string} label @param {RowKeys} keys */
-export function offscreen(focus, id, label, keys) {
-  const row = div().id(id).h(ROW_HEIGHT).flex_none().role("button").accessibility_label(label);
+export function offscreen(focus, id, label, keys, height = ROW_HEIGHT) {
+  const row = div().id(id).h(height).flex_none().role("button").accessibility_label(label);
   return focus.tabStop(row, focus.handle(id), keys);
+}
+
+// A native Tab handles clicks. The surrounding list holds the keyboard for arrows.
+/** @param {() => boolean} inSessions @param {boolean} icons @param {FocusHandle} handle @param {Palette} t
+ * @param {(sessions: boolean, cx: Context) => void} choose */
+export function viewSwitch(inSessions, icons, handle, t, choose) {
+  const tabs = Tabs.new("sidebar-views").accessibility_label("Sidebar view").flex().flex_row().gap(2)
+    .children(["Spaces", "Sessions"].map((name, i) => {
+      const active = inSessions() === (i === 1);
+      return Tab.new(`view-${name.toLowerCase()}`).selected(active).set_position(i + 1, 2)
+        .h(26).px(icons ? 8 : 5).flex().items_center().gap(5).rounded(6).text_size(12).cursor_pointer()
+        .text_color(active ? t.foreground : t.muted)
+        .when(active, (el) => el.bg(t.selected).font_medium())
+        .when(!active, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground)))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => choose(i === 1, cx))
+        .when(icons, (el) => el.child(i ? symbol("list", 14) : svg(chromeIcon("layers")).size(14)))
+        .child(name);
+    }));
+  return h_flex().id("view-switch").track_focus(handle).tab_index(0).flex_none().rounded(7)
+    .border_1().border_color("#00000000").focus((s) => s.border_color(t.accent))
+    .on_key_down((e, cx) => {
+      if (e.keystroke !== "left" && e.keystroke !== "right") return;
+      choose(!inSessions(), cx);
+      cx.stop_propagation();
+    }).child(tabs);
+}
+
+/** @typedef {ReturnType<typeof sessionCounts>} SessionCounts */
+/** @typedef {keyof SessionCounts} SessionFilter */
+/** @typedef {(key: SessionFilter, cx: Context) => void} ChooseFilter */
+/** @type {SessionFilter[]} */
+const FILTERS = ["all", "blocked", "running", "completed"];
+
+/** @param {SessionFilter} key @param {SessionCounts} counts */
+const filterLabel = (key, counts) => `${capital(key)} · ${total(counts[key], "session")}`;
+
+/** @param {() => SessionFilter} current @param {SessionCounts} counts @param {FocusHandle} handle @param {Palette} t @param {ChooseFilter} choose */
+export function filterTabs(current, counts, handle, t, choose) {
+  const tabs = Tabs.new("session-tabs").accessibility_label("Session status").flex().flex_row().flex_1().justify_between()
+    .children(FILTERS.map((key, i) => {
+      const active = key === current();
+      const label = filterLabel(key, counts);
+      return Tab.new(`filter-${key}`).selected(active).set_position(i + 1, FILTERS.length).accessibility_label(label)
+        .h(31).px(3).flex().items_center().gap(5).text_size(12).cursor_pointer()
+        .border_b(2).border_color(active ? t.accent : "#00000000").text_color(active ? t.foreground : t.muted)
+        .when(active, (el) => el.font_medium())
+        .when(!active, (el) => el.hover((s) => s.bg(t.hover).text_color(t.foreground)))
+        .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+        .on_click((_e, cx) => choose(key, cx))
+        .child(capital(key)).child(number(counts[key]).id(`filter-count-${key}`).tooltip(label).text_color(active ? t.accent : t.muted));
+    }));
+  return h_flex().id("session-filters").track_focus(handle).tab_index(0).flex_none().mx(8).mb(6)
+    .border_1().border_color("#00000000").focus((s) => s.border_color(t.accent))
+    .on_key_down((e, cx) => {
+      if (e.keystroke !== "left" && e.keystroke !== "right") return;
+      const at = FILTERS.indexOf(current()) + (e.keystroke === "right" ? 1 : -1);
+      choose(FILTERS[(at + FILTERS.length) % FILTERS.length], cx);
+      cx.stop_propagation();
+    }).child(tabs);
+}
+
+// Popup content is outside the sidebar's focus tree. Keep the keys on the trigger.
+/** @param {SessionFilter} current @param {SessionCounts} counts @param {FocusHandle} handle @param {Palette} t
+ * @param {{at: number} | null} picker @param {(next: {at: number} | null, cx: Context, selected?: SessionFilter) => void} update */
+export function filterPicker(current, counts, handle, t, picker, update) {
+  const label = `Filter sessions: ${filterLabel(current, counts)}`;
+  /** @param {Context} cx */
+  const toggle = (cx) => {
+    handle.focus();
+    update(picker ? null : { at: FILTERS.indexOf(current) }, cx);
+  };
+  const button = h_flex().id("session-picker").track_focus(handle).tab_index(0).role("button").accessibility_label(label).tooltip(label)
+    .h(26).px(7).gap(6).items_center().rounded(6).text_size(12).font_medium().text_color(t.foreground).cursor_pointer()
+    .bg(t.selected).border_1().border_color(picker ? t.accent : "#00000000").focus((s) => s.border_color(t.accent)).hover((s) => s.bg(t.hover))
+    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+    .on_click((_e, cx) => toggle(cx))
+    .on_key_down((e, cx) => {
+      const key = e.keystroke;
+      if ((key === "enter" || key === "space") && !e.is_held) {
+        if (picker) update(null, cx, FILTERS[picker.at]);
+        else toggle(cx);
+      } else if (key === "down" || key === "up") {
+        if (!picker) toggle(cx);
+        else update({ at: (picker.at + FILTERS.length + (key === "down" ? 1 : -1)) % FILTERS.length }, cx);
+      } else if (picker && (key === "escape" || key === "tab" || key === "shift-tab")) update(null, cx);
+      else return;
+      if (key !== "tab" && key !== "shift-tab") cx.stop_propagation();
+    })
+    .child(capital(current)).child(number(counts[current]).text_color(t.accent))
+    .child(svg(chromeIcon("chevron-down")).size(12).text_color(t.muted));
+  const popup = Popup.new("filter-popup", button).anchor("top_left");
+  if (!picker) return popup;
+  const icons = { all: "list", blocked: "message-square-warning", running: "activity", completed: "circle-check" };
+  return popup.content(v_flex().id("filter-options").role("list_box").accessibility_label("Session status")
+    .w(213).p(5).rounded(9).bg(t.popover).border_1().border_color(t.border).text_size(12.8).text_color(t.foreground)
+    .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+    .on_mouse_down_out((_e, cx) => update(null, cx))
+    .children(FILTERS.map((key, i) => h_flex().id(`filter-${key}`).h(32).px(8).gap(8).rounded(5).items_center().cursor_pointer()
+      .role("list_box_option").aria_selected(current === key).accessibility_label(filterLabel(key, counts))
+      .when(i === picker.at, (el) => el.bg(t.selected).aria_active_descendant()).hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => { cx.stop_propagation(); update(null, cx, key); })
+      .child(symbol(icons[key], 14)).child(div().flex_1().child(capital(key))).child(number(counts[key]))
+      .child(div().w(15).when(current === key, (el) => el.child(svg(chromeIcon("check")).size(15).text_color(t.accent)))))));
+}
+
+/** @param {SessionFilter} current @param {SessionCounts} counts @param {Palette} t @param {ChooseFilter} choose */
+export function emptySessions(current, counts, t, choose) {
+  const summary = FILTERS.filter((key) => key !== "all" && counts[key]).map((key) => `${counts[key]} ${key}`).join(" · ");
+  return v_flex().id("sessions-empty").flex_none().py(30).px(8).gap(6).text_color(t.foreground)
+    .child(div().text_size(14).font_medium().child(current === "all" ? "No sessions" : `No ${current} sessions`))
+    .when(Boolean(summary), (el) => el.child(div().text_size(12).text_color(t.muted).child(summary)))
+    .when(current !== "all", (el) => el.child(Button.new("show-all").self_start().h(28).px(9).mt(5).gap(6).flex().items_center()
+      .rounded(6).bg(t.selected).border_1().border_color("#00000000").focus((s) => s.border_color(t.accent))
+      .text_size(12).font_medium().cursor_pointer().hover((s) => s.bg(t.hover))
+      .on_click((_e, cx) => choose("all", cx)).child("Show all sessions").child(symbol("arrow-right", 13))));
+}
+
+/** @param {SessionItem} item @param {Palette} t @param {ChooseFilter} choose */
+export function resumedSession(item, t, choose) {
+  const text = `${item.row.title} resumed.`;
+  return v_flex().id("session-resumed").mx(8).flex_none().border_t(1).border_color(t.border).py(13).px(8).gap(5)
+    .tooltip(`${text}\n${item.checkout}`).text_color(t.foreground)
+    .child(h_flex().items_center().gap(8).child(symbol("activity", 15).text_color(t.accent))
+      .child(div().flex_1().min_w(0).truncate().text_size(12.8).font_medium().child(text)))
+    .child(div().pl(23).truncate().text_size(11.5).text_color(t.muted).child(item.checkout))
+    .child(Button.new("show-running").self_start().h(26).ml(23).gap(5).flex().items_center().rounded(6)
+      .text_color(t.accent).text_size(12).font_medium().cursor_pointer().hover((s) => s.bg(t.hover))
+      .border_1().border_color("#00000000").focus((s) => s.border_color(t.accent))
+      .on_click((_e, cx) => choose("running", cx)).child("Show running sessions").child(symbol("arrow-right", 13)));
+}
+
+/** @param {Result} result @param {RowFocus} focus @param {Palette} t @param {boolean} visible
+ * @param {boolean} narrow @param {boolean} peeked @param {RowAction} activate */
+export function sessionResult({ id, item }, focus, t, visible, narrow, peeked, activate) {
+  const { row, state, checkout, tool, ageText, reason, path, place } = item;
+  const child = !row.kids, done = state === "completed", unread = done && row.status === "done";
+  const extra = done ? unread ? "Unread" : "Read" : reason;
+  const status = [capital(state), extra].filter(Boolean).join(" · ");
+  const tip = [
+    row.title, [tool, status, ageText].filter(Boolean).join(" · "), checkout,
+    row.cwd || (row.place ?? place).path, child && `Sub-agent · ${path}`,
+  ].filter(Boolean).join("\n");
+  /** @param {unknown} _e @param {Context} cx */
+  const click = (_e, cx) => activate(cx);
+  if (!visible) return offscreen(focus, id, tip, { activate }, SESSION_HEIGHT).on_click(click);
+  const color = state === "blocked" ? "#FF8988" : unread ? "#23D18B" : t.muted;
+  const result = h_flex().id(id).h(SESSION_HEIGHT).flex_none().px(8 - RING).gap(8).items_center().rounded(7)
+    .role("button").tooltip(tip).accessibility_label(tip).cursor_pointer().on_click(click)
+    .when(row.selected, (el) => el.bg(t.selected))
+    .when(!row.selected, (el) => el.hover((s) => s.bg(t.hover)))
+    .when(peeked && !row.selected, (el) => el.bg(t.hover))
+    .child(v_flex().w(16).h(34).pt(1).flex_none().gap(3).items_center()
+      .child(stateIcon(done ? "done" : row.status).size(15).when(done && !unread, (el) => el.text_color(t.muted)))
+      .when(child, (el) => el.child(symbol("corner-down-right", 13).text_color(t.muted))))
+    .child(v_flex().flex_1().min_w(0).gap(1).text_color(t.muted)
+      .child(h_flex().items_center().gap(4).line_height("18px")
+        .child(logo(row.program, t.muted))
+        .child(div().flex_1().min_w(0).truncate().text_color(t.foreground).text_size(12.8).font_medium().child(row.title))
+        .when(Boolean(ageText), (el) => el.child(div().flex_none().text_size(11).child(ageText))))
+      .child(h_flex().items_center().gap(4).text_size(11.5).line_height("16px")
+        .child(div().flex_1().min_w(0).truncate().child(checkout))
+        .child(h_flex().flex_none().items_center().text_color(color)
+          .when(unread, (el) => el.child(dot("done")))
+          .child(narrow && extra ? extra : status))));
+  return focus.focusable(result, id, { activate }, t, tip);
 }
 
 // A level's indent is a chevron and its gap, so a row's label starts under its parent's.
@@ -233,14 +401,18 @@ export const treeLines = (lines, t) => lines.slice(-3).map((l, i, visible) =>
 // The waiting line: how many sessions and sub-agents are blocked or done, by
 // state; a click shows the next one. The rail shows the most urgent state and
 // the total. None while nothing waits.
-/** @param {[string, number][]} n @param {boolean} collapsed @param {Palette} t @param {() => void} next */
-export function waitingLine(n, collapsed, t, next) {
+/** @param {[string, number][]} n @param {boolean} collapsed @param {Palette} t @param {RowAction} next @param {"icon" | "label" | null} sessions */
+export function waitingLine(n, collapsed, t, next, sessions) {
   if (n.length === 0) return [];
   const tip = `Go to next waiting (${n.map(([s, c]) => `${c} ${s === "done" ? "unread" : s}`).join(", ")})`;
   const line = h_flex().id("waiting").h(26).flex_none().items_center().rounded(6).cursor_pointer().text_size(12)
     .tooltip(tip).role("button").accessibility_label(tip)
     .hover((st) => st.bg(t.hover))
-    .on_click(next);
+    .on_click((_e, cx) => next(cx));
+  if (sessions) return [line.justify_center().text_color(t.muted)
+    .when(sessions === "icon", (el) => el.w(26))
+    .when(sessions === "label", (el) => el.px(5).gap(5).text_size(11.5).child("Next waiting"))
+    .child(symbol("arrow-right", 14))];
   if (collapsed) {
     const total = n.reduce((sum, [, c]) => sum + c, 0);
     return [h_flex().flex_none().justify_center().child(line.gap(3).justify_center().child(stateIcon(n[0][0] === "blocked" ? "blocked" : "done")).child(number(total)))];

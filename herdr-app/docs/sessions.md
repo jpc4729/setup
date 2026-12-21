@@ -4,7 +4,7 @@ Spaces groups paths under `~/.local/src/<owner>/<repo>/<folder>` by repository a
 
 ## Start or resume
 
-Click `+` beside Spaces to find a repository or enter a folder path. Press `Ctrl-S` to pin a repository. The popup and the [terminal picker](../../README.md#workbench) share the same pin order. Pinned repositories stay in Spaces when their last session closes. Drag rows to set a separate order in the sidebar.
+Click `+` beside Spaces to find a repository or enter a folder path. Press `Ctrl-S` to pin a repository. The popup and the [terminal picker](../workbench-cli/README.md) share the same pin order. Pinned repositories stay in Spaces when their last session closes. Drag rows to set a separate order in the sidebar.
 
 For a checkout or folder already in Spaces, open “…” or right-click the row.
 
@@ -16,7 +16,7 @@ Spaces uses live terminal details to identify a resumed conversation. It asks Co
 
 ## Recover after a restart
 
-To enable automatic recovery, add `source ~/.local/bin/workbench-shell.zsh` to `~/.zshrc` after adding `~/.local/bin` to `PATH`. Open a new shell to load it. This also enables the [Herdr TUI startup hook](../../README.md#herdr-startup).
+To enable automatic recovery, add `source ~/.local/bin/workbench-shell.zsh` to `~/.zshrc` after adding `~/.local/bin` to `PATH`. Open a new shell to load it. This also enables the [Herdr TUI startup hook](../workbench-cli/README.md#herdr-startup).
 
 If Herdr Core is still running, reopening the app reconnects you to your live terminals. After a restart of Core or macOS, Herdr can restore a terminal with a fresh shell. Herdr’s own resume command takes priority. Otherwise, at the first idle Zsh prompt, Workbench tries once to resume the saved Claude Code, Codex or Antigravity CLI conversation in its original folder and account. It sends no prompt and repeats no command. Check the last turn before you continue.
 
@@ -25,6 +25,8 @@ Spaces saves a private record for each local terminal that Herdr keeps and whose
 If a resume fails, fix the problem shown in that terminal and run `workbench-recover` there. If the terminal or its record is gone, use “Saved sessions” in the folder menu.
 
 ## Read the sidebar
+
+![The example web repository contains both a blocked login fix and a completed test. The Agents list puts the blocked session first.](../../docs/images/workbench.png)
 
 Press Tab to reach each row. Press Enter to select it or Shift-F10 to open its menu.
 

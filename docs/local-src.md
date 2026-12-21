@@ -1,6 +1,8 @@
-# ~/.local/src
+# One checkout per branch
 
-This folder holds each primary clone and worktree on this Mac. `install.sh` copies [the agent rules](../src/AGENTS.md) to `~/.local/src/AGENTS.md`. Keep each checkout on the branch its folder names. To work on another branch, use its worktree or create one. Use Worktrunk to remove a worktree. Never move or delete its folder by hand.
+I keep my clones and worktrees under `~/.local/src`. If the API tests are running in `api/main`, I can review another branch in `api/feat-rate-limit` without replacing the files those tests are reading. The [Herdr sidebar](../herdr-app/README.md#find-the-right-terminal) groups both folders under `api`. Each checkout has its own index. All terminals in that checkout share its files and staged changes.
+
+`install.sh` copies [the agent rules](../src/AGENTS.md) to `~/.local/src/AGENTS.md` and merges [the Worktrunk settings](../worktrunk/config.toml). Keep each checkout on the branch its folder names. Use Worktrunk to remove a worktree. Never move or delete its folder by hand.
 
 ## Layout
 
@@ -11,7 +13,7 @@ This folder holds each primary clone and worktree on this Mac. `install.sh` copi
   <owner>/                   GitHub user or org, as in the remote URL
     <repo>/                  repo name, as in the remote URL
       main/                  primary clone, always on the default branch
-      feat-oauth-refresh/    worktree of the branch feat/oauth-refresh
+      feat-rate-limit/       worktree of the branch feat/rate-limit
 ```
 
 - Clone into `~/.local/src/<owner>/<repo>/<default branch>`. Worktrunk (`wt`) uses `origin` to find the owner and repo. Put temporary files in the folder that `scratch <slug>` prints.
@@ -25,25 +27,32 @@ When you ask for a new worktree, the agent creates it from the default branch un
 
 ## Commands
 
+Here is the terminal equivalent of “New worktree…” in Spaces. Substitute a repository you can access for the example `acme/api`. For an existing primary clone, start at the `cd` command.
+
 ```sh
-git clone https://github.com/<owner>/<repo>.git ~/.local/src/<owner>/<repo>/main   # if main is the default
-wt switch -c feat/oauth-refresh   # new branch and worktree, from the default branch
-wt switch pr:123                  # worktree of the branch of pull request 123
-wt switch ^                       # go to the primary clone
-workbench                         # choose a checkout or resume a session
-wt list                           # each worktree of this repo and its state
-wt remove --no-delete-branch      # remove this worktree and keep the branch
-wt remove --delete-branch         # also delete the branch if merged
-ls -d ~/.local/src/*/*/*/         # each checkout on this Mac
+git clone https://github.com/acme/api.git ~/.local/src/acme/api/main
+cd ~/.local/src/acme/api/main
+wt list
+wt switch -c feat/rate-limit
 ```
 
-In [`workbench`](../README.md#workbench), select a repo to see its checkouts or a checkout to see its changes and recent commits. Clear the search and press Ctrl-O to select the next waiting session. In Herdr, press Enter to focus its pane. Ctrl-T opens a shell in the selected folder. Run `exit` to return to the shell that started `workbench`.
+With Worktrunk shell integration, `wt switch` also changes the shell’s folder. Otherwise open the new checkout from Spaces or run `cd ~/.local/src/acme/api/feat-rate-limit`. Run `workbench --here` there to start a new session.
+
+- For an existing branch, omit `-c`. For a GitHub review, `wt switch pr:123` opens the branch of pull request 123.
+- Use `wt switch ^` to return to the primary checkout. Use `wt list` to see worktrees for this repository or `ls -d ~/.local/src/*/*/*/` to see every checkout in this layout.
+- In the [picker](../herdr-app/workbench-cli/README.md), select a checkout to preview changes and recent commits. `Ctrl-T` opens a shell in that folder. Run `exit` to return to the original shell.
+
+## After a merge
+
+Check `wt list` and any open sessions first. Save any ignored files you need and changes inside submodules separately. Worktrunk’s removal backup excludes both.
+
+- In the terminal, run `wt remove --no-delete-branch` from the worktree to keep its branch. Use `wt remove --delete-branch` only if you also want to delete the merged branch.
+- In Herdr desktop, [“Clean up merged…”](../herdr-app/docs/git.md#manage-worktrees) can select a worktree created last week even if its branch merged today. It can also select merged local branches without worktrees. Uncheck any branch you want to keep.
 
 Agents skip cleanup unless you ask. After a merge, you can request a pull in the primary clone, removal of the worktree or both. Removal keeps the local branch unless you also ask to delete it. One request can cover all three actions.
 
 ## Upkeep
 
 - Worktrunk copies ignored files, such as `.env` and `node_modules`, from the primary clone when it makes a worktree. Give each dev server its own port, for example with `{{ branch | hash_port }}` in the hooks of the repo's `.config/wt.toml`.
-- Use `wt list` to check for work in other sessions before you remove a worktree. In the [Herdr desktop app](../herdr-app/docs/git.md#manage-worktrees), “Clean up merged…” lists the worktrees and branches it can remove and explains which ones it keeps.
 - When you use `local-src.code-workspace`, give it one folder per repo, `<owner>/<repo>`, named `<repo>`. VS Code shows each worktree in it and finds each checkout one level down as a Source Control repository.
-- Remove a repo folder only when `wt list` shows no open work and `git log --branches --not --remotes` in the primary clone shows no commits.
+- Before retiring a clone, use `wt list` to find all its worktrees. Check each for open sessions, local changes and files you still need. In the primary clone, `git log --branches --not --remotes` lists commits that local branches have and remote tracking branches lack.

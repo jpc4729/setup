@@ -1,24 +1,58 @@
 # Herdr Workbench
 
-Workbench is a desktop layout for Herdr. It groups sessions by checkout and adds account usage, notes and Git actions.
+I use the desktop layout to keep a terminal, its Git checkout, and its notes together. A repository can have several checkouts. A checkout can have several terminals. I can leave a test running in one and open a second terminal in the same folder, all from the sidebar.
 
-- [Start or resume a session and read its status](docs/sessions.md)
-- [Recover sessions after a restart](docs/sessions.md#recover-after-a-restart)
-- [Choose where to keep notes and stickies](docs/notes.md)
-- [Commit changes, open a PR or remove a worktree](docs/git.md)
+[Enable the layout](#enable-the-layout) · [Use the sidebar](#find-the-right-terminal) · [All nine mods](#what-each-mod-does) · [Accounts](#accounts) · [Development](#change-workbench)
 
 ## Enable the layout
 
-Open Herdr once to create its `main` layout. Then run these commands in the setup checkout.
+Open Herdr to create its `main` layout. Keep a desktop window open for the switch. Read the [installer and permission guide](../docs/install.md) and preview with `./install.sh -n`. When ready, run these commands in the setup checkout.
 
 ```sh
 ./install.sh
 herdr-app do layout.switch '{"name":"workbench"}'
 ```
 
+If the installer could not find `main.json`, open Herdr and rerun both commands. If the switch could not find a Herdr window, open one and retry only the second command.
+
 Press `Cmd Shift P` to open the command palette. To restore the panel buttons, choose “Workbench: Show Files and Changes buttons”.
 
 At the next macOS login, [the login agent](workbench-cli/com.jpc4729.herdr-login.plist) opens `/Applications/Herdr.app` in the background if it is installed. You can quit Herdr and leave it closed until you open it or log in again.
+
+## Find the right terminal
+
+![Spaces groups terminals under api and web. Agents groups a question, an unread result, and a running task by priority. The terminal shows the Workbench picker with example data.](../docs/images/workbench.png)
+
+- If I know the project, I use Spaces. The upper list groups repositories, checkouts, and live terminals. A folded row keeps the most urgent status from its children. I can pin a repo with `Ctrl-S` in the Start popup to keep it visible after the last terminal closes.
+- If I only know someone needs me, I use Agents. I can sort by priority or choose “Grouped by checkout”. “Agents: Go to next waiting” visits requests for input first, then completed work I have not seen.
+- If I need a shell next to a running test, I right-click its checkout and choose “Terminal here”. If I need a different branch, I open the repository menu and choose “New session in a checkout…”.
+- If I closed a session, I look under “Recently closed” or use “Agents: Reopen last closed session”. For older conversations I open “Saved sessions” or run `workbench --here` in the folder.
+
+See the [status symbols and keyboard controls](docs/sessions.md#read-the-sidebar) and [how to recover after a restart](docs/sessions.md#recover-after-a-restart).
+
+## What each mod does
+
+The desktop layout uses nine mods from this repo. The links below open their source folders.
+
+### Start and follow work
+
+- [Spaces](mods/repo-spaces/) puts each terminal under its repository and checkout. I can see tracked changes, outgoing commits, and incoming commits before I open a tab.
+- [Agents](mods/repo-agents/) collects work across checkouts. A blocked question stays visible while I read another terminal.
+- [Start](mods/repo-start/) lets me find a repository, pick an existing branch, create a worktree, and select a tool or profile. I can also enter a folder outside the usual checkout tree.
+- [Accounts](mods/accounts/) shows login state, usage, and reset times. I check it before assigning a long task or changing profiles.
+
+### Keep context nearby
+
+- [Notes and Stickies](mods/repo-notes/) give me a shared repository note, separate worktree notes, and reminders over the terminal. I use the [scope menu](docs/notes.md) to keep a feature checklist out of other checkouts.
+- [Vitals](mods/vitals/) puts CPU use, memory use, and free disk space in the sidebar. When several builds slow down, I can check the Mac before restarting a job.
+
+### Check and finish Git work
+
+- [Git](mods/repo-git/) shows command output and settings. I check whether a pull preference or auto-fetch change applies to one repository or all of them before changing it.
+- [Confirm](mods/repo-confirm/) shows the proposed action and its context when a Git operation needs confirmation. I can check the target and any warning about active work before proceeding.
+- [Finish](mods/repo-finish/) shows the branch, files, and staging state in one dialog. I can commit staged files, commit everything and push, or move changes to a new worktree for a pull request. [Check what each choice includes](docs/git.md#commit-changes).
+
+The mods handle navigation and Git actions. The [terminal picker](workbench-cli/README.md) also works outside Herdr. The [Workbench skill](../docs/agents.md#running-workbench) uses Herdr Core to coordinate workers. The [TUI plugin](../docs/install.md#herdr-in-the-terminal) is separate.
 
 ## Accounts
 
@@ -28,14 +62,14 @@ To add a Claude Code or Codex account, select the connect row under the tool. St
 
 ## Change Workbench
 
-- The [installer](../install.sh) rebuilds Workbench from Herdr’s `main` layout. It needs Spaces, Agents, the sidebar footer, the tab bar, the active terminal and the Files and Changes panel. If rendering fails, the last good layout stays in place.
-- Herdr Core (`hc`) runs terminals and agents. This repo supplies [worker templates](../herdr-core/templates/). The [Workbench CLI](workbench-cli/) discovers and launches sessions. The [terminal plugin](../herdr/plugins/repo-label/) belongs to the separate Herdr TUI.
+- The [installer](../install.sh) rebuilds Workbench from Herdr’s `main` layout. Save a copy of any local edits to `workbench.json` first. A successful rebuild can replace them without a backup. It needs Spaces, Agents, the sidebar footer, the tab bar, the active terminal and the Files and Changes panel. If rendering fails, the last good layout stays in place.
+- Herdr Core (`hc`) runs terminals and agents. This repo supplies [worker templates](../herdr-core/templates/). The [Workbench CLI](workbench-cli/README.md) discovers and launches sessions.
 - The desktop [mods](mods/) provide the interface. [Spaces](mods/repo-spaces/) owns Git operations and shares sidebar and Git helpers through source links. The installer puts a regular file in each mod that uses one.
 - The [Git scheduler](mods/repo-spaces/git-reads.js) limits background scans. The [Start loader](mods/repo-start/loading.js) shares display hints between popups. Spaces checks current state before a Git operation.
 - [Layout helpers](mods/repo-spaces/layout.js) define the 200 px sidebar threshold and the height of a list row. [Spaces](mods/repo-spaces/outline.js) orders all rows before it draws the [visible range](mods/repo-spaces/viewport.js). Keep a keyboard target for each selectable row, including rows outside that range.
 - Herdr rewrites `AGENTS.md` on launch. [AGENTS.local.md](AGENTS.local.md) directs agents to this source.
 
-From the setup checkout, run these checks for the mods, session recovery, TUI plugin and installer. See [Workbench](../README.md#workbench) for the CLI tests. Run `herdr-app check` on a copy of a mod because it writes type files.
+Check the [test requirements](../docs/install.md#requirements), including Node.js with `registerHooks`. From the setup checkout, run these checks for the mods, session recovery, TUI plugin and installer. See [the picker tests](workbench-cli/README.md#test-and-record-the-picker) for the CLI. Run `herdr-app check` on a copy of a mod because it writes type files.
 
 ```sh
 bash -ec 'for test in tests/herdr-app-*.mjs; do node "$test"; done'

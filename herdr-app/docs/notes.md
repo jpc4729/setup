@@ -7,6 +7,10 @@ Open Notes or Stickies and use its header menu to choose where to save text. The
 
 ## Notes
 
+![The API repository note holds the test port. The current worktree note holds the next rate limit test.](../../docs/images/notes.png)
+
+I put information that applies to every branch in the repository note. The question I want to answer when I resume a particular feature goes in its worktree note. If a teammate needs the answer, I put it in the project documentation or the pull request.
+
 Choose the repository name in Notes. The shared “Repository note” sits above the worktree notes. The current worktree starts open. Click any worktree name to edit or fold its note without switching checkouts. Select the repository again to refresh the list after adding or removing a worktree.
 
 ## Stickies

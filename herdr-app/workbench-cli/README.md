@@ -22,7 +22,7 @@ The Spaces tree groups sessions by repo and checkout. A closed folder shows how 
 
 ## Choose an account
 
-Spaces uses `workbench` to launch local profiles. `workbench` passes `--yolo` to every Codex account and `--dangerously-skip-permissions` to agy on start and resume. In the Herdr TUI and desktop app, `workbench` also passes `--no-daemon` so each local Codex session keeps its own terminal identity. Focusing a live pane keeps its current settings.
+Spaces uses `workbench` to launch local profiles. Review the [launch options](src/bin/workbench/launch.rs) when you customize permissions. In the Herdr TUI and desktop app, `workbench` passes `--no-daemon` so each local Codex session keeps its own terminal identity. Focusing a live pane keeps its current settings.
 
 - On a repo or checkout, Tab and Shift-Tab cycle through Claude profiles, Codex accounts and agy when there are at least two choices. Choose directly with `workbench --work` for `~/.claude-work`, `workbench --config <existing folder>`, `workbench --codex`, `workbench --codex-<name>` or `workbench --agy`. A Claude profile with the same name takes precedence, but `here`, `config`, `list`, `session` and `start` are reserved. Use `workbench --config <path>` for a profile with one of those names. An unavailable `--codex-<name>` stops the picker. Other arguments go to Claude.
 - For a new session, `workbench` suggests the Claude profile with the lowest peak usage across the five-hour and weekly windows. `default` means `~/.claude`. Tab or a flag fixes the choice.

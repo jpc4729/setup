@@ -27,7 +27,7 @@ For a Codex coordinator, use `codex --no-daemon` so Herdr gets the current termi
 Each tool has a worker and a reviewer template. Workers default to the coordinator’s tool unless I name another. The main session uses a Workbench reviewer template only when I ask for a review by a different tool. For example, in Claude Code I can ask for a Codex review of the combined diff. A request for a fresh reviewer alone can use a native subagent.
 
 - Claude Code uses `~/.claude`, and Codex uses `~/.codex`, even when the coordinator runs under another account. A Herdr Core process with `CLAUDE_CONFIG_DIR` or `CODEX_HOME` set blocks workers for the corresponding tool.
-- Both Claude Code templates run with `--dangerously-skip-permissions`. Both Codex templates require `gpt-6.3-astra` and use `--no-daemon` and `--yolo`. Changing the main Codex model leaves this requirement in place. Grok uses `--trust`, `--always-approve`, and `--sandbox disabled`. Check the [safety settings](install.md#safety) first.
+- Both Codex templates require `gpt-6.3-astra` and use `--no-daemon`. Changing the main Codex model leaves this requirement in place. Review the [template launch options](../herdr-core/templates/) when you [customize your guards](../guard/README.md).
 
 ### Who owns what
 
@@ -95,9 +95,8 @@ browser     Sonnet 5.5 · high     GPT-6.3 Astra · high    grok-4.7 · high
 
 ### Git
 
-- Reads are free. Git writes and pull requests need your request. One request to commit or push covers a run of work. A request to merge a branch also lets Codex fetch that branch without forcing updates or pruning refs. Other writes need their own request.
 - Agents stay in the starting checkout and on its branch unless you specify another checkout. They never switch a checkout to another branch. Your Git target takes priority over the repo's workflow. “Commit all and push” sends all changes to the same branch on the remote, including `main`. If the push fails, agents report the error.
-- Agents create a branch, worktree or pull request only when you ask. After a merge, explicitly request a pull in the primary clone, worktree removal or both. Removing a worktree keeps the branch unless you also request its deletion.
+- See the [checkout guide](local-src.md#agents-and-git) for worktrees and post-merge cleanup.
 - Codex sets `GIT_EDITOR`, `GIT_SEQUENCE_EDITOR` and `GIT_MERGE_AUTOEDIT` for its shell, so an agent's git command never waits in an editor. The Codex desktop app writes Conventional Commit messages and pull request text with no generated-by or co-author line. These settings control only the text that the model writes. The app can still add its own `Co-authored-by` trailer.
 
 ## Skills and checks

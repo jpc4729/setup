@@ -1,6 +1,6 @@
 # My Herdr setup for macOS
 
-This repo exists only to share my personal setup. The shortcuts, models, layout, and rules for when an agent should ask me first all reflect how I like to work on my Mac. Take the parts you like. My [permission settings](#safety) give agents broad access to the machine.
+This repo shares my personal macOS setup. Take the parts you like and adapt them to your workflow.
 
 I usually have a feature in progress, a fix waiting for an answer, and a review I need to read. Three tabs called `main` tell me very little. I want to see which checkout each task belongs to, who needs me, and what I can safely leave running.
 
@@ -54,7 +54,7 @@ The [picker reference](herdr-app/workbench-cli/README.md) covers profile changes
 
 When I ask for a rate limit, I want to decide how many requests a customer gets. I don’t want to decide which files to read, which tests to run, or whether two workers can safely edit the same checkout. My agent instructions make those choices consistent across sessions.
 
-I write the rules for [Claude Code](claude/CLAUDE.md) first, then adapt them for [Codex](codex/AGENTS.md) and [Grok](grok/AGENTS.md). The [checkout rules](src/AGENTS.md) live in `~/.local/src` because a branch switch there could change the files under another session. Agents can run local checks on their own. Commits and pushes need my explicit request. Spending money, changing access, or deleting data I can’t recover needs my approval.
+I write the rules for [Claude Code](claude/CLAUDE.md) first, then adapt them for [Codex](codex/AGENTS.md) and [Grok](grok/AGENTS.md). The [checkout rules](src/AGENTS.md) live in `~/.local/src` because a branch switch there could change the files under another session.
 
 ## Workbench subagents
 
@@ -114,9 +114,7 @@ Herdr desktop stops the commit if it detects a working or blocked agent in the c
 
 ## Safety
 
-My defaults allow unattended commands outside the checkout. Claude Code uses `bypassPermissions`, Codex uses `never` with `danger-full-access`, and Grok uses `always-approve` with `yolo`. Changing account settings alone can still leave broad access. Check the [launch flags for Spaces and the picker](herdr-app/workbench-cli/README.md#choose-an-account) and the [worker and reviewer flags](docs/agents.md#accounts-and-permissions).
-
-I rely on the agent to follow the approval rules in my instructions. The [optional guard](docs/install.md#optional-guard) adds prompts for selected commands and blocks some tools. It still leaves broad access.
+If you want stricter guards, [customize the rules](guard/README.md) to suit your workflow.
 
 ## Install
 

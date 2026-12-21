@@ -21,7 +21,7 @@ I keep my clones and worktrees under `~/.local/src`. If the API tests are runnin
 
 ## Agents and Git
 
-Agents stay in the starting checkout and on its branch unless you specify another checkout. Your choice takes priority over the repo's workflow. “Commit all and push” includes all changes in that checkout and pushes to the same branch on the remote, even on `main`. If a push fails, the agent reports the error. A new branch, worktree or pull request needs an explicit request.
+Agents stay in the starting checkout and on its branch unless you specify another checkout. Your choice takes priority over the repo's workflow. “Commit all and push” includes all changes in that checkout and pushes to the same branch on the remote, even on `main`. If a push fails, the agent reports the error.
 
 When you ask for a new worktree, the agent creates it from the default branch unless you specify a base. It gives you a command to start a session there with the same account unless you ask it to continue there. For a pull request, it keeps the work on that branch together.
 
@@ -49,7 +49,7 @@ Check `wt list` and any open sessions first. Save any ignored files you need and
 - In the terminal, run `wt remove --no-delete-branch` from the worktree to keep its branch. Use `wt remove --delete-branch` only if you also want to delete the merged branch.
 - In Herdr desktop, [“Clean up merged…”](../herdr-app/docs/git.md#manage-worktrees) can select a worktree created last week even if its branch merged today. It can also select merged local branches without worktrees. Uncheck any branch you want to keep.
 
-Agents skip cleanup unless you ask. After a merge, you can request a pull in the primary clone, removal of the worktree or both. Removal keeps the local branch unless you also ask to delete it. One request can cover all three actions.
+After a merge, you can request a pull in the primary clone, removal of the worktree, or both. You can include deletion of the local branch in the same request.
 
 ## Upkeep
 

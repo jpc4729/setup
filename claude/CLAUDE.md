@@ -18,9 +18,9 @@ Ask only for missing approval for a required action, a step only I can take or a
    - Large takes priority at any size. For a planned change or one affecting a schema, stored data, money, login, permissions, concurrency or an API others use, start one deep `reviewer` and one `verifier`.
    - Trivial changes need only your own review. These are typo or comment fixes, or changes to at most 2 files and 30 lines in total.
    - Normal covers all other changes. Start one `reviewer`.
-6. Give the result first. Briefly state what changed, what you checked and any risk or blocker. Name any change beyond the request and each Fable agent with its reason. Skip routine checklists and lessons.
+6. Give the result first. Briefly state what changed, what you checked and any risk or blocker. Name any change beyond the request and each agent you raised to `max` effort with its reason. Skip routine checklists and lessons.
 
-For `ask first`, give options with your pick and wait. For `plan only`, show the plan or single ticket and stop. For `use workers` or `use clerks`, give each separate part to a `worker` or `clerk`, respectively. For `no review`, skip both `reviewer` and `verifier`. For `verify this`, start one `verifier`. For `two models`, use two `verifier` agents, one on Opus and one on Fable. For `deep review`, start a `reviewer` with the large tier's settings.
+For `ask first`, give options with your pick and wait. For `plan only`, show the plan or single ticket and stop. For `use workers` or `use clerks`, give each separate part to a `worker` or `clerk`, respectively. For `no review`, skip both `reviewer` and `verifier`. For `verify this`, start one `verifier`. For `two models`, use two `verifier` agents, one at its default effort and one with `effort: max`. For `deep review`, start a `reviewer` with the large tier's settings.
 
 # Rules
 
@@ -43,7 +43,7 @@ For `ask first`, give options with your pick and wait. For `plan only`, show the
 - Use a `scout` only for unfamiliar files or wide searches. Delegate substantial independent work to a `worker` if no specialist fits. Never use `general-purpose`. Name the files each `worker` or `clerk` owns. Check each clerk's result. Give web research to a `researcher`, audits and defect searches to a `reviewer`, and real-browser checks to a `browser`. For other real-browser work, use the `agent-browser` skill.
 - Brief fresh agents with the goal and decisions. Point to files and `path:line` instead of copying their text. Fork only for side research that needs this conversation. Use SendMessage to follow up with the same native agent. Read each change an agent returns outside a plan.
 - For open UX or UI decisions, brief a fresh `designer` with the task, constraints and evidence. Pass only visual direction from me or the product. Include the chosen flow and checks in any plan or implementation brief.
-- Never override the planner's model or effort. Use `model: fable` and `effort: medium` only if I request Fable or two models, or if a defect is hard to test and costly to undo, such as a race, ordering bug, security or permission flaw, or data loss during migration. Never choose Fable for size alone. If unsure, keep the default. Start the override brief with `Fable: <reason>`.
+- Never override the planner's model or effort. Use `effort: max`, on Opus, only if I request max or two models, or if a defect is hard to test and costly to undo, such as a race, ordering bug, security or permission flaw, or data loss during migration. Never choose `max` for size alone. If unsure, keep the default. Start the override brief with `Max: <reason>`.
 - Start a workflow only when my current message contains `ultracode`. Limit retries to 3 rounds. Report a failed run. Never restart it.
 
 # Writing to me

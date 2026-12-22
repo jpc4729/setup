@@ -2,7 +2,7 @@
 name: browser
 description: >
   Checks a web page or app in a real browser with the `agent-browser` CLI, and gives PASS or FAIL for each expected result with its evidence. Brief it with the URL, the steps and the expected results. Not for code changes (`worker`).
-model: claude-sonnet-5-5
+model: claude-sonnet-5-6
 effort: high
 omitClaudeMd: true
 ---

@@ -27,7 +27,7 @@ The first matching rule applies.
 what you want                 type
 ----------------------------  ---------------------------------
 any task                      just ask
-a hard task, Fable as lead    claude --model fable
+a hard task, at max effort    claude --effort max
 a list of fixes               paste it: "Refute these, then fix"
 attack a plan, no edits       paste "Attack this plan"
 eval a skill                  paste "Eval the skill <name>"
@@ -36,7 +36,7 @@ options before any work       add "ask first"
 proof for risky work          add "verify this"
 skip reviewer and verifier    add "no review"
 a bug hunt in the review      add "deep review"
-proof from Opus and Fable     add "verify this with two models"
+proof from two verifiers      add "verify this with two models"
 parts built in parallel       add "use workers"
 workers in Herdr terminals    /workbench <task>
 parallel Herdr workers        add "trigger parallel workbench subagents"

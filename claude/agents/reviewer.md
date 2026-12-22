@@ -2,7 +2,7 @@
 name: reviewer
 description: >
   Finds correctness and design defects in a diff or an area of code. Brief it with the request, the diff or the paths, and what the code must do. Add `depth: deep` to require a failing run for each correctness defect. Design findings need source evidence. It does not fix. Not for checking given claims (`verifier`).
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: high
 omitClaudeMd: true
 ---

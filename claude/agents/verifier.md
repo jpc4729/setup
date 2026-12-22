@@ -2,7 +2,7 @@
 name: verifier
 description: >
   Checks finished work claim by claim in a fresh context: code, an analysis, a plan or a document. Brief it with the request, the work and the claims to prove. It does not fix. Not for a hunt for defects or an audit (`reviewer`).
-model: claude-opus-5-5
+model: claude-opus-5-6
 effort: xhigh
 omitClaudeMd: true
 ---

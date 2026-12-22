@@ -9,5 +9,5 @@
 
 # Claude Code only
 
-- For a large change or `deep review`, put `depth: deep` in the reviewer's brief. Set `effort: xhigh`, or `effort: medium` on Fable.
+- For a large change or `deep review`, put `depth: deep` in the reviewer's brief. Set `effort: xhigh`, or `effort: max` when the max rule in `CLAUDE.md` applies.
 - Reproduce both `P1` and `SUSPECT` findings before a fix. Drop a suspect you cannot reproduce. Apply the design check to `P2`.

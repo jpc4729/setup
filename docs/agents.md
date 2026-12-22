@@ -66,16 +66,16 @@ The main session owns the final result. The [Claude guide](../claude/README.md#a
 
 ```text
 role        Claude Code          Codex                   Grok
-main        Opus 5.5 · high       GPT-6.3 Astra · xhigh   grok-4.7 · xhigh
-scout       Opus 5.5 · medium     GPT-6.3 Astra · high    grok-4.7 · high
-worker      Opus 5.5 · high       GPT-6.3 Astra · xhigh   grok-4.7 · xhigh
-verifier    Opus 5.5 · xhigh      GPT-6.3 Astra · xhigh   grok-4.7 · xhigh
-planner     Fable 5.2 · high      GPT-6.3 Astra · xhigh   grok-4.7 · xhigh
+main        Opus 5.6 · high       GPT-6.3 Astra · xhigh   grok-4.7 · xhigh
+scout       Opus 5.6 · medium     GPT-6.3 Astra · high    grok-4.7 · high
+worker      Opus 5.6 · high       GPT-6.3 Astra · xhigh   grok-4.7 · xhigh
+verifier    Opus 5.6 · xhigh      GPT-6.3 Astra · xhigh   grok-4.7 · xhigh
+planner     Opus 5.6 · max        GPT-6.3 Astra · xhigh   grok-4.7 · xhigh
 clerk       Haiku 5.5 · high      none                    none
-researcher  Opus 5.5 · high       GPT-6.3 Astra · high    grok-4.7 · high
-designer    Opus 5.5 · high       GPT-6.3 Astra · high    grok-4.7 · high
-reviewer    Opus 5.5 · high       GPT-6.3 Astra · xhigh   grok-4.7 · xhigh
-browser     Sonnet 5.5 · high     GPT-6.3 Astra · high    grok-4.7 · high
+researcher  Opus 5.6 · high       GPT-6.3 Astra · high    grok-4.7 · high
+designer    Opus 5.6 · high       GPT-6.3 Astra · high    grok-4.7 · high
+reviewer    Opus 5.6 · high       GPT-6.3 Astra · xhigh   grok-4.7 · xhigh
+browser     Sonnet 5.6 · high     GPT-6.3 Astra · high    grok-4.7 · high
 ```
 
 - Grok's subagents use its default model and set only the effort. A second verifier in a two-model check runs on `grok-4.6`.

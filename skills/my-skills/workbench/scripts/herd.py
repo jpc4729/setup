@@ -15,15 +15,21 @@ keeps the hash of each report that the coordinator handled, and
 a short note to `logs/<name>.progress.md`. `logs/<name>.turns.json` keeps the
 turn that hc confirmed at a send, and `logs/<name>.a<attempt>.resume` the one
 resume of an attempt. `logs/<name>.a<attempt>.r<round>.unconfirmed` names the
-message of a send that hc did not confirm and the worker's turn before it, and
-`logs/<name>.a<attempt>.last-stall` the stall that got its last notice.
+message of a send that hc did not confirm and the worker's turn before it.
+`logs/<name>.a<attempt>.last-stall` names the stall that got its last notice, and
+`logs/<name>.a<attempt>.silent-start` the terminal whose silent start did.
 `logs/<name>.a<attempt>.owns.json` holds the paths that an attempt owns, and
-`logs/acked-work.json` the state of those paths at the ack of each report. A
-worker with the label `handoff` or `keep` belongs to the user. The lock of
-`herd.py wait` is in `~/.local/state/herd/locks`. Each hc call has a time limit. Standard library only. Prints one
-JSON line, or `{"error": ...}` on stderr with exit code 1. Each result and
-error gives `next`, the next step, and `effects`: `none`, `unknown` or
-`applied`.
+`logs/acked-work.json` the state of those paths at the ack of each report.
+`logs/<name>.a<attempt>.brief-told` holds the hash of the brief at the last
+message to an attempt. A worker with the label `handoff` or `keep` belongs to
+the user. The lock of `herd.py wait` is in `~/.local/state/herd/locks`. Each
+hc call has a time limit. Standard library only. Prints one JSON line, or
+`{"error": ...}` on stderr with exit code 1. Each result and error gives
+`next`, the next step, and `effects`: `none`, `unknown` or `applied`. A step
+that waits names only the way of the caller's own tool and mode.
+
+A row of `status` and `wait` is short: an absent flag is false, and an absent
+value is empty or only in the full row of `status --full`.
 
 Usage:
   herd.py start --run DIR --name NAME --template TOOL-ROLE
@@ -33,16 +39,21 @@ Usage:
   herd.py slots                            used and free slots across all runs
   herd.py runs                             the runs of this coordinator's workers,
                                            and the run folders with no live worker
-  herd.py status --run DIR                 the run's workers and their reports
+  herd.py status --run DIR [--full]        the run's workers and their reports
   herd.py send --run DIR NAME (TEXT | --text-file FILE) [--interrupt]
                                            write a message file, then tell the worker
-  herd.py ack --run DIR NAME               mark the current report as handled
+  herd.py ack --run DIR NAME               mark the current report as handled, for
+                                           a checked worker that stays idle
   herd.py keep --run DIR NAME              give a live worker to the user
   herd.py resume --run DIR NAME (TEXT | --text-file FILE)
                                            open a finished worker's session again
-  herd.py wait --run DIR [--timeout N]     the next news of a child, then status
+  herd.py wait --run DIR [--timeout N]     the next news of a child, then status with
+                                           the text of each unhandled report. Returns
+                                           early for a worker that shows no status
+                                           after its start
   herd.py stop --run DIR [--force] [NAME ...]
-                                           end and remove the run's workers
+                                           end and remove the run's workers. Waits a
+                                           few seconds for a turn that is about to end
   herd.py clean --run DIR                  delete a run folder with no live worker,
                                            and remove its finished terminals
 """
@@ -89,11 +100,48 @@ EFFORT_ARGS = {
     "codex": ("-c", "model_reasoning_effort={}"),
     "grok": ("--reasoning-effort", "{}"),
 }
+# Each tool takes the Workbench rules as instructions of the session, where a
+# compaction keeps them. A resume passes the rules again: Claude then uses the
+# new text, and Codex uses it after its next compaction.
+SYSTEM_PROMPT_ARGS = {
+    "claude": ("--append-system-prompt", "{}"),
+    # This replaces the Git rule of config.toml, so the Codex templates include it.
+    "codex": ("-c", "developer_instructions={}"),
+    "grok": ("--rules", "{}"),
+}
+# These tools keep the rules of the start when a resume passes other rules.
+KEEPS_START_RULES = ("codex", "grok")
+# A native subagent of Claude does not get the user's CLAUDE.md, the output
+# style or these tools, so a worker does not get them either. The path must be
+# absolute. A pattern would also drop a CLAUDE.md of the project.
+SUBAGENT_ARGS = {
+    "claude": (
+        "--settings",
+        json.dumps(
+            {
+                "claudeMdExcludes": [str(Path.home() / ".claude/CLAUDE.md")],
+                "outputStyle": "default",
+                "permissions": {
+                    "deny": [
+                        "Workflow",
+                        "ScheduleWakeup",
+                        "ReportFindings",
+                        "ListAgents",
+                        "AskUserQuestion",
+                        "EnterPlanMode",
+                        "ExitPlanMode",
+                    ]
+                },
+            }
+        ),
+    ),
+}
 # Claude and Grok take a session id at start. Codex chooses its own.
 SESSION_START_ARGS = {"claude": ("--session-id", "{}"), "grok": ("--session-id", "{}")}
-# Codex resumes with its `resume` subcommand and the id as an argument.
+# Codex resumes with its `resume` subcommand and the id as an argument. Claude
+# ignores new rules on a resume unless its recorded system prompt is off.
 RESUME_ARGS = {
-    "claude": ("--resume", "{}"),
+    "claude": ("--resume", "{}", "--system-prompt-snapshot", "off"),
     "codex": ("{}",),
     "grok": ("-r", "{}"),
 }
@@ -112,9 +160,25 @@ RESUME_LABELS = (
 )
 # hc types nothing into these coordinators: they wait with `herd.py wait`.
 # Codex, or a tool that is not known, gets the notes of hc and the worker's send.
-QUIET_APPS = {"claude-code", "claude", "grok"}
+QUIET_APPS = {
+    "claude-code": "claude",
+    "claude": "claude",
+    "grok": "grok",
+}
 QUIET_PROGRAMS = {"claude", "grok"}
+# How each quiet coordinator runs a command in the background.
+WAIT_TOOLS = {
+    "claude": "Bash and `run_in_background: true`",
+    "grok": "your shell tool, in the background, and `block_until_ms: 0`",
+}
 WAIT_SECONDS = 1800
+# A worker without a status this long after its start can be at a startup
+# screen. Tests set HERD_START_CHECK_SECONDS.
+START_CHECK_SECONDS = 120
+# A worker sends its report shortly before its turn ends, so a stop gives an
+# open turn this long. Tests set HERD_TURN_END_SECONDS.
+TURN_END_SECONDS = 10
+TURN_END_POLL = 0.5
 SNAPSHOT_SECONDS = 15
 # The time that each hc call can take, beyond its own wait. Tests set HERD_HC_SECONDS.
 HC_SECONDS = 30
@@ -126,7 +190,10 @@ INTERRUPT_OUTCOMES = ("stopped", "exited", "still_working", "unknown")
 # The labels of a worker that the coordinator gave to the user.
 RELEASE_LABELS = ("handoff", "keep")
 REPORT_CLIP = 300
+REPORT_TEXT_CLIP = 10_000
 STOPPED = ("done", "idle")
+# The turn also ended here, for example after an API error or at a usage limit.
+ERROR = "error"
 # `scratch` makes run folders here. /tmp is /private/tmp on macOS.
 RUN_ROOTS = (Path("/tmp/agents"), Path("/private/tmp/agents"))
 # The name of a run folder that `scratch herd-<slug>` makes.
@@ -135,19 +202,22 @@ RUN_NAME = re.compile(r"herd-[A-Za-z0-9._-]+\.[A-Za-z0-9]{6}")
 DEFAULT_SETTING = "template default"
 # A worker started before report rounds has no attempt label.
 LEGACY_ATTEMPT = 0
-# The first line of a report starts with a head of the role's report format.
+# A line of a report starts with a head of the role's report format.
 REPORT_HEADS = {
     "worker": re.compile(r"(Done|Partly done|Blocked)\b|(Answer|Waiting):"),
     "reviewer": re.compile(
-        r"(P1|P2|SUSPECT|FLOW|FIXED|OPEN)\b|(NONE|Waiting):|[^|]+:[0-9]+\s+\|"
+        r"(P1|P2|SUSPECT|FLOW|FIXED|OPEN|Blocked)\b|(NONE|Waiting):|[^|]+:[0-9]+\s+\|"
     ),
 }
+# Markdown that can come before a head.
+MARKUP = "#*_`>- "
 # A Waiting report is not a result: work still runs.
 WAITING = "Waiting:"
-# A first turn that did not start, or a working status that did not change,
-# in this time needs a look at the screen.
+# A first turn that did not start in this time needs a look at the screen.
 START_SECONDS = 600
-STALL_SECONDS = 600
+# So does a working status that did not change in this time. Workers often work
+# for more than 10 minutes without a change.
+STALL_SECONDS = 1800
 # At this age, a stall gets its last notice to the user. Silence is never a stop.
 LAST_STALL_SECONDS = 7200
 # A worker that waits is woken when its own background work ends. The default
@@ -156,6 +226,29 @@ LAST_STALL_SECONDS = 7200
 WAITING_IDLE_SECONDS = 1800
 PROGRESS_CLIP = 500
 BRIEF_HASH_LENGTH = 8
+# The fields that each printed row has, and the values that it has when there
+# are any. It also has each flag that is true.
+ROW_FIELDS = (
+    "name",
+    "terminal",
+    "tool",
+    "role",
+    "state",
+    "status",
+    "report",
+    "report_path",
+    "owes",
+    "next",
+)
+ROW_VALUES = (
+    "exit_code",
+    "msg",
+    "report_text",
+    "progress",
+    "progress_age_s",
+    "owns",
+    "unconfirmed_message",
+)
 SLOT_LIMITS = {1: 3, 2: 1}
 FAILED_STARTS = "failed-starts.json"
 FAILED_START_LIMIT = 2
@@ -187,22 +280,46 @@ SNAPSHOT_FIELDS = {
 # Without labels or a parent, a worker would read as a main session.
 GET_FIELDS = ("address", "labels", "state", "parent", "status")
 NO_SECRETS = "Do not copy keys, tokens, device codes or URLs with codes."
-CHILD_RULES = """\
-Workbench children:
-
-- You may run one Workbench child at a time. Start each child with `herd.py start` through the `workbench` skill.
-- Use a separate run folder for your child. Even for a review, you may write its brief and ledger there. Follow the skill's wait rules for that run's mode.
-- While your child works, you may end your turn with a `Waiting:` report.
-- If a child needs a decision or shows a dialog, report the blocker to your coordinator. Keep the child and its run open. Relay an answer to the same child. Only the user can answer a dialog.
-- If you reported a blocker for a live child in quiet mode, start its background wait again before you end your turn.
-- A message from your child only tells you to read `herd.py status` and the child's report file.
-- Before your final report, read your child's report and verify its work. Then use `herd.py stop` and `herd.py clean` for its run. Report each cleanup blocker."""
+# references/depth-1.md holds the run, wait, relay and cleanup rules for a child.
+CHILD_RULES = (
+    "You may run one Workbench child at a time. Start it only with `herd.py start`"
+    " through the `workbench` skill. Before you start it, read the skill's"
+    " `references/depth-1.md`."
+)
 LEAF_RULE = "You cannot start Workbench children; finish here."
+# A handoff worker gets the template body without its report steps, and this rule.
 HANDOFF_RULE = (
-    "The coordinator handed you off to the user. This rule replaces the report"
-    " steps and the coordinator rules above. Write no report file and send"
+    "The coordinator handed you off to the user. Write no report file and send"
     " nothing to the coordinator. It does not wait for you or send you messages."
     " Work with the user in this terminal. You cannot start Workbench children."
+)
+# The report steps of a template body lie between these lines.
+REPORT_STEPS = re.compile(
+    r"^<!-- report steps -->\n+(.*?)^<!-- end report steps -->\n*",
+    re.DOTALL | re.MULTILINE,
+)
+# The report step of each mode. herd.py knows the mode at the start.
+DELIVERY = {
+    "quiet": (
+        "Delivery in quiet mode: send nothing to the coordinator and do not use"
+        " `hc send`: `hc` tells the coordinator that your turn ended, and it reads"
+        " the report file."
+    ),
+    "send": (
+        "Delivery in send mode: send one line with only the head word of your"
+        " report and the report file, in single quotes: `hc send <coordinator>"
+        " '<head>. Report: <report file>'`. The head word starts your report"
+        " in the format of your role, such as `Blocked`. If the path has a single"
+        " quote, write it as `'\\''`. Send no other text, and send nothing for a"
+        " `Waiting:` report. Never use `--if` or `--force`. If"
+        " delivery fails, show the error and tell the user in this terminal to"
+        " type `check worker reports` in the coordinator's terminal."
+    ),
+}
+# A compaction replaces the first message, so the rules of a session end with the task line.
+TASK_LINE_LEAD = "Your task line, also after a compaction:"
+CLAUDE_AGENT_VIEW = (
+    " Claude's agent view clears the status, and there the text starts a new session."
 )
 USAGE_LIMIT = "If it shows a usage limit, do not send: follow references/recovery.md."
 FIX_AND_RETRY = "Correct the cause that the error gives, then run the command again."
@@ -214,12 +331,12 @@ UNCERTAIN = (
 )
 HOLDS = {
     "blocked": "Do not send. Read the screen with hc read {terminal}. Only the user can answer it.",
-    "no_first_turn": "Do not send. Wait with herd.py wait until the first turn starts.",
+    "no_first_turn": "Do not send until the first turn starts.",
     "exited": "Do not send. Read its report with herd.py status. A new start is a new attempt.",
     "no_status": (
-        "Do not send: hc would type the text into the screen that shows now, as"
-        " Claude's agent view, where it starts a new session. Read the screen with"
-        " hc read {terminal}. Send when herd.py status shows a status again."
+        "Do not send: hc would type the text into the screen that shows now. Read"
+        " the screen with hc read {terminal}. Send when herd.py status shows a"
+        " status again."
     ),
 }
 
@@ -247,20 +364,21 @@ class HcTimeout(ValueError):
     """hc gave no answer in time. It can have done the request."""
 
 
-def hc_seconds():
-    fixed = os.environ.get("HERD_HC_SECONDS")
-    return int(fixed) if fixed else HC_SECONDS
+def seconds(variable, default):
+    """A time limit, which a test can set in the environment."""
+    fixed = os.environ.get(variable)
+    return int(fixed) if fixed else default
 
 
 def hc(*args, extra_seconds=0):
     """Run hc with a time limit. A call that waits, such as hc wait, adds its wait."""
-    seconds = hc_seconds() + extra_seconds
+    limit = seconds("HERD_HC_SECONDS", HC_SECONDS) + extra_seconds
     try:
         return sp.run(
-            ["hc", *args], check=False, capture_output=True, text=True, timeout=seconds
+            ["hc", *args], check=False, capture_output=True, text=True, timeout=limit
         )
     except sp.TimeoutExpired:
-        raise HcTimeout(f"hc {args[0]} gave no answer in {seconds} s") from None
+        raise HcTimeout(f"hc {args[0]} gave no answer in {limit} s") from None
 
 
 def said(done):
@@ -322,7 +440,9 @@ def check_fields(terminal, fields, source):
         if valid and field == "labels":
             valid = all(isinstance(label, str) for label in value.values())
         if field == "status" and isinstance(value, dict):
-            valid = isinstance(value.get("state"), str)
+            valid = isinstance(value.get("state"), str) and isinstance(
+                value.get("msg"), (str, NULL)
+            )
         if not valid:
             raise SnapshotError(
                 f"a terminal in {source} has no valid `{field}`:"
@@ -483,7 +603,7 @@ def slot_holders(children):
     return sorted(holders, key=lambda holder: not holder["reclaimable"])
 
 
-def slots_next(free, holders):
+def slots_next(free, holders, info):
     if free:
         return "Start a worker with herd.py start."
     reclaimable = [holder for holder in holders if holder["reclaimable"]]
@@ -492,13 +612,15 @@ def slots_next(free, holders):
             f"Read the report of a reclaimable worker, then stop it with"
             f" {reclaimable[0]['next']}. Then start the next worker."
         )
+    run = shlex.quote(holders[0]["run"])
     return (
-        "Keep the task queued and wait for a slot with herd.py wait. Do not stop a"
-        " worker that still works. Do not use hc run."
+        "Keep the task queued until a slot is free. Do not stop a worker that still"
+        f" works. Do not use hc run. {wait_step(info, run)}"
     )
 
 
-def check_start(address, depth, folder, name, record, limited):
+def check_start(info, depth, folder, name, record, limited):
+    address = info["address"]
     children = workbench_children(address)
     own = [
         t
@@ -510,18 +632,18 @@ def check_start(address, depth, folder, name, record, limited):
         fail(f"{name} is already active in this run")
     check_failed_starts(folder / "logs", name, own, record)
     if limited:
-        check_limit(address, depth, children)
+        check_limit(info, depth, children)
 
 
-def check_limit(address, depth, children):
+def check_limit(info, depth, children):
     limit = SLOT_LIMITS[depth]
     live = [child for child in children if holds_slot(child)]
     if len(live) >= limit:
         holders = slot_holders(live)
         fail(
-            f"{address} reached its Workbench limit of {limit} across all runs."
+            f"{info['address']} reached its Workbench limit of {limit} across all runs."
             " This is not a failed start.",
-            slots_next(0, holders),
+            slots_next(0, holders, info),
             code="workbench_limit",
             holders=holders,
         )
@@ -785,14 +907,38 @@ def check_failed_starts(logs, name, terminals, record):
     )
 
 
-def report_mode(info):
-    """quiet or send, from the tool that runs in the coordinator's terminal."""
+def quiet_tool(info):
+    """The tool in the coordinator's terminal if hc types nothing into it, else None."""
     status = info.get("status")
     app = status.get("app") if isinstance(status, dict) else None
     argv = (info.get("foreground") or {}).get("argv") or [""]
-    if app in QUIET_APPS or Path(argv[0]).name in QUIET_PROGRAMS:
-        return "quiet"
-    return "send"
+    program = Path(argv[0]).name
+    return QUIET_APPS.get(app) or (program if program in QUIET_PROGRAMS else None)
+
+
+def report_mode(info):
+    """quiet or send, from the tool that runs in the coordinator's terminal."""
+    return "quiet" if quiet_tool(info) else "send"
+
+
+def wait_step(info, run):
+    """How this coordinator waits for the news of a run: only in its own mode
+    and with its own tool. A depth 1 worker ends its turn with a Waiting report."""
+    end = "end the turn"
+    if info["labels"].get("depth") == "1":
+        end += " with a `Waiting:` report"
+    tool = quiet_tool(info)
+    if not tool:
+        return f"Start no wait. Go on or {end}: the worker's line arrives by itself."
+    how = WAIT_TOOLS.get(tool, "your tool for background commands")
+    return (
+        f"If no wait runs, start herd.py wait --run {run} with {how}. Then go on or"
+        f" {end}: the end of the wait wakes you."
+    )
+
+
+def caller_wait_step(folder):
+    return wait_step(terminal_info(coordinator()), shlex.quote(str(folder)))
 
 
 def read_template(name):
@@ -823,9 +969,16 @@ def fill(pattern, value):
     return [part.format(value) for part in pattern]
 
 
-def worker_argv(tool, command, model, effort, message, session=()):
-    """The template's command with a model, an effort, the session arguments
-    and the first message.
+def system_prompt_args(tool, rules):
+    """The flag that gives a tool its rules. Codex reads the value as TOML,
+    where a JSON string is also a string."""
+    value = json.dumps(rules, ensure_ascii=False) if tool == "codex" else rules
+    return fill(SYSTEM_PROMPT_ARGS[tool], value)
+
+
+def worker_argv(tool, command, model, effort, rules, message, session=()):
+    """The template's command with a model, an effort, the session arguments,
+    the rules and the first message.
 
     hc runs a template's command in `sh` and then names the program `sh`, and
     a trust screen or an announcement can take a first message that hc pastes.
@@ -838,7 +991,7 @@ def worker_argv(tool, command, model, effort, message, session=()):
         words += fill(MODEL_ARGS[tool], model)
     if effort:
         words += fill(EFFORT_ARGS[tool], effort)
-    return [*words, *session, message]
+    return [*words, *session, *system_prompt_args(tool, rules), message]
 
 
 def resume_command(tool, command):
@@ -898,11 +1051,10 @@ def context_text(path):
     return text.strip()
 
 
-def shown_model(tool, model):
-    """The model that the task line gives. The Codex template pins its model."""
-    if model:
-        return model
-    return CODEX_MODEL if tool == "codex" else DEFAULT_SETTING
+def known_model(tool, model):
+    """The model of a worker, or None for an unknown template default. The Codex
+    template pins its model."""
+    return model or (CODEX_MODEL if tool == "codex" else None)
 
 
 def task_head(brief, report):
@@ -911,19 +1063,22 @@ def task_head(brief, report):
     return f"Brief: {brief}. Report: {report}."
 
 
-def task_line(brief, report, address, mode, depth, model, effort):
+def settings_part(depth, model, effort, owns):
+    """The end of a task line, from the labels and the owned paths of a worker."""
+    part = f"Workbench depth: {depth}. Model: {model}. Effort: {effort}."
+    return f"{part} Owns: {', '.join(owns)}." if owns else part
+
+
+def task_line(brief, report, address, mode, settings):
     return (
-        f"{task_head(brief, report)} Coordinator: {address}. Mode: {mode}."
-        f" Workbench depth: {depth}. Model: {model}. Effort: {effort}."
+        f"{task_head(brief, report)} Coordinator: {address}. Mode: {mode}. {settings}"
     )
 
 
-def handoff_task_line(brief, depth, model, effort):
+def handoff_task_line(brief, settings):
     """A handoff worker owes no report and sends nothing, so its task line has
     no report file, coordinator or mode."""
-    return (
-        f"Brief: {brief}. Workbench depth: {depth}. Model: {model}. Effort: {effort}."
-    )
+    return f"Brief: {brief}. {settings}"
 
 
 def depth_rules(depth):
@@ -931,11 +1086,36 @@ def depth_rules(depth):
     return CHILD_RULES if depth == 1 else LEAF_RULE
 
 
-def wait_step(run):
-    return (
-        f"Wait for news with herd.py wait --run {run}, or in send mode for the"
-        " worker's send. Do not send."
-    )
+def worker_rules(body, depth, mode, task, handoff=False):
+    """The rules of a worker: the template body, then what only herd.py knows.
+    No report step marker stays in them.
+
+    A template from before the markers still gives a worker all its rules. It
+    cannot give a handoff, whose worker would then follow the report steps.
+    """
+    if handoff:
+        kept, sections = REPORT_STEPS.subn("", body)
+        if not sections:
+            fail(
+                "the template does not mark its report steps, so a handoff worker would"
+                " follow them: the template is older than herd.py",
+                "Tell the user to run ./install.sh in the setup checkout. Then run the"
+                " command again.",
+            )
+        parts = [kept.strip(), HANDOFF_RULE]
+    else:
+        parts = [
+            REPORT_STEPS.sub(r"\1", body).strip(),
+            depth_rules(depth),
+            DELIVERY[mode],
+        ]
+    return "\n\n".join([*parts, TASK_LINE_LEAD, task])
+
+
+def kickoff_message(role, name, context, task):
+    """The first message, which ends with the task line on its own line."""
+    parts = (f"Workbench {role} task: {name}.", context, task)
+    return "\n\n".join(part for part in parts if part)
 
 
 def hc_name(folder, name):
@@ -1037,6 +1217,19 @@ def user_turns(logs, terminal):
     return turn > expected_turn(logs, task_name(terminal), attempt, round_number)
 
 
+def told_brief_file(logs, name, attempt):
+    """Holds the hash of the brief at the last message to an attempt."""
+    return logs / f"{name}.a{attempt}.brief-told"
+
+
+def record_message(logs, name, attempt, round_number):
+    """Record the round that a message starts, and the brief that it follows."""
+    record_round(logs, name, attempt, round_number)
+    told_brief_file(logs, name, attempt).write_text(
+        brief_hash(logs, name), encoding="utf-8"
+    )
+
+
 def report_path(logs, name, attempt, round_number):
     """The report file of one round. hc does not tell when a turn started, so
     each round has its own file, and an old report never looks like a new one."""
@@ -1107,6 +1300,13 @@ def message_notice(number, path, report):
     return f"Message {number}: {path}. Report: {report}."
 
 
+def resume_message(tool, notice, mode):
+    """The first message of a resumed worker. The coordinator's terminal can run
+    another tool now, and so have another mode than the rules that the session keeps."""
+    line = f"{notice} Mode: {mode}."
+    return f"{DELIVERY[mode]}\n\n{line}" if tool in KEEPS_START_RULES else line
+
+
 def record_after_hc(record):
     """Run a record step after hc can have changed a terminal."""
     try:
@@ -1162,6 +1362,7 @@ def start(args):
     model, effort = choice("model", args.model), choice("effort", args.effort)
     if tool == "codex" and model and model != CODEX_MODEL:
         fail(f"Codex workers and reviewers require {CODEX_MODEL}")
+    model = known_model(tool, model)
     cwd = Path(args.cwd).resolve()
     if not cwd.is_dir():
         fail(f"the cwd does not exist: {cwd}")
@@ -1185,13 +1386,13 @@ def start(args):
 
     attempt = max(rounds(logs, args.name), default=LEGACY_ATTEMPT) + 1
     report = report_path(logs, args.name, attempt, 1)
-    settings = (depth, shown_model(tool, model), effort or DEFAULT_SETTING)
+    settings = settings_part(
+        depth, model or DEFAULT_SETTING, effort or DEFAULT_SETTING, owns
+    )
     if args.handoff:
-        task = handoff_task_line(brief, *settings)
+        task = handoff_task_line(brief, settings)
     else:
-        task = task_line(brief, report, address, mode, *settings)
-    if owns:
-        task += f" Owns: {', '.join(owns)}."
+        task = task_line(brief, report, address, mode, settings)
     labels = [
         f"herd={folder}",
         f"name={args.name}",
@@ -1199,7 +1400,7 @@ def start(args):
         f"role={role}",
         f"depth={depth}",
         f"attempt={attempt}",
-        f"brief={digest(brief)[:BRIEF_HASH_LENGTH]}",
+        f"brief={brief_hash(logs, args.name)}",
         # A resume starts in the same folder, where Claude finds its session.
         f"cwd={cwd}",
     ]
@@ -1219,20 +1420,18 @@ def start(args):
         options.append("--outlive-parent")
     for label in labels:
         options += ["--label", label]
-    context_part = [context] if context else []
-    if args.handoff:
-        # Last, so that it replaces the report steps of the template body.
-        parts = [body, *context_part, task, HANDOFF_RULE]
-    else:
-        parts = [body, depth_rules(depth), *context_part, task]
-    message = "\n\n".join(parts)
+    rules = worker_rules(body, depth, mode, task, args.handoff)
+    message = kickoff_message(role, args.name, context, task)
     shown_report = None if args.handoff else str(report)
     session_args = fill(SESSION_START_ARGS[tool], session) if session else []
-    argv = worker_argv(tool, command, model, effort, message, session_args)
+    # A handoff worker is the user's own session, with the user's own settings.
+    if not args.handoff:
+        session_args += SUBAGENT_ARGS.get(tool, ())
+    argv = worker_argv(tool, command, model, effort, rules, message, session_args)
     run_args = ["--bg", "--json", *options, "--", *argv]
     # A handoff takes no slot, so the limit does not apply.
     check_start(
-        address,
+        info,
         depth,
         folder,
         args.name,
@@ -1248,6 +1447,7 @@ def start(args):
             "none",
             name=args.name,
             argv=["hc", "run", *run_args],
+            system_prompt=rules,
             message=message,
             attempt=attempt,
             report=shown_report,
@@ -1267,7 +1467,8 @@ def start(args):
     )
 
     next_step = (
-        f"{wait_step(shlex.quote(str(folder)))} The first turn has not started yet."
+        "Do not send: the first turn has not started yet."
+        f" {wait_step(info, shlex.quote(str(folder)))}"
     )
     if args.handoff:
         next_step = (
@@ -1363,9 +1564,31 @@ def turn_status(terminal):
     return status.get("state") if isinstance(status, dict) else status
 
 
+def status_message(terminal):
+    """What the program says about its status, such as the error, if it does."""
+    status = terminal.get("status")
+    message = status.get("msg") if isinstance(status, dict) else None
+    return message[:REPORT_CLIP] if message else None
+
+
 def turn_ended(terminal):
+    """Whether the turn of a terminal, or of its row, ended."""
+    status = turn_status(terminal)
     # Direct launches can be idle before the first turn starts.
-    return turn_status(terminal) in STOPPED and bool(terminal.get("turn"))
+    return status == ERROR or (status in STOPPED and bool(terminal.get("turn")))
+
+
+def silent_start(terminal, now):
+    """Whether a live worker still shows no status and no first turn when each
+    worker should."""
+    age = age_s(terminal["created_ms"], now)
+    return (
+        terminal["state"] == "live"
+        and not terminal["turn"]
+        and turn_status(terminal) is None
+        and age is not None
+        and age >= seconds("HERD_START_CHECK_SECONDS", START_CHECK_SECONDS)
+    )
 
 
 def has_live_child(terminal):
@@ -1376,10 +1599,37 @@ def has_live_child(terminal):
     )
 
 
-def report_head(role, line):
-    """The head of a report's first line in the role's format, or None."""
-    found = REPORT_HEADS.get(role, REPORT_HEADS["worker"]).match(line or "")
-    return found[0] if found else None
+def text_lines(path):
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    return [line.strip() for line in text.splitlines() if line.strip()]
+
+
+def reviewer_head(path, clean_end):
+    """(the line to show, its head or None) of a reviewer's report.
+
+    A reviewer often starts with a sentence or marks up its lines, so the first
+    line with a head decides. After a clean end, any other text is a report too.
+    """
+    lines = text_lines(path)
+    for line in lines:
+        found = REPORT_HEADS["reviewer"].match(line.lstrip(MARKUP))
+        if found:
+            return line, found[0]
+    if not lines:
+        return None, None
+    return lines[0], lines[0] if clean_end else None
+
+
+def report_head(path, role, clean_end):
+    """(the line to show, its head or None). A worker's head starts the first line."""
+    if role == "reviewer":
+        return reviewer_head(path, clean_end)
+    line = first_line(path)
+    found = REPORT_HEADS["worker"].match(line or "")
+    return line, found[0] if found else None
 
 
 def digest(path):
@@ -1389,10 +1639,21 @@ def digest(path):
         return None
 
 
-def report_state(path, role, handled):
-    """What a report says, and what the coordinator owes for it."""
-    line = first_line(path)
-    head = report_head(role, line)
+def report_text(path):
+    """The text of a report for a row, and whether it is cut."""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as file:
+            text = file.read(REPORT_TEXT_CLIP + 1)
+    except OSError:
+        return {}
+    clipped = len(text) > REPORT_TEXT_CLIP
+    return {"report_text": text[:REPORT_TEXT_CLIP], "report_clipped": clipped}
+
+
+def report_state(path, role, handled, clean_end):
+    """What a report says, and what the coordinator owes for it. `clean_end`
+    tells whether the worker's turn or terminal ended without an error."""
+    line, head = report_head(path, role, clean_end)
     waiting = head == WAITING
     unhandled = (
         head is not None and not waiting and handled.get(path.name) != digest(path)
@@ -1436,13 +1697,18 @@ def progress_note(logs, name, now):
     return text.strip(), age_s(int(modified * 1000), now)
 
 
+def brief_hash(logs, name):
+    return (digest(logs / f"{name}.brief.md") or "missing")[:BRIEF_HASH_LENGTH]
+
+
 def brief_changed(logs, terminal):
-    """Whether the brief file differs from the brief at start."""
+    """Whether the brief file changed after the start and the last message."""
     label = terminal["labels"].get("brief")
     if label is None:
         return False
-    current = digest(logs / f"{task_name(terminal)}.brief.md")
-    return current is None or current[:BRIEF_HASH_LENGTH] != label
+    name = task_name(terminal)
+    told = first_line(told_brief_file(logs, name, attempt_of(terminal)))
+    return brief_hash(logs, name) != (told or label)
 
 
 def exit_step(row, run, stop_step):
@@ -1453,35 +1719,36 @@ def exit_step(row, run, stop_step):
             f"The worker exited {exit_text} after a Waiting report, so its work did"
             f" not finish. Read the screen with hc read {row['terminal']} and check"
             f" its owned files. Then resume it once with herd.py resume --run {run}"
-            f" {row['name']}, or run {stop_step} and restart the task, as"
+            f" {row['name']} 'Continue your work.', or run {stop_step} and restart the task, as"
             " references/recovery.md says."
         )
     return (
-        f"The worker exited {exit_text} and wrote no report. Read the screen with"
+        f"The worker exited {exit_text} and gave no complete report. Read the screen with"
         f" hc read {row['terminal']}. Check its owned files, then run {stop_step}."
     )
 
 
-def worker_next(row, ended, run):
-    """The coordinator's next step for one worker."""
-    name, report, terminal = row["name"], row["report_path"], row["terminal"]
-    ack_step = f"herd.py ack --run {run} {name}"
-    stop_step = f"herd.py stop --run {run} {name}"
-    if row["state"] == "finished":
-        if row["unhandled"]:
-            return f"Read {report} and check the work. Then run {ack_step} and {stop_step}."
-        if row["exited_without_report"]:
-            return exit_step(row, run, stop_step)
-        if not row["report_ok"]:
-            return f"The worker exited without a report. Check its owned files, then run {stop_step}."
-        return f"Remove the worker with {stop_step}."
-    if row["status"] == "blocked":
-        return HOLDS["blocked"].format(terminal=terminal)
+def hold_step(kind, address, tool):
+    """The step for a worker that cannot take a message, for its own tool only."""
+    step = HOLDS[kind].format(terminal=address)
+    if kind == "no_status" and tool == "claude":
+        step += CLAUDE_AGENT_VIEW
+    return step
+
+
+def start_step(row):
+    """The step for a worker that can be at a startup screen."""
+    lead = "The worker shows no status since its start."
     if row["start_unconfirmed"]:
-        return (
-            f"The first turn did not start in 10 minutes. Read the screen with"
-            f" hc read {terminal} and tell the user what it shows. {NO_SECRETS}"
-        )
+        lead = "The first turn did not start in 10 minutes."
+    return (
+        f"{lead} Read the screen with hc read {row['terminal']} and tell the user"
+        f" what it shows. Only the user can answer it. {NO_SECRETS}"
+    )
+
+
+def stall_step(row):
+    terminal = row["terminal"]
     if row["last_stall_notice"]:
         return (
             "The working status did not change in 2 hours. This is the last stall"
@@ -1489,60 +1756,100 @@ def worker_next(row, ended, run):
             " once more that the worker worked 2 hours without a change. Do not"
             " stop the worker only because it is silent."
         )
-    if row["stalled"] and row["status_age_s"] >= LAST_STALL_SECONDS:
+    if row["status_age_s"] >= LAST_STALL_SECONDS:
         return (
             "The working status did not change in 2 hours, and herd.py gave the"
-            f" last stall notice for it. {wait_step(run)} Do not stop the worker"
-            " only because it is silent."
+            " last stall notice for it. Do not stop the worker only because it is"
+            " silent."
         )
-    if row["stalled"]:
-        return (
-            f"The working status did not change in 10 minutes. Read the screen with"
-            f" hc read {terminal}. Do not stop the worker only because it is silent."
+    return (
+        "The working status did not change in 30 minutes. Read the screen with"
+        f" hc read {terminal}. Do not stop the worker only because it is silent."
+    )
+
+
+def missing_report_step(row, send_step, nudge):
+    step = f"Read the screen with hc read {row['terminal']}. {USAGE_LIMIT}"
+    if row["status"] == ERROR:
+        step = f"The turn ended with an error. {step}"
+    message = row["unconfirmed_message"]
+    if message:
+        step += (
+            f" hc did not confirm the send of {message}. If the screen does"
+            " not show the line that names this file, the worker did not get"
+            f" the message: send it again with {send_step} --text-file"
+            f" {shlex.quote(message)}. Else, if"
         )
-    if row["owes"] == "answer":
-        return (
-            f"Read {report}. Ask the user if needed. Run {ack_step} before"
-            f" answering with herd.py send --run {run} {name}."
-        )
-    if row["owes"] == "verify":
-        return f"Read {report} and check the work. Then run {ack_step}."
+    else:
+        step += " If"
+    return f"{step} the report is still missing, run {nudge}"
+
+
+def read_step(row):
+    """Read a report in the row, and its file only for what the row does not have."""
+    if "report_text" not in row:
+        return "Read the file at `report_path`"
+    if row["report_clipped"]:
+        return "Read `report_text`, which is cut, and the rest in the file at `report_path`"
+    return "Read `report_text`"
+
+
+def worker_next(row, run):
+    """The coordinator's next step for one worker."""
+    name, terminal = row["name"], row["terminal"]
+    ack_step = f"herd.py ack --run {run} {name}"
+    stop_step = f"herd.py stop --run {run} {name}"
     send_step = f"herd.py send --run {run} {name}"
     nudge = f"{send_step} 'Write your report file and report.'"
-    if row["needs_report"]:
-        step = f"Read the screen with hc read {terminal}. {USAGE_LIMIT}"
-        message = row["unconfirmed_message"]
-        if message:
-            step += (
-                f" hc did not confirm the send of {message}. If the screen does"
-                " not show the line that names this file, the worker did not get"
-                f" the message: send it again with {send_step} --text-file"
-                f" {shlex.quote(message)}. Else, if"
-            )
-        else:
-            step += " If"
-        step += f" the report is still missing, run {nudge}"
-        return step
+    if row["state"] == "finished":
+        if row["unhandled"]:
+            return f"{read_step(row)} and check the work. Then run {stop_step}."
+        if row["waiting"] or not row["report_ok"]:
+            return exit_step(row, run, stop_step)
+        return f"Remove the worker with {stop_step}."
+    if row["status"] == "blocked":
+        return hold_step("blocked", terminal, row["tool"])
+    if row["start_unconfirmed"] or row["silent_start"]:
+        return start_step(row)
+    if row["owes"] == "answer":
+        return (
+            f"{read_step(row)}. Ask the user if needed. Then answer with {send_step}."
+        )
+    if row["owes"] == "verify":
+        return (
+            f"{read_step(row)} and check the work. Then send more work with"
+            f" {send_step}, or run herd.py stop with the same --run and name. Only if"
+            " the worker stays idle, run herd.py ack with them."
+        )
+    if row["stalled"]:
+        return stall_step(row)
+    # Nothing goes on after an error, also when a Waiting report says so.
+    failed = row["status"] == ERROR and (row["waiting"] or not row["report_ok"])
+    if row["needs_report"] or failed:
+        return missing_report_step(row, send_step, nudge)
     if row["waiting_idle"]:
         return (
             "The turn ended with a Waiting report, and the status did not change"
             f" in 30 minutes. Read the screen with hc read {terminal}. {USAGE_LIMIT}"
-            " If a subagent or a background command of the worker still runs:"
-            f" {wait_step(run)} If none runs, run {nudge}"
+            " If a subagent or a background command of the worker still runs, keep"
+            f" waiting. If none runs, run {nudge}"
         )
-    if row["waiting"] or not ended:
-        return wait_step(run)
     if row.get("work_changed"):
         paths = ", ".join(row["owns"])
         return (
-            f"A file that {name} owns changed after you acknowledged {report}."
-            f" Read the diff of the owned paths ({paths}) and check the work"
-            f" again. Then run {ack_step}."
+            f"A file that {name} owns changed after you acknowledged"
+            f" {row['report_path']}. Read the diff of the owned paths ({paths}) and"
+            f" check the work again. Then run {ack_step}."
         )
-    return f"Send more work with herd.py send --run {run} {name}, or run {stop_step}."
+    if row["brief_changed"] and not send_hold(row):
+        return f"The brief changed, and the worker can miss it: send the change with {send_step}."
+    if row["waiting"] or not turn_ended(row):
+        return "Wait for its report. Do not send to the worker."
+    return f"Send more work with {send_step}, or run {stop_step}."
 
 
 def worker(terminal, folder, handled, now, compare_work=True):
+    """The full row of a worker, without its next step."""
     labels = terminal["labels"]
     name = task_name(terminal)
     logs = folder / "logs"
@@ -1552,6 +1859,12 @@ def worker(terminal, folder, handled, now, compare_work=True):
     status_age = age_s(terminal.get("status_ms"), now)
     start_age = age_s(terminal.get("created_ms"), now)
     progress, progress_age = progress_note(logs, name, now)
+    ended = turn_ended(terminal)
+    clean_end = (
+        (ended and turn_status(terminal) != ERROR)
+        if live
+        else terminal["exit_code"] == 0
+    )
     row = {
         "name": name,
         "terminal": terminal.get("address"),
@@ -1561,11 +1874,12 @@ def worker(terminal, folder, handled, now, compare_work=True):
         "effort": labels.get("effort"),
         "state": terminal.get("state"),
         "status": turn_status(terminal),
+        "msg": status_message(terminal),
         "turn": terminal.get("turn"),
         "exit_code": terminal.get("exit_code"),
         "attempt": attempt,
         "round": round_number,
-        **report_state(report, labels.get("role"), handled),
+        **report_state(report, labels.get("role"), handled, clean_end),
         "status_ms": terminal.get("status_ms"),
         "status_age_s": status_age,
         "progress": progress,
@@ -1577,7 +1891,6 @@ def worker(terminal, folder, handled, now, compare_work=True):
     owns = read_owns(logs, name, attempt)
     if owns:
         row["owns"] = owns
-    ended = turn_ended(terminal)
     child = ended and has_live_child(terminal)
     row["needs_report"] = ended and not row["report_ok"] and not child
     row["reclaimable"] = (
@@ -1595,19 +1908,23 @@ def worker(terminal, folder, handled, now, compare_work=True):
     # turn shows turn 0.
     row["start_unconfirmed"] = (
         live
+        and not ended
         and row["status"] != "working"
         and not terminal.get("turn")
         and start_age is not None
         and start_age >= START_SECONDS
     )
+    row["silent_start"] = silent_start(terminal, now)
     row["stalled"] = (
         live
         and row["status"] == "working"
         and status_age is not None
         and status_age > STALL_SECONDS
     )
+    # The step for a ready report hides the notice, which then stays due.
     row["last_stall_notice"] = (
         row["stalled"]
+        and not row["owes"]
         and status_age >= LAST_STALL_SECONDS
         and first_line(last_stall_file(logs, name, attempt))
         != str(terminal["status_ms"])
@@ -1625,7 +1942,6 @@ def worker(terminal, folder, handled, now, compare_work=True):
     row["exited_without_report"] = terminal.get("state") == "finished" and (
         not row["report_exists"] or row["waiting"]
     )
-    row["next"] = worker_next(row, ended, shlex.quote(str(folder)))
     return row
 
 
@@ -1634,23 +1950,39 @@ def last_stall_file(logs, name, attempt):
     return logs / f"{name}.a{attempt}.last-stall"
 
 
-def record_stall_notices(folder, current):
-    """Record each last stall notice of a result, so that it shows only once
-    for each stall. Call this only when the whole result is built: an error
-    after it would lose the notice."""
+def silent_start_file(logs, name, attempt):
+    """Holds the address of the terminal whose silent start got its notice."""
+    return logs / f"{name}.a{attempt}.silent-start"
+
+
+def record_notices(folder, current):
+    """Record each notice of a result that is due only once. Call this only when
+    the whole result is built: an error after it would lose the notice."""
+    logs = folder / "logs"
     for row in current["workers"]:
-        if not row["last_stall_notice"]:
-            continue
-        marker = last_stall_file(folder / "logs", row["name"], row["attempt"])
-        try:
-            marker.write_text(str(row["status_ms"]), encoding="utf-8")
-        except OSError:
-            # The result still gives its notices. Without the marker, the
-            # next result only gives this one again.
-            pass
+        name, attempt = row["name"], row["attempt"]
+        notices = (
+            (
+                "last_stall_notice",
+                last_stall_file(logs, name, attempt),
+                row["status_ms"],
+            ),
+            ("silent_start", silent_start_file(logs, name, attempt), row["terminal"]),
+        )
+        for flag, marker, value in notices:
+            if not row[flag]:
+                continue
+            try:
+                marker.write_text(str(value), encoding="utf-8")
+            except OSError:
+                # The result still gives its notices. Without the marker, the
+                # next result only gives this one again.
+                pass
 
 
-def run_status(folder):
+def run_status(folder, with_reports=False):
+    """The full rows of the run's workers with their next steps, and with the
+    text of each unhandled report if the caller wants it."""
     logs = folder / "logs"
     handled = read_json(logs / "handled.json")
     now = now_ms()
@@ -1659,7 +1991,11 @@ def run_status(folder):
     for t in terminals:
         if released(t) or replaced(t, logs, terminals):
             continue
-        workers.append(worker(t, folder, handled, now))
+        row = worker(t, folder, handled, now)
+        if with_reports and row["unhandled"]:
+            row.update(report_text(row["report_path"]))
+        row["next"] = worker_next(row, shlex.quote(str(folder)))
+        workers.append(row)
     users = [
         {
             "name": task_name(t),
@@ -1673,6 +2009,29 @@ def run_status(folder):
     return {"run": folder.name, "workers": workers, "released": users}
 
 
+def short_row(row):
+    return {
+        key: value
+        for key, value in row.items()
+        if key in ROW_FIELDS
+        or value is True
+        or (key in ROW_VALUES and value is not None)
+    }
+
+
+def printed(current):
+    """A run's status with short rows. The steps and notices need the full ones."""
+    return {**current, "workers": [short_row(row) for row in current["workers"]]}
+
+
+def run_step(rows, keep_waiting):
+    """The next step for a run. It gives the way to wait if a worker can still give news."""
+    step = "Do the next step of each worker."
+    if any(row["state"] == "live" and not row["reclaimable"] for row in rows):
+        step += f" {keep_waiting}"
+    return step
+
+
 def slots(args):
     """Used and free slots of the caller across all runs. Takes no lock."""
     address = coordinator()
@@ -1684,7 +2043,7 @@ def slots(args):
     holders = slot_holders(live)
     free = max(0, limit - len(live))
     result = outcome(
-        slots_next(free, holders),
+        slots_next(free, holders, caller),
         "none",
         limit=limit,
         used=len(live),
@@ -1697,11 +2056,11 @@ def slots(args):
 def status(args):
     folder = run_folder(args.run)
     current = run_status(folder)
-    next_step = "Do the next step of each worker."
+    next_step = run_step(current["workers"], caller_wait_step(folder))
     if not current["workers"]:
         next_step = "No worker is in this run. Start one, or clean the run."
-    result = outcome(next_step, "none", **current)
-    record_stall_notices(folder, current)
+    result = outcome(next_step, "none", **(current if args.full else printed(current)))
+    record_notices(folder, current)
     return result, 0
 
 
@@ -1721,22 +2080,25 @@ def message_text(args):
 
 
 def send_hold(terminal):
-    """Why a live worker cannot take a message now, or None."""
+    """Why a live worker, given by its terminal or row, cannot take a message now, or None."""
     status = turn_status(terminal)
     if status == "blocked":
         return "blocked"
-    # A first turn that still works shows turn 0.
-    if not terminal.get("turn") and status != "working":
+    # A first turn that still works shows turn 0, and so can one that failed.
+    if not terminal.get("turn") and status not in ("working", ERROR):
         return "no_first_turn"
     if status is None:
         return "no_status"
     return None
 
 
-def refuse_hold(name, kind, terminal):
+def refuse_hold(folder, name, kind, terminal):
+    step = hold_step(kind, terminal["address"], terminal["labels"].get("tool"))
+    if kind == "no_first_turn":
+        step += f" {caller_wait_step(folder)}"
     fail(
         f"{name} cannot take a message now: {kind}",
-        HOLDS[kind].format(terminal=terminal.get("address")),
+        step,
         hold=kind,
         sent=False,
     )
@@ -1751,7 +2113,7 @@ def message_target(folder, name):
     if not live:
         finished = [t for t in terminals if t.get("state") == "finished"]
         if finished:
-            refuse_hold(name, "exited", finished[-1])
+            refuse_hold(folder, name, "exited", finished[-1])
         fail(f"not a live worker of run {folder}: {name}")
     owner = released(live[0])
     if owner:
@@ -1761,7 +2123,7 @@ def message_target(folder, name):
         )
     kind = send_hold(live[0])
     if kind:
-        refuse_hold(name, kind, live[0])
+        refuse_hold(folder, name, kind, live[0])
     return live[0]
 
 
@@ -1811,6 +2173,7 @@ def send(args):
     text = message_text(args)
     folder = run_folder(args.run)
     target = message_target(folder, args.name)
+    keep_waiting = caller_wait_step(folder)
     address = target["address"]
     logs = folder / "logs"
     attempt, round_number = current_round(logs, target)
@@ -1824,7 +2187,7 @@ def send(args):
         message.unlink(missing_ok=True)
         raise
     notice = message_notice(number, message, report)
-    record = partial(record_round, logs, args.name, attempt, round_number + 1)
+    record = partial(record_message, logs, args.name, attempt, round_number + 1)
 
     def refused(error):
         message.unlink(missing_ok=True)
@@ -1877,7 +2240,9 @@ def send(args):
             next_step, "applied", **result, warning="turn_start_unobserved"
         ), 0
     return outcome(
-        f"Wait for the report in {report}. Do not resend.", "applied", **result
+        f"Do not resend. The report comes in {report}. {keep_waiting}",
+        "applied",
+        **result,
     ), 0
 
 
@@ -1891,10 +2256,7 @@ def ack(args):
     row = max(rows, key=lambda r: r["attempt"])
     report = Path(row["report_path"])
     if row["waiting"]:
-        fail(
-            f"a Waiting report is not a result: {report}",
-            wait_step(shlex.quote(str(folder))),
-        )
+        fail(f"a Waiting report is not a result: {report}", caller_wait_step(folder))
     if not row["report_ok"]:
         fail(f"{args.name} has no report in its role's format: {report}")
     handled_file = folder / "logs/handled.json"
@@ -1966,18 +2328,14 @@ def wait_lock(address):
 
 
 def wait(args):
-    """One `hc wait`, with no loop: the coordinator starts it again."""
+    """The next news of the caller's children, once: the coordinator starts it again."""
     folder = run_folder(args.run)
     with wait_lock(coordinator()):
         return wait_once(folder, args.timeout)
 
 
-def wait_once(folder, wait_seconds):
-    before = [t for t in snapshot(folder) if not released(t)]
-    live = any(terminal.get("state") == "live" for terminal in before)
-    # With no live worker only unseen news is left, such as the last exit, and
-    # hc gives that at once.
-    timeout = wait_seconds if live else 1
+def hc_wait(folder, timeout):
+    """The result of one `hc wait` for any child, which takes the news it gives."""
     consumed = (
         "Do not start a new wait yet: hc can have taken news. Run herd.py"
         f" status --run {shlex.quote(str(folder))} first. Do not assume that"
@@ -2012,10 +2370,43 @@ def wait_once(folder, wait_seconds):
         )
     ):
         fail(f"invalid hc wait result: {news}", consumed, "unknown")
+    return news
+
+
+def new_silent_start(folder):
+    """Whether a worker of the run has a silent start without a notice yet."""
+    logs, now = folder / "logs", now_ms()
+    return any(
+        silent_start(t, now)
+        and not released(t)
+        and first_line(silent_start_file(logs, task_name(t), attempt_of(t)))
+        != t["address"]
+        for t in snapshot(folder)
+    )
+
+
+def next_news(folder, timeout):
+    """Wait for news in parts, as hc gives no news of a worker that stays silent
+    after its start. Only a timeout, which holds no news, leads to the next part."""
+    part = seconds("HERD_START_CHECK_SECONDS", START_CHECK_SECONDS)
+    while True:
+        news = hc_wait(folder, min(part, timeout))
+        timeout -= part
+        if news["reason"] != "timeout" or timeout <= 0 or new_silent_start(folder):
+            return news
+
+
+def wait_once(folder, wait_seconds):
+    keep_waiting = caller_wait_step(folder)
+    before = [t for t in snapshot(folder) if not released(t)]
+    live = any(terminal.get("state") == "live" for terminal in before)
+    # With no live worker only unseen news is left, such as the last exit, and
+    # hc gives that at once.
+    news = next_news(folder, wait_seconds if live else 1)
     # hc waits on all children. A worker can start or exit during the wait.
     addresses = {t["address"] for t in before}
     try:
-        current = run_status(folder)
+        current = run_status(folder, with_reports=True)
     except (OSError, ValueError) as error:
         # The wait already consumed the news. Return it even if status failed.
         current = None
@@ -2035,10 +2426,7 @@ def wait_once(folder, wait_seconds):
         if bad_record:
             next_step = f"{TELL_BAD_RECORD} {next_step}"
         return outcome(next_step, "none", wait=news, status=None, error=failure), 1
-    next_step = (
-        "Do the next step of each worker in status. Then start the next wait"
-        " while a worker is live."
-    )
+    next_step = run_step(current["workers"], keep_waiting)
     if (
         news["reason"] in ("timeout", "children")
         and not news["children"]
@@ -2046,8 +2434,13 @@ def wait_once(folder, wait_seconds):
     ):
         news["reason"] = "no_workers"
         next_step = "Do not start another wait: no worker is live and no news is left."
-    result = outcome(next_step, "none", wait=news, status=current)
-    record_stall_notices(folder, current)
+    if news["other"]:
+        next_step += (
+            " Handle also the news in `wait.other`, which no later wait gives again."
+            " If it is from another run, find that run with herd.py runs."
+        )
+    result = outcome(next_step, "none", wait=news, status=printed(current))
+    record_notices(folder, current)
     return result, 0
 
 
@@ -2091,6 +2484,28 @@ def child_row(parent, child):
     }
 
 
+def open_turns(terminals):
+    return [t for t in terminals if t["state"] == "live" and not turn_ended(t)]
+
+
+def after_open_turns(folder, terminals):
+    """The terminals again when each open turn ended, or as they are at the time
+    limit. A turn that waits for a person or has not started is no open turn
+    that is about to end, and a live child stops the stop anyway."""
+    if any(has_live_child(terminal) for terminal in terminals):
+        return terminals
+    addresses = {terminal["address"] for terminal in terminals}
+    deadline = time.monotonic() + seconds("HERD_TURN_END_SECONDS", TURN_END_SECONDS)
+    while (
+        (still_open := open_turns(terminals))
+        and all(turn_status(terminal) == "working" for terminal in still_open)
+        and time.monotonic() < deadline
+    ):
+        time.sleep(TURN_END_POLL)
+        terminals = [t for t in snapshot(folder) if t["address"] in addresses]
+    return terminals
+
+
 @terminal_lock()
 def stop(args):
     folder = run_folder(args.run)
@@ -2118,10 +2533,11 @@ def stop(args):
             if reason
         ]
         terminals = [t for t, reason in reasons if not reason]
+    if not args.force:
+        terminals = after_open_turns(folder, terminals)
     mid_turn = [
         f"{task_name(t)} ({turn_status(t) or 'no status'})"
-        for t in terminals
-        if t.get("state") == "live" and not turn_ended(t)
+        for t in open_turns(terminals)
     ]
     if mid_turn and not args.force:
         fail(
@@ -2437,7 +2853,7 @@ def resume_session(tool, terminal, head, claim):
 
 
 def record_resume(logs, name, attempt, round_number):
-    record_round(logs, name, attempt, round_number)
+    record_message(logs, name, attempt, round_number)
     # The new terminal starts at turn 0 in this round.
     record_turn(logs, name, attempt, round_number, 0)
 
@@ -2466,7 +2882,7 @@ def resume(args):
     old = resume_target(folder, args.name)
     labels = old["labels"]
     tool, role = labels.get("tool"), labels.get("role")
-    _, _, command, _ = read_template(f"{tool}-{role}")
+    _, _, command, body = read_template(f"{tool}-{role}")
     cwd = labels.get("cwd") or old.get("cwd")
     if not isinstance(cwd, str) or not Path(cwd).is_dir():
         fail(f"the folder of {args.name} is unknown or gone: {cwd}", new_attempt_step())
@@ -2474,18 +2890,22 @@ def resume(args):
     info = coordinator_terminal(address)
     depth = child_depth(info)
     mode = report_mode(info)
-    check_limit(address, depth, workbench_children(address))
+    check_limit(info, depth, workbench_children(address))
     attempt, round_number = current_round(logs, old)
     # The new terminal keeps the attempt, and so the attempt's owned paths.
     owns = read_owns(logs, args.name, attempt)
     unguarded = check_owns(owns, info, depth) if owns else []
     check_core_account(tool)
 
-    head = task_head(
-        logs / f"{args.name}.brief.md", report_path(logs, args.name, attempt, 1)
-    )
+    brief = logs / f"{args.name}.brief.md"
+    head = task_head(brief, report_path(logs, args.name, attempt, 1))
     new_round = round_number + 1
     report = report_path(logs, args.name, attempt, new_round)
+    model, effort = known_model(tool, labels.get("model")), labels.get("effort")
+    settings = settings_part(
+        depth, model or DEFAULT_SETTING, effort or DEFAULT_SETTING, owns
+    )
+    task = task_line(brief, report, address, mode, settings)
     claim = claim_resume(logs, args.name, attempt, old["address"])
     message = None
 
@@ -2508,10 +2928,11 @@ def resume(args):
         argv = worker_argv(
             tool,
             resume_command(tool, command),
-            labels.get("model"),
-            labels.get("effort"),
-            notice,
-            fill(RESUME_ARGS[tool], session),
+            model,
+            effort,
+            worker_rules(body, depth, mode, task),
+            resume_message(tool, notice, mode),
+            [*fill(RESUME_ARGS[tool], session), *SUBAGENT_ARGS.get(tool, ())],
         )
     except (OSError, ValueError):
         release()
@@ -2525,7 +2946,7 @@ def resume(args):
         partial(claim.write_text, f"resumed from {old['address']}", encoding="utf-8")
     )
     result = outcome(
-        f"{wait_step(shlex.quote(str(folder)))} Report: {report}.{unguarded_step(unguarded)}",
+        f"{wait_step(info, shlex.quote(str(folder)))} Report: {report}.{unguarded_step(unguarded)}",
         "applied",
         name=args.name,
         terminal=started["address"],
@@ -2631,6 +3052,9 @@ def main():
     runs_cmd = commands.add_parser("runs")
     runs_cmd.set_defaults(run_command=runs)
     status_cmd = commands.add_parser("status")
+    status_cmd.add_argument(
+        "--full", action="store_true", help="print every field of a row"
+    )
     status_cmd.set_defaults(run_command=status)
     send_cmd = commands.add_parser("send")
     send_cmd.add_argument("name")

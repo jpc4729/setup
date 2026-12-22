@@ -11,6 +11,7 @@ core with a signal, not with an hc request.
 `os.kill`: it starts no core, reads no process and sends no signal.
 """
 
+import base64
 import importlib.util
 import json
 import os
@@ -30,6 +31,8 @@ from unittest import mock
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "skills/my-skills/workbench/scripts/herd.py"
+# install.sh copies the whole skill folder, so an import must leave no bytecode in it.
+sys.dont_write_bytecode = True
 HC_SECONDS = 30
 # The exit code and error kind of a call that the core's restart cut.
 CUT_CODE = 5
@@ -74,6 +77,8 @@ KEPT_FIELDS = (
     "created_ms",
     "pid",
 )
+# A program reports its status with this OSC sequence, in which `msg` is Base64.
+STATUS_REPORT = "\033]7501;{}\007"
 WAIT_FIELDS = (
     "terminal",
     "ended",
@@ -499,6 +504,54 @@ def test_records(core, herd, label):
     return live["address"], kid["address"], done["address"]
 
 
+def reporter(core, label, *reports):
+    """The record of a live program that sent these status reports, when it shows the last one."""
+    text = "".join(STATUS_REPORT.format(report) for report in reports)
+    options = ("--bg", "--json", "--no-parent", "--label", label)
+    address = core.json(
+        "run", *options, "--", "sh", "-c", 'printf %s "$1"; exec sleep 600', "sh", text
+    )["address"]
+    last = reports[-1].partition(":")[0].removeprefix("state=")
+    deadline = time.monotonic() + HC_SECONDS
+    while time.monotonic() < deadline:
+        (record,) = snapshot(core, "--terminal", address)["terminals"]
+        if (record["status"] or {}).get("state") == last:
+            return record
+        time.sleep(0.1)
+    raise AssertionError(f"hc shows no status {last}: {record}")
+
+
+def test_status_message(core, herd, label):
+    """The snapshot gives a status with and without the message of the program, as herd.py reads it."""
+    message = "API error: overloaded"
+    encoded = base64.b64encode(message.encode()).decode()
+    failed = reporter(
+        core, label, "state=working:app=probe", f"state=error:app=probe:msg={encoded}"
+    )
+    silent = reporter(core, label, "state=working:app=probe")
+    for record in (failed, silent):
+        check_record(herd, record, "the hc events snapshot")
+    check(
+        "a status gives the message of the program",
+        failed["status"].get("msg") == message,
+        failed,
+    )
+    check("herd.py reads that message", herd.status_message(failed) == message, failed)
+    check(
+        "an error after work ends a turn",
+        failed["turn"] == 1 and herd.turn_ended(failed),
+        failed,
+    )
+    check(
+        "a status without a message is valid",
+        herd.status_message(silent) is None and not herd.turn_ended(silent),
+        silent,
+    )
+    for record in (failed, silent):
+        core.json("kill", record["address"], "--json")
+        core.json("rm", record["address"], "--json")
+
+
 def test_restart(core, live, kid, done):
     """A restart keeps live terminals and finished ones, and cuts the calls in flight."""
     before = {
@@ -595,6 +648,7 @@ def main():
         status = core.prove_separate()
         version = status["version"]
         addresses = test_records(core, herd, f"wbhc={core.session}")
+        test_status_message(core, herd, f"wbhc-status={core.session}")
         restart = test_restart(core, *addresses)
         test_end(core, herd, *addresses)
         check(
@@ -766,6 +820,7 @@ def main_exit(folder, stop_code):
             (this, "load_herd", lambda: SimpleNamespace(HC_TESTED=status["version"])),
             (Core, "prove_separate", proven),
             (this, "test_records", lambda *_: ("live", "kid", "done")),
+            (this, "test_status_message", lambda *_: None),
             (this, "test_restart", lambda *_: "no restart"),
             (this, "test_end", lambda *_: None),
             (signal, "signal", lambda *_: None),

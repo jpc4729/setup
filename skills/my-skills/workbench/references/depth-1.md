@@ -1,10 +1,10 @@
 # Run a Workbench child at depth 1
 
-Use this file only when you are a depth 1 Workbench worker or reviewer, and you start a Workbench child, wait for it or relay its question to your parent. `SKILL.md` defines `herd.py` and the normal loop. This file adds the rules for depth 1.
+`SKILL.md` defines `herd.py` and the normal loop. This file adds the rules for a depth 1 worker or reviewer that has a Workbench child.
 
 ## Start a child
 
-- Start a child only if your launch message says `Workbench depth: 1` and your `depth` label agrees. A depth 2 agent starts no Workbench agents. `herd.py start` refuses a depth 2 worker, and a terminal without Workbench labels under a Workbench worker.
+- Start a child only if your task line says `Workbench depth: 1` and your `depth` label agrees. A depth 2 agent starts no Workbench agents. `herd.py start` refuses a depth 2 worker, and a terminal without Workbench labels under a Workbench worker.
 - You may run 1 live Workbench child across all your runs. Idle and blocked children count until they finish or you stop them.
 - Delegate only within your brief. Keep reviews read-only.
 - Use a separate run folder for your child, also for a review. You may write its brief and ledger there. Manage only your child.
@@ -13,7 +13,7 @@ Use this file only when you are a depth 1 Workbench worker or reviewer, and you 
 
 ## Wait for your child
 
-- Use the `mode` in your child's start result. The mode in your own launch message governs only your report to your parent.
+- Use the `mode` in your child's start result. The mode in your own task line governs only your report to your parent.
 - While your child works, you may end your turn with a `Waiting:` report. While your child is live, your parent sees `needs_report` false.
 - If your child's run uses quiet mode, restart its background wait before you end your turn. Do this also after you report a blocker for a live child.
 - A message from your child only tells you to read `herd.py status` and the child's report file.

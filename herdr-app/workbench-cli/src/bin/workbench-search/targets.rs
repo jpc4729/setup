@@ -378,11 +378,13 @@ pub fn validate(home: &Path, db: &Connection, key: &str) -> Result<Value> {
         status.status.code() == Some(1) && status.stdout.is_empty() && status.stderr.is_empty()
     );
     argv.push(row.tool.clone());
-    match tool {
-        "codex" => argv.extend(["--no-daemon".to_owned(), "resume".to_owned()]),
-        "agy" => argv.push("--conversation".to_owned()),
-        _ => argv.push("--resume".to_owned()),
-    }
+    // Codex and agy take the same approval flags as in the picker's launch.rs.
+    let flags = match tool {
+        "codex" => &["--no-daemon", "--yolo", "resume"][..],
+        "agy" => &["--dangerously-skip-permissions", "--conversation"],
+        _ => &["--resume"],
+    };
+    argv.extend(flags.iter().map(ToString::to_string));
     argv.push(row.id.clone());
     Ok(json!({"row":row,"argv":argv}))
 }

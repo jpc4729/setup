@@ -1,3 +1,4 @@
+mod support;
 use rusqlite::{Connection, params};
 use serde_json::{Value, json};
 use std::fs;
@@ -110,6 +111,37 @@ fn agy_joins_top_level_summaries_to_explicit_requests_and_planner_text() {
     symlink(home.join("private"), path).unwrap();
     run(&home, json!({"op":"refresh"}));
     assert!(rows(&home, "maple").is_empty());
+}
+
+#[test]
+fn agy_resumes_with_the_approval_flag_of_the_picker() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().canonicalize().unwrap();
+    let state = home.join(".gemini/antigravity-cli");
+    write(state.join(format!("conversations/{ID}.db")), "");
+    support::lsof(&home, &[]);
+    let db = Connection::open(state.join("conversation_summaries.db")).unwrap();
+    db.execute_batch(&format!(
+        "CREATE TABLE conversation_summaries AS SELECT '{ID}' conversation_id, 'Plan' title,
+         '' preview, '2026-01-01' last_modified_time, '[\"file://{}\"]' workspace_uris,
+         'CASCADE_RUN_STATUS_IDLE' status, 0 nesting_depth, '' parent_conversation_id,
+         0 not_fully_idle, 0 killed, 2 step_count",
+        home.display()
+    ))
+    .unwrap();
+    drop(db);
+    run(&home, json!({"op":"refresh"}));
+    let resume = run(&home, json!({"op":"validate","key":format!("agy:{ID}")}));
+    assert_eq!(
+        resume["argv"],
+        json!([
+            "env",
+            "agy",
+            "--dangerously-skip-permissions",
+            "--conversation",
+            ID
+        ])
+    );
 }
 
 fn meta(home: &Path, id: &str, mut fields: Value) {

@@ -303,6 +303,7 @@ fn only_trust_a_recovery_record_for_the_current_rollout() {
             format!("CODEX_HOME={}/.codex-reserve", home.root().display()),
             "codex",
             "--no-daemon",
+            "--yolo",
             "resume",
             ID
         ])

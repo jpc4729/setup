@@ -1,17 +1,21 @@
 // Stateless controls for the full sidebar and compact rail.
 import { div, svg, image } from "gpui-kit";
-import { h_flex, v_flex, Button, Popup, Scrollbar, Tabs, Tab } from "gpui-base";
-import { run } from "herdr";
+import { h_flex, v_flex, Button, Input, Popup, Scrollbar, Tabs, Tab } from "gpui-base";
+import { layout, run } from "herdr";
 import { popupSize } from "./popup.js";
-import { ROW_HEIGHT, SESSION_HEIGHT } from "./layout.js";
+import { ROW_HEIGHT, SESSION_HEIGHT, HIT_HEIGHT, findNode } from "./layout.js";
+import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, rememberWidth, sidebarMode, toggleSidebar } from "./sidebar.js";
+import { SORTS, nextSort, searchCheckout } from "./search.js";
 import { counts, placeName } from "./model.js";
 import { capital, chromeIcon, countTip, spacesIcon } from "./menus.js";
 import { RING } from "./focus.js";
 import { stateDetail, statusOrder } from "./live.js";
 import { dot, logo, number, stateIcon, symbol, total } from "./status.js";
 
-/** @import { Context, Element, FocusHandle } from "gpui-kit" */
-/** @import { Result } from "./outline.js" */
+/** @import { Context, Element, FocusHandle, KeyEvent } from "gpui-kit" */
+/** @import { InputState } from "gpui-base" */
+/** @import { LiveResult } from "./outline.js" */
+/** @import { Hit, SessionSearch } from "./search.js" */
 /** @import { Group, Kid, Place, Row, WaitingItem, SessionItem, sessionCounts } from "./model.js" */
 /** @import { RowFocus, RowKeys } from "./focus.js" */
 /** @import { Palette } from "./menus.js" */
@@ -19,15 +23,35 @@ import { dot, logo, number, stateIcon, symbol, total } from "./status.js";
 /** @typedef {(cx: Context) => void} RowAction */
 /** @typedef {{icon: string, tip: string, start: RowAction, on?: boolean, spin?: boolean, size?: number}} RowButton */
 
-/** @param {Palette} t @param {string} hint */
-export function search(t, hint) {
-  return h_flex().flex_none().px(8).child(h_flex().id("repo-search").h(28).flex_1().min_w(0).items_center().px(9).gap(8).rounded(7)
-    .role("button").accessibility_label("Search or run").cursor_pointer()
+// The sheet fits search before the Workbench lists leave the numbered rail.
+export const SEARCH_WIDTH = 160;
+
+/** @param {Palette} t @param {() => void} open */
+export function search(t, open) {
+  return Button.new("repo-search").flex().h(28).flex_1().min_w(0).items_center().px(9).gap(8).rounded(7)
+    .accessibility_label("Search or run").cursor_pointer().border_1().border_color("#00000000").focus((s) => s.border_color(t.accent))
     .bg(t.hover).text_color(t.dim).hover((s) => s.bg(t.selected).text_color(t.foreground))
-    .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(() => run("app.palette"))
+    .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(open)
     .child(image("frame/welcome/herdr.png").size(16).rounded(4).flex_none())
-    .child(div().flex_1().min_w(0).truncate().text_size(12.5).child("Search or run"))
-    .when(Boolean(hint), (el) => el.child(div().flex_none().text_size(11).child(hint))));
+    .child(div().flex_1().min_w(0).truncate().text_size(12.5).child("Search or run"));
+}
+
+/** @param {Palette} t @param {boolean} hasLights @param {boolean} noTitlebar @param {() => void} open */
+export function sidebarTop(t, hasLights, noTitlebar, open) {
+  const root = layout(), node = findNode(root, SIDEBAR.id);
+  rememberWidth(root, node);
+  const width = node?.size?.px ?? DEFAULT_SIDEBAR_WIDTH;
+  const row = h_flex().size_full();
+  // The Agents section also has an expand button, clear of the window controls.
+  if (width < SEARCH_WIDTH && hasLights && noTitlebar) return row;
+  const tip = !expanded(width) ? "Expand sidebar" : sidebarMode() === "hide" ? "Hide sidebar" : "Fold sidebar";
+  const toggle = rowButton("sheet-sidebar-toggle", {
+    icon: chromeIcon("sidebar"), size: 15, tip, start: () => toggleSidebar(),
+  }, t).size(26).rounded(7);
+  row.pt(11).items_center();
+  if (width < SEARCH_WIDTH) return row.justify_center().child(toggle);
+  if (hasLights) return row.pr(8).justify_end().child(toggle);
+  return row.pl(10).pr(8).gap(3).child(search(t, open)).child(toggle);
 }
 
 // Native lazy lists forbid handlers. Leave one cheap keyboard target per
@@ -142,6 +166,71 @@ export function filterPicker(current, counts, handle, t, picker, update) {
       .child(div().w(15).when(current === key, (el) => el.child(svg(chromeIcon("check")).size(15).text_color(t.accent)))))));
 }
 
+/** @param {string} id @param {string} label @param {Palette} t @param {RowAction} click */
+function searchButton(id, label, t, click) {
+  return Button.new(id).accessibility_label(label).tooltip(label).flex().flex_none().h(26).px(5).gap(4).items_center().rounded(6)
+    .text_size(12).text_color(t.muted).cursor_pointer().hover((s) => s.bg(t.hover).text_color(t.foreground))
+    .border_1().border_color("#00000000").focus((s) => s.border_color(t.accent)).on_click((_e, cx) => click(cx));
+}
+
+/** @param {SessionSearch} results @param {InputState} input @param {boolean} focused @param {boolean} compact @param {Palette} t
+ * @param {(e: KeyEvent, cx: Context) => void} key @param {RowAction} clear */
+export function searchField(results, input, focused, compact, t, key, clear) {
+  const next = nextSort(results.sort);
+  const label = `Sort by ${SORTS.get(results.sort)}. Change to ${SORTS.get(next)}`;
+  return h_flex().id("session-search").flex_none().mx(8).mb(6).gap(4).items_center().on_key_down(key)
+    .child(h_flex().flex_1().min_w(0).h(30).px(6).gap(5).items_center().rounded(7).bg(t.background)
+      .border_1().border_color(focused ? t.accent : t.input)
+      .child(svg(chromeIcon("search")).size(14).flex_none().text_color(t.muted))
+      .child(Input.new(input).id("session-query").accessibility_label("Search sessions").flex_1().min_w(0).h_full().text_size(12.5).text_color(t.foreground))
+      .when(results.active, (el) => el.child(searchButton("clear-search", "Clear search", t, clear).child(svg(chromeIcon("x")).size(13)))))
+    .when(results.active, (el) => el.child(searchButton("search-sort", label, t, (cx) => {
+      if (!results.active) return;
+      results.update(cx, results.query, results.status, next);
+      cx.notify();
+    }).child(symbol("arrow-down-up", 13)).when(!compact, (el) => el.child(SORTS.get(results.sort)))));
+}
+
+/** @param {SessionSearch} results @param {Palette} t */
+export function searchStatus(results, t) {
+  const warnings = results.warnings.join("\n");
+  const message = warnings || (results.loading ? "Searching…" : results.refreshing ? "Updating history…" : "");
+  return h_flex().id("search-status").flex_none().mx(8).px(5).h(28).items_center().text_size(12).text_color(t.muted)
+    .child(div().flex_1().min_w(0).truncate().tooltip(message).accessibility_label(message).child(message.split("\n")[0]))
+    .when(Boolean(warnings), (el) => el.child(searchButton("search-retry", "Retry", t, (cx) => {
+      results.retry(cx);
+      cx.notify();
+    }).child("Retry")));
+}
+
+/** @param {Palette} t @param {RowAction} more */
+export const moreResults = (t, more) => searchButton("search-more", "More results", t, more)
+  .mx(8).mb(6).justify_center().text_color(t.accent).child("More results");
+
+/** @param {string} id @param {Hit} hit @param {boolean} selected @param {boolean} visible @param {Palette} t @param {RowAction} open */
+export function searchResult(id, hit, selected, visible, t, open) {
+  const row = v_flex().id(id).h(HIT_HEIGHT).flex_none().role("list_box_option").aria_selected(selected)
+    .when(selected, (el) => el.aria_active_descendant().bg(t.selected)).on_click((_e, cx) => open(cx));
+  if (!visible) return row;
+  const title = hit.name || hit.id;
+  const state = hit.terminal ? capital(hit.state || "live") : "Saved";
+  const account = hit.profile || hit.tool;
+  const checkout = searchCheckout(hit);
+  const excerpt = hit.role === "name" ? "" : `${hit.role === "user" ? "You" : "Assistant"} · ${hit.excerpt}`;
+  const meta = [account, hit.machine, excerpt && checkout].filter(Boolean).join(" · ");
+  const matches = hit.count === 1 ? "1 match" : `${hit.count} matches`;
+  const tip = [title, [account, state, hit.machine].filter(Boolean).join(" · "), hit.cwd, hit.count && matches, excerpt].filter(Boolean).join("\n");
+  return row.px(8).justify_center().rounded(7).cursor_pointer().tooltip(tip).accessibility_label(tip)
+    .when(!selected, (el) => el.hover((s) => s.bg(t.hover))).text_color(t.muted).text_size(11.5).line_height("17px")
+    .child(h_flex().items_center().gap(5)
+      .child(div().flex_1().min_w(0).truncate().font_medium().text_size(12.8).text_color(t.foreground).child(title))
+      .child(div().flex_none().child(state)))
+    .child(h_flex().items_center().gap(5)
+      .child(div().flex_1().min_w(0).truncate().child(meta))
+      .when(hit.count > 0, (el) => el.child(div().flex_none().child(matches))))
+    .child(div().truncate().text_color(t.foreground).child(excerpt || checkout || hit.cwd));
+}
+
 /** @param {SessionFilter} current @param {SessionCounts} counts @param {Palette} t @param {ChooseFilter} choose */
 export function emptySessions(current, counts, t, choose) {
   const summary = FILTERS.filter((key) => key !== "all" && counts[key]).map((key) => `${counts[key]} ${key}`).join(" · ");
@@ -168,7 +257,7 @@ export function resumedSession(item, t, choose) {
       .on_click((_e, cx) => choose("running", cx)).child("Show running sessions").child(symbol("arrow-right", 13)));
 }
 
-/** @param {Result} result @param {RowFocus} focus @param {Palette} t @param {boolean} visible
+/** @param {LiveResult} result @param {RowFocus} focus @param {Palette} t @param {boolean} visible
  * @param {boolean} narrow @param {boolean} peeked @param {RowAction} activate */
 export function sessionResult({ id, item }, focus, t, visible, narrow, peeked, activate) {
   const { row, state, checkout, tool, ageText, reason, path, place } = item;

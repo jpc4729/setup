@@ -79,7 +79,10 @@ python3 -I herdr-app/workbench-cli/tests/workbench-codex.py
 python3 -I herdr-app/workbench-cli/tests/workbench-recovery.py
 python3 -I herdr-app/workbench-cli/tests/workbench-agy.py
 python3 -I herdr-app/workbench-cli/tests/workbench-limits.py
+(cd herdr-app/workbench-cli && cargo test --locked)
 ```
+
+The Cargo tests cover the Rust binaries, including `workbench-search`, the helper that the desktop app uses to [search conversations](../docs/sessions.md#search-conversations).
 
 To record the demo after the build, run `vhs herdr-app/workbench-cli/demo.tape` from the repo root on macOS. It needs [VHS](https://github.com/charmbracelet/vhs). The [demo script](demo.sh) builds example repos, sessions and profiles in a temporary folder.
 

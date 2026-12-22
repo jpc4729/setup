@@ -790,6 +790,10 @@ const div = () => new Proxy({}, {
     if (key === "flex_initial" || key === "flex_none") node.shrinks = key === "flex_initial";
     if (key === "min_h") node.minHeight = arg;
     if (key === "max_w") node.maxWidth = arg;
+    if (key === "max_h") node.maxHeight = arg;
+    if (key === "accessibility_label") node.label = arg;
+    if (key === "aria_selected") node.selected = arg;
+    if (key === "track_scroll") node.scroll = arg;
     if (key === "tooltip") node.tip = arg;
     if (key === "gap") node.spacing = arg;
     if (key === "w") node.width = arg;
@@ -801,10 +805,24 @@ const div = () => new Proxy({}, {
 });
 globalThis.herdrStandIn = {
   div, h_flex: div, v_flex: div, svg: div,
+  agents: () => [], terminals: () => app.terminals ?? [], panes: () => [],
+  machines: () => [{ name: null, layout: "ready" }],
+  input() {
+    const handlers = {};
+    return {
+      on: (name, fn) => { handlers[name] = fn; },
+      value() { return this.text ?? ""; },
+      set_value(text) { this.text = text; },
+      focus() { this.focused = true; },
+      blur() { this.focused = false; },
+      handlers,
+    };
+  },
+  scroll: () => ({ positions: [], scroll_to_item(i) { this.positions.push(i); }, offset: () => ({ y: 0 }) }),
   v_virtual_list: (id, count, sizes, key, draw) => Object.assign(div().id(id), { count, sizes, key, draw }),
   run: (command, args) => { app.runs.push([command, args]); },
   notify: (n) => { app.notes.push(n); },
-  closeOverlay: () => {},
+  closeOverlay: (id) => { app.closed = id; },
   props: () => app.props ?? {},
   home: () => app.home,
   exec: (command, args = [], { cwd, timeout } = {}) => new Promise((resolve, reject) => {
@@ -820,8 +838,8 @@ globalThis.herdrStandIn = {
 const host = `
   ${Object.keys(globalThis.herdrStandIn).map((name) => `export const ${name} = (...a) => globalThis.herdrStandIn.${name}(...a);`).join("\n")}
   export class View {}
-  export const image = null, InputState = { new: () => ({ on() {}, focus() {}, blur() {}, set_value() {}, value: () => "" }) },
-    Input = { new: div }, ScrollHandle = { new: div }, VirtualListScrollHandle = { new: div },
+  export const image = null, InputState = { new: input }, Button = { new: (id) => div().id(id) },
+    Input = { new: (state) => Object.assign(div(), { state }) }, ScrollHandle = { new: scroll }, VirtualListScrollHandle = { new: scroll },
     Scrollbar = { vertical: div }, theme = () => ({}), knownAgents = null, checking = () => false;
 `;
 // The cx of a popup's tasks; settle waits until each has ended.
@@ -829,6 +847,7 @@ function context() {
   const tasks = [];
   const cx = {
     notify() {},
+    stop_propagation() {},
     timer: { after() {} },
     focus_handle: () => ({ focus() {} }),
     spawn(fn) {
@@ -846,6 +865,269 @@ registerHooks({
 });
 const { default: RepoStart } = await import("../herdr-app/mods/repo-start/main.js");
 const { actionFacts, cleanupFacts: readCleanupFacts, branchesOf, HINT_READS } = await import("../herdr-app/mods/repo-start/git.js");
+
+const saved = {
+  name: "Fix login", key: "one", id: "id1", cwd: "/repo/worktree", profile: "codex-reserve",
+  tool: "codex", time: 500, count: 3, at: 22, excerpt: "reset the token", role: "user",
+};
+const savedHit = { ...saved, key: '["","one"]', machine: "", sourceKey: "one" };
+const searchPage = (rows, more = false) => ({ rows, counts: { all: rows.length, running: 0, completed: 0, blocked: 0 }, more });
+const textOf = (el) => typeof el === "string" ? el : Array.isArray(el?.parts) ? el.parts.map(textOf).join(" ") : "";
+async function searchPopup(name, exercise) {
+  await testAsync(name, async () => {
+    const host = globalThis.herdrStandIn, { exec } = host;
+    const cx = context(), calls = [], runs = app.runs.length;
+    const fixture = {
+      reply: ({ op, prompts, cursor }) => {
+        if (op === "refresh") return {};
+        if (op === "query") return searchPage([saved]);
+        if (op === "validate") return { row: saved, argv: ["codex", "resume", "id1"] };
+        const offset = cursor?.reverse ? 0 : cursor?.offset ?? 15;
+        const messages = Array.from({ length: 15 }, (_, i) => ({
+          role: (i + offset) % 2 ? "assistant" : "user", text: "message " + (i + offset), at: i + offset,
+        }));
+        return { messages: prompts ? messages.filter((m) => m.role === "user") : messages, offset, more: true,
+          prev: offset ? { offset: offset - 1, byte: 0, reverse: true } : null,
+          next: { offset: offset + messages.length, byte: 0, reverse: false } };
+      },
+    };
+    host.exec = async (cmd, args) => {
+      assert.equal(cmd, "/Users/me/.local/bin/workbench-search");
+      const input = JSON.parse(args[0]);
+      calls.push(input);
+      return { code: 0, stdout: JSON.stringify(fixture.reply(input)) };
+    };
+    const view = new RepoStart();
+    const open = (hit) => {
+      app.props = { overlay: "find", step: "search", hit };
+      view.init({}, cx);
+    };
+    const render = () => {
+      elements.clear();
+      return view.render(cx);
+    };
+    const results = () => {
+      render();
+      const list = elements.get("search-results");
+      assert.ok(list, "search should show the combined list");
+      const rows = list.draw({ start: 0, end: list.count });
+      return { list, rows, text: rows.map(textOf).join(" ") };
+    };
+    const key = (keystroke, is_held = false) => render().on_key_down({ key: keystroke.split("-").at(-1), keystroke, is_held }, cx);
+    const click = (id) => elements.get(id).on_click({}, cx);
+    const type = (text) => {
+      render();
+      const field = elements.get("search-input").state;
+      field.set_value(text);
+      field.handlers.change({}, cx);
+      return field;
+    };
+    try {
+      await exercise({ open, render, results, key, click, type, fixture, calls, cx, runs: () => app.runs.slice(runs) });
+    } finally {
+      view.close();
+      host.exec = exec;
+      app.runs.length = runs;
+      delete app.closed;
+      delete app.props;
+      delete app.viewport;
+      delete app.terminals;
+    }
+  });
+}
+
+await searchPopup("Search or run keeps safe commands usable on failure and never submits a stale row", async ({ open, render, key, type, results, fixture, cx, runs }) => {
+  fixture.reply = () => ({ error: "History offline" });
+  open();
+  assert.match(textOf(render()), /Searching/);
+  await cx.settle();
+  const { text } = results();
+  assert.match(text, /Commands.*Open command palette.*Recent sessions/);
+  assert.match(textOf(render()), /History offline.*Retry/);
+  const input = type("usage");
+  assert.match(results().text, /Show account usage/);
+  const stale = elements.get("search-results");
+  input.set_value("unknown");
+  input.handlers.change({}, cx);
+  stale.on_item_click("repo-spaces.accounts", cx);
+  assert.deepEqual(runs(), []);
+  input.set_value("palette");
+  input.handlers.submit({}, cx);
+  assert.deepEqual(runs(), []);
+  assert.match(results().text, /Open command palette/);
+  key("cmd-shift-p");
+  assert.deepEqual(runs(), []);
+  input.handlers.submit({}, cx);
+  assert.deepEqual(runs(), [["app.palette", undefined]]);
+  assert.equal(app.closed, "find");
+});
+
+await searchPopup("Search pastes filters, sorts and reads the highlighted message before an explicit Resume", async ({ open, render, key, click, type, results, calls, cx, runs }) => {
+  open();
+  await cx.settle();
+  const input = type('repo:worktree "reset the token"');
+  await cx.settle();
+  assert.equal(calls.at(-1).q, 'repo:worktree "reset the token"');
+  const { list, text } = results();
+  assert.match(text, /Fix login.*3 matches.*codex-reserve.*worktree.*You.*reset the token/);
+  for (const sort of ["recent", "oldest", "name", "best"]) {
+    click("search-sort");
+    await cx.settle();
+    assert.equal(calls.at(-1).sort, sort);
+    render();
+  }
+  input.handlers.submit({}, cx);
+  assert.equal(input.focused, false);
+  assert.match(textOf(render()), /Loading/);
+  await cx.settle();
+  const root = render();
+  assert.equal(calls.at(-1).key, "one");
+  assert.equal(calls.at(-1).at, 22);
+  assert.match(textOf(root), /Assistant.*Match.*message 22/);
+  assert.match(textOf(root), /Resume/);
+  const transcript = elements.get("search-transcript");
+  const target = transcript.scroll.positions.at(-1);
+  assert.match(textOf(transcript.parts[target]), /You.*Match.*message 22/);
+  key("down");
+  assert.ok(transcript.scroll.positions.at(-1) > target);
+  assert.match(textOf(transcript.parts[transcript.scroll.positions.at(-1)]), /Assistant.*message 23/);
+  key("enter");
+  key("cmd-enter", true);
+  assert.deepEqual(runs(), []);
+  click("search-later");
+  await cx.settle();
+  assert.deepEqual(calls.at(-1).cursor, { offset: 30, byte: 0, reverse: false });
+  render();
+  click("search-earlier");
+  await cx.settle();
+  assert.deepEqual(calls.at(-1).cursor, { offset: 29, byte: 0, reverse: true });
+  render();
+  click("search-you");
+  await cx.settle();
+  assert.equal(calls.at(-1).prompts, true);
+  assert.doesNotMatch(textOf(render()), /Assistant/);
+  key("escape");
+  assert.equal(results().list.scroll, list.scroll);
+  assert.ok(input.focused);
+  assert.equal(input.value(), 'repo:worktree "reset the token"');
+  assert.equal(app.closed, undefined);
+  input.handlers.submit({}, cx);
+  await cx.settle();
+  key("cmd-enter");
+  await cx.settle();
+  assert.deepEqual(runs(), [["space.new", { machine: "", folder: "/repo/worktree", argv: ["codex", "resume", "id1"] }]]);
+  assert.equal(app.closed, "find");
+});
+
+await searchPopup("Prompts pages by keyboard, keeps the selected identity and restores the same scroll after a pointer read", async ({ open, render, key, click, type, results, fixture, calls, cx }) => {
+  const original = fixture.reply;
+  const rows = Array.from({ length: 30 }, (_, i) => ({ ...saved, key: "s" + i, time: 20 + i }));
+  fixture.reply = (r) => r.op !== "query" ? original(r) : r.offset ? searchPage([saved]) : searchPage(rows, true);
+  open();
+  await cx.settle();
+  render();
+  click("search-prompts");
+  await cx.settle();
+  assert.equal(calls.at(-1).q.trim(), "you:");
+  type('"bold fonts');
+  await cx.settle();
+  assert.equal(calls.at(-1).q, '"bold fonts" you:', "an open quote must not take in the role filter");
+  type("");
+  await cx.settle();
+  assert.doesNotMatch(results().text, /Open command palette/);
+  key("up");
+  results();
+  elements.get("search-input").state.handlers.submit({}, cx);
+  await cx.settle();
+  assert.equal(calls.at(-1).offset, 30);
+  const { list, rows: page } = results();
+  assert.ok(page.some((r, i) => list.key(i) === savedHit.key && r.selected === true));
+  list.on_item_click('["","s17"]', cx);
+  await cx.settle();
+  assert.equal(calls.at(-1).key, "s17");
+  assert.equal(calls.at(-1).prompts, true);
+  const positions = [...list.scroll.positions];
+  render();
+  click("search-back");
+  const restored = results();
+  assert.ok(restored.rows.some((r, i) => list.key(i) === '["","s17"]' && r.selected === true));
+  assert.deepEqual(restored.list.scroll.positions, positions);
+});
+
+await searchPopup("A direct sidebar hit fits narrow windows, retries failed reads and closes on Back without searching", async ({ open, render, key, click, fixture, calls, cx, runs }) => {
+  app.viewport = { width: 240, height: 200 };
+  const original = fixture.reply;
+  fixture.reply = () => ({ error: "History offline" });
+  open(savedHit);
+  await cx.settle();
+  const root = render();
+  assert.ok(root.maxWidth <= 224 && root.maxHeight <= 184);
+  assert.match(textOf(root), /History offline/);
+  key("cmd-enter");
+  assert.deepEqual(runs(), []);
+  fixture.reply = original;
+  click("search-retry");
+  await cx.settle();
+  assert.match(textOf(render()), /Match/);
+  key("escape");
+  assert.equal(app.closed, "find");
+  assert.deepEqual(calls.map((r) => r.op), ["read", "read"]);
+});
+
+await searchPopup("A live-only result opens a preview and waits for explicit Focus", async ({ open, render, click, results, fixture, cx, runs }) => {
+  app.terminals = [{ address: "t1", state: "live", program: { key: "codex", agent: true }, name: "Live thread" }];
+  fixture.reply = ({ op }) => op === "refresh" ? {} : searchPage([{
+    ...saved, id: "", profile: "", key: "live:t1", name: "Live thread", terminal: "t1", role: "name", state: "running",
+  }]);
+  open();
+  await cx.settle();
+  results().list.on_item_click('["","live:t1"]', cx);
+  await cx.settle();
+  assert.match(textOf(render()), /Live thread.*Focus/);
+  assert.deepEqual(runs(), []);
+  click("search-act");
+  await cx.settle();
+  assert.deepEqual(runs(), [["terminal.peek", { terminal: "t1" }]]);
+});
+
+await searchPopup("A long reply opens at its first text and keeps the checkout visible", async ({ open, render, key, results, fixture, cx }) => {
+  const cwd = "/Users/owner/.local/src/group/atlas/checkout";
+  const reply = { ...saved, cwd, role: "assistant", count: 1 };
+  const text = "Start of reply " + "long context ".repeat(1000) + "last word";
+  fixture.reply = ({ op }) => op === "read" ? {
+    offset: 22, messages: [{ at: 22, role: "assistant", text }], more: false,
+  } : searchPage([reply]);
+  open();
+  await cx.settle();
+  const { list, rows } = results();
+  const row = rows.find((_, i) => list.key(i) === savedHit.key);
+  assert.match(textOf(row), /1 match.*atlas › checkout/);
+  assert.ok(row.tip.includes(cwd));
+  list.on_item_click(savedHit.key, cx);
+  await cx.settle();
+  render();
+  const { parts, scroll } = elements.get("search-transcript");
+  assert.match(textOf(parts[scroll.positions.at(-1)]), /Assistant.*Match.*Start of reply/);
+  assert.doesNotMatch(textOf(parts[scroll.positions.at(-1)]), /last word/);
+  key("down");
+  assert.ok(scroll.positions.at(-1) > 0, "arrows can read more of the same reply");
+  assert.match(parts.map(textOf).join(" "), /last word/);
+});
+
+await searchPopup("Failed validation stays visible above the scrollable transcript", async ({ open, render, key, fixture, cx, runs }) => {
+  const original = fixture.reply;
+  fixture.reply = (r) => r.op === "validate" ? { error: "Folder removed" } : original(r);
+  open(savedHit);
+  await cx.settle();
+  key("cmd-enter");
+  await cx.settle();
+  const root = render();
+  assert.deepEqual(runs(), []);
+  assert.match(textOf(root), /Folder removed/);
+  assert.doesNotMatch(textOf(elements.get("search-transcript")), /Folder removed/);
+  assert.ok(elements.has("search-retry"));
+  assert.ok(!elements.has("search-act"));
+});
 
 await testAsync("the PR preview asks for the head repository and ignores a fork's merge", async () => {
   const { exec } = globalThis.herdrStandIn;

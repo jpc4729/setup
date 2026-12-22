@@ -16,6 +16,7 @@ I start with what I know about the task.
 
 - If I know the checkout, I use Spaces. I expand `api` to see `main` and `feat/rate-limit`, then expand a checkout to see its terminals. The pencil means tracked files changed. `↑2` means two commits are ahead of the upstream I last fetched.
 - To see who needs an answer across projects, I choose [Sessions](herdr-app/docs/sessions.md#find-a-live-session) beside Spaces and select Blocked. I can also filter by Running or Completed. I can find a live subagent here without expanding its group in Spaces.
+- To find an old answer, I [search past conversations](herdr-app/docs/sessions.md#search-conversations) by name, prompt or reply. I read the matching message before I resume the session.
 - I keep the Agents list below sorted by priority. It can show the tab name instead of the session title. In the screenshot, I click “Login redirect” under “Needs you” to answer “Fix login redirect”. “Settings” has an unread result for “Test dark mode”. “API” is still working on “Plan Postgres upgrade”.
 
 In Spaces, a folded repository still shows its most urgent state. Click the count to find the waiting session. From the keyboard, open the command palette with `Cmd Shift P` and choose “Agents: Go to next waiting”. It visits blocked agents before unread results.

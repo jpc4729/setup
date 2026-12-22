@@ -45,9 +45,9 @@ const grouped = (sessions) => groupsOf(sessions).map((g) => [g.label, g.members.
 test("three spaces named .dotfiles head one group, and two main spaces of different repos head two", () => {
   assert.deepEqual(grouped([
     session("s1", ".dotfiles", `${home}/.dotfiles`),
-    session("s2", "main", `${src}/jpc/atlas/main`),
+    session("s2", "main", `${src}/demo/atlas/main`),
     session("s3", ".dotfiles", `${home}/.dotfiles`),
-    session("s4", "main", `${src}/jpc/setup/main`),
+    session("s4", "main", `${src}/demo/setup/main`),
     session("s5", ".dotfiles", `${home}/.dotfiles`),
   ]), [
     [".dotfiles main", ["s1", "s3", "s5"]],
@@ -58,14 +58,14 @@ test("three spaces named .dotfiles head one group, and two main spaces of differ
 
 test("a checkout in ~/.local/src heads as its repo and branch, or its folder when detached", () => {
   assert.deepEqual(grouped([
-    session("s1", "feat-x", `${src}/jpc/atlas/feat-x/web`, { branch: "feat/x" }),
-    session("s2", "feat-x", `${src}/jpc/atlas/feat-x`, { branch: null }),
+    session("s1", "feat-x", `${src}/demo/atlas/feat-x/web`, { branch: "feat/x" }),
+    session("s2", "feat-x", `${src}/demo/atlas/feat-x`, { branch: null }),
   ]), [["atlas › feat/x", ["s1", "s2"]]]);
 });
 
 test("a session goes by its own live folder, not by its space's", () => {
-  const atlas = session("s1", "atlas", `${src}/jpc/atlas/main`);
-  const moved = agentIn(atlas, "s1b", `${src}/jpc/atlas/review`, "review");
+  const atlas = session("s1", "atlas", `${src}/demo/atlas/main`);
+  const moved = agentIn(atlas, "s1b", `${src}/demo/atlas/review`, "review");
   assert.deepEqual(grouped([atlas, moved]), [["atlas › main", ["s1"]], ["atlas › review", ["s1"]]]);
 });
 
@@ -86,7 +86,7 @@ test("a later agent in a space goes under a root that a space already has, else 
 });
 
 test("each agent goes under the checkout key where repo-spaces places its session", () => {
-  for (const sessions of [spread(), [session("s1", "main", `${src}/jpc/atlas/main`), session("s2", "notes", `${home}/work/notes/drafts`, { named: true }), session("s3", "box", `${src}/jpc/atlas/main`, { machine: "box" })]]) {
+  for (const sessions of [spread(), [session("s1", "main", `${src}/demo/atlas/main`), session("s2", "notes", `${home}/work/notes/drafts`, { named: true }), session("s3", "box", `${src}/demo/atlas/main`, { machine: "box" })]]) {
     const places = {};
     for (const x of spaces.build(spacesOf(sessions), sessions.map(({ pane }) => pane), [], home).items)
       for (const place of x.group?.places ?? [x.place]) for (const e of place.entries) places[e.terminal] = place.key;
@@ -98,7 +98,7 @@ test("each agent goes under the checkout key where repo-spaces places its sessio
 
 test("checkout groups distinguish detached worktrees and branch folders from plain folders", () => {
   const groups = groupsOf([
-    session("worktree", "main", `${src}/jpc/atlas/main`, { branch: null }),
+    session("worktree", "main", `${src}/demo/atlas/main`, { branch: null }),
     session("repo", "repo", `${home}/repo`),
     session("folder", "notes", `${home}/notes`, { branch: null }),
   ]);
@@ -122,8 +122,8 @@ test("other folders head as their root folder and branch, as in repo-spaces", ()
 
 test("a remote space, or one with no live folder, keeps a group of its own", () => {
   assert.deepEqual(grouped([
-    session("s1", "main", `${src}/jpc/atlas/main`, { machine: "box" }),
-    session("s2", "main", `${src}/jpc/atlas/main`, { machine: "box" }),
+    session("s1", "main", `${src}/demo/atlas/main`, { machine: "box" }),
+    session("s2", "main", `${src}/demo/atlas/main`, { machine: "box" }),
     session("s3", "scratch", null, { folder: "" }),
   ]), [["main", ["s1"]], ["main", ["s2"]], ["scratch", ["s3"]]]);
 });
@@ -136,7 +136,7 @@ test("an agent whose space or pane the app no longer lists keeps its space name"
 // The place (checkoutsOf) of the one agent of `s`.
 const placeOf = (s) => checkouts([s]).get(s.agent.address);
 const dotfiles = () => session("d1", ".dotfiles", `${home}/.dotfiles`);
-const paper = () => session("p1", "feat-paper-designs-match", `${src}/jpc/atlas/feat-paper-designs-match`, { branch: "feat/paper-designs-match" });
+const paper = () => session("p1", "feat-paper-designs-match", `${src}/demo/atlas/feat-paper-designs-match`, { branch: "feat/paper-designs-match" });
 
 test("a title drops a final | and the branch or folder of its checkout, as in repo-spaces", () => {
   assert.equal(withoutPlace("Fix login | .dotfiles", placeOf(dotfiles()).names), "Fix login");
@@ -150,7 +150,7 @@ test("a title drops a final | and the branch or folder of its checkout, as in re
 test("withoutPlace and repo-spaces' sessionLabel shorten the same titles", () => {
   const sessions = [
     dotfiles(), paper(),
-    session("r1", "box", `${src}/jpc/atlas/main`, { machine: "box", branch: "dev" }),
+    session("r1", "box", `${src}/demo/atlas/main`, { machine: "box", branch: "dev" }),
     session("n1", "scratch", null, { folder: "", branch: null }),
     session("h1", "~", home, { branch: null }),
     session("w1", "notes", `${home}/work/notes/drafts`, { named: true, branch: "wip" }),
@@ -326,7 +326,7 @@ test("Agents links to the Spaces modules for layout, row focus, live status and 
 });
 
 test("both lists count the same raw reports and kept descendants, including on the rail", () => {
-  const path = `${src}/jpc/atlas/main`;
+  const path = `${src}/demo/atlas/main`;
   const kept = session("kept", "main", path);
   kept.agent.pinned = true;
   kept.agent.status = kept.pane.status = "done";
@@ -407,7 +407,7 @@ test("only Tab or an arrow shows the ring, and pane.go gives the keyboard to the
 });
 
 test("moving between sidebars or back to a terminal removes stale details without a live data change", () => {
-  const path = `${src}/jpc/atlas/main`;
+  const path = `${src}/demo/atlas/main`;
   app.sessions = [session("a", "main", path), session("b", "main", path)];
   const list = new AgentList(null, false);
   list.focus.keyboard = true;
@@ -478,7 +478,7 @@ test("a key or a row press that the list sees after its popup opened ends what i
 test("agent.next and agent.prev follow the rows as grouped by checkout", () => {
   app.sessions = [
     session("a1", ".dotfiles", `${home}/.dotfiles`),
-    session("a2", "atlas", `${src}/jpc/atlas/main`),
+    session("a2", "atlas", `${src}/demo/atlas/main`),
     session("a3", ".dotfiles", `${home}/.dotfiles`),
   ];
   for (const [sort, order] of [["grouped", ["a1-t", "a3-t", "a2-t"]], ["priority", ["a3-t", "a2-t", "a1-t"]]]) {
@@ -505,7 +505,7 @@ test("a row's screen reader label says its name, checkout, state and time in it"
 });
 
 function keptWorker() {
-  const path = `${src}/jpc/atlas/main`;
+  const path = `${src}/demo/atlas/main`;
   const lead = session("lead", "main", path);
   const worker = agentIn(lead, "worker", path);
   lead.pane.title = lead.agent.title = "Lead";
@@ -600,7 +600,7 @@ test("pane.go focuses the kept worker's subrow in the list and its own row on th
 });
 
 test("Agents counts a pinned grandchild once and keeps the parent in the child's priority group until it is read", () => {
-  const path = `${src}/jpc/atlas/main`;
+  const path = `${src}/demo/atlas/main`;
   const lead = session("lead", "main", path);
   const worker = session("worker", "main", path);
   const other = session("other", "main", path);
@@ -644,11 +644,11 @@ test("Agents counts a pinned grandchild once and keeps the parent in the child's
 });
 
 test("an unreported pane overrides a raw error and still focuses its pane", () => {
-  const kept = session("kept", "main", `${src}/jpc/atlas/main`);
+  const kept = session("kept", "main", `${src}/demo/atlas/main`);
   kept.agent = null;
   kept.pane.status = null;
   kept.pane.program = { key: "antigravity", name: "Antigravity", icon: "icons/antigravity.svg", agent: true };
-  app.sessions = [kept, session("lead", "main", `${src}/jpc/atlas/main`)];
+  app.sessions = [kept, session("lead", "main", `${src}/demo/atlas/main`)];
   app.terminals = [{ address: "kept-t", parent: "lead-t", state: "live", status: "error" }];
   app.sort = "grouped";
   app.runs = [];
@@ -663,8 +663,28 @@ test("an unreported pane overrides a raw error and still focuses its pane", () =
   assert.deepEqual(app.runs, [["pane.focus", { terminal: "kept-t" }]]);
 });
 
+test("a Workbench child shows its task name and puts its settings in the tooltip; other children keep their names", () => {
+  app.sessions = [session("lead", "main", `${src}/demo/atlas/main`)];
+  app.terminals = [
+    { address: "wb-1a2b", name: "w-1a2b", parent: "lead-t", state: "live", status: "working", labels: {
+      herd: "/tmp/run", name: "fix-login", role: "reviewer", tool: "claude", model: "opus", effort: "high", depth: "2", attempt: "3",
+    } },
+    { address: "wb-short", parent: "lead-t", state: "live", status: "working", labels: { herd: "/tmp/run", name: "docs", tool: "codex" } },
+    { address: "plain", name: "plain-name", parent: "lead-t", state: "live", status: "working", labels: { name: "not-workbench", role: "worker" } },
+  ];
+  app.sort = "grouped";
+  const rows = new AgentList(null, false).rows({}, false);
+  const [full, short, plain] = ["wb-1a2b", "wb-short", "plain"].map((child) => rows.find((r) => r.id === `helper-lead-t-${child}`));
+  assert.ok(content(full).includes("fix-login"));
+  assert.match(full.tip, /^fix-login · reviewer · claude · opus · high · depth 2 · attempt 3 · /);
+  assert.equal(full.said, full.tip);
+  assert.match(short.tip, /^docs · codex · /);
+  assert.ok(content(plain).includes("plain-name"));
+  assert.doesNotMatch(plain.tip, /not-workbench|worker/);
+});
+
 test("a parent keeps its own dot beside its child chip, even when pinned or focused", () => {
-  const lead = session("lead", "atlas", `${src}/jpc/atlas/main`);
+  const lead = session("lead", "atlas", `${src}/demo/atlas/main`);
   lead.agent.since = null;
   lead.agent.program.name = "Claude Code";
   lead.agent.program.icon = "icons/claude.svg";

@@ -40,11 +40,34 @@ The logo identifies the tool. The icon and right-hand indicator show the session
 
 A folded row counts live top-level sessions but shows the highest priority state across all sessions and their children. Click the count to see who is waiting.
 
+The child row of a Workbench worker shows its task name. Its tooltip also gives the role, tool, model, effort, depth and attempt. A setting that Workbench did not record is left out.
+
+## Search conversations
+
+Click “Search or run” in the Workbench sidebar to see commands and recent sessions. The same search opens in a regular window and in full screen. Type a session name or words from a message. Choose “Prompts” to search only your messages. Press `Cmd Shift P` for Herdr’s full command palette.
+
+To filter the sidebar in place, choose Sessions and type in “Search sessions” below the status controls. All includes saved sessions during a search. Blocked, Running and Completed show matching live sessions. Clear the field or press Escape to restore the previous live list, filter and scroll position. The window and the sidebar keep separate searches.
+
+- Try `you: bold` to find your prompts about bold text. An unquoted word matches the start of a word. Use `"bold fonts"` for adjacent whole words or `ai: "bold fonts"` for replies only.
+- Combine filters with words, as in `tool:codex repo:atlas after:7d bold`. The tools are `claude`, `codex`, `agy` and `grok`. The repository filter matches part of the folder path. The time filter uses the last seven days in this example. Use `is:running` for working agents or `is:saved` for history without a matched live terminal.
+- Best match puts names first, then your messages, then replies. Newer sessions come first within each group. If both a name and a message match, the session keeps its name ranking and opens at the message. Click the sort control to cycle through Most recent, Oldest, Name and Best match. A session appears once per machine and profile, with a count and an excerpt for message matches.
+- Click a result or use Up, Down and Enter to read it. Choose You for prompts or Full for the conversation. Scroll or use Up and Down within a page. Use Earlier and Later or Left and Right to change pages. Escape returns to the list. Only Focus or Resume (`Cmd Enter`) switches to a live terminal or starts the saved session in its original folder and account. If the session changed, search again.
+
+In the search window, `Ctrl P` switches between prompts and full history, `Ctrl S` changes the sort order and `Ctrl R` retries a failed request. Commands remain available while history loads.
+
+### History and privacy
+
+Each ready machine needs the Workbench install from `./install.sh`. Search sends the query to those machines. Each machine keeps its own SQLite index in `${XDG_CACHE_HOME:-$HOME/.cache}/workbench-search/index.sqlite3`. The index includes message text in plain text. The folder and database allow access only to their owner. To rebuild the index, close search, wait for updates to finish and move the `workbench-search` cache folder aside. Opening search rebuilds it from the original files. When you delete a conversation, the next search also erases its text from the index. If a folder cannot be read, search shows a warning and keeps the sessions it already indexed. Search skips a tool home that is a link, such as `~/.claude-work`, and shows a warning.
+
+The first search can take time to index a large history. Later searches show cached results while changes load. No search service runs in the background between searches. You can browse results while another machine connects. If a page fails to load, Retry requests the same page.
+
+Search reads Claude Code profiles, Codex sessions and archived rollouts, Antigravity CLI summaries and transcript logs, and Grok session exports and prompt history. It groups split Codex files by session and profile. It excludes known worker conversations, injected instructions and tool output from saved history. A session without a readable transcript can have only a name or saved prompts. A live session without a verified link to its saved history can appear separately. If two terminals show the same session, each has its own row and a text match appears on one of them. Archived sessions can be read even when the tool cannot resume them.
+
 ## Find a live session
 
 Choose Sessions beside Spaces for one flat list across projects, in Spaces order. Switching views keeps your active pane and folds. Each view keeps its own scroll position and keyboard focus. Herdr remembers the filter when you switch back, but saves neither the view nor the filter on exit.
 
-Sessions counts each matching agent and sub-agent once, even inside folded groups. It includes connected remote sessions and excludes shells, saved or closed sessions and agents on unavailable machines.
+With the search field empty, Sessions counts each matching agent and sub-agent once, even inside folded groups. It includes connected remote sessions and excludes shells, saved or closed sessions and agents on unavailable machines.
 
 If two owners have repositories with the same name, the checkout includes the owner. A sub-agent on a different machine with no reported folder shows the machine name or “Local”.
 

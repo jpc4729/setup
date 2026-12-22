@@ -13,16 +13,6 @@ import { railed } from "./layout.js";
 /** @typedef {MenuItem | string | null} MenuLine */
 /** @typedef {"repo" | "pinned" | "checkout" | "folder" | "remote" | "space" | "session" | "kid" | "saved"} RowKind */
 
-// sheet-side owns search in full screen and on other platforms.
-// null omits the control. An empty hint leaves room for its label.
-/** @param {ReturnType<typeof import("herdr").window>} win @param {number} width @param {string} key */
-export function paletteHint(win, width, key) {
-  if (win?.platform !== "macos" || win.fullscreen || width < 160) return null;
-  if (!key || width < 210) return "";
-  if (/(^|-)[A-Z]$/.test(key) && !key.includes("shift-")) key = key.slice(0, -1) + "shift-" + key.slice(-1);
-  return key.replace(/cmd-|secondary-/g, "⌘").replace(/shift-/g, "⇧").replace(/alt-/g, "⌥").replace(/ctrl-/g, "⌃").toUpperCase();
-}
-
 // The same symbols as the herdr TUI: they differ by shape, not only by color.
 /** @type {Record<string, string>} */
 const ICON = { blocked: "×", working: "◐", done: "✓", idle: "○" };

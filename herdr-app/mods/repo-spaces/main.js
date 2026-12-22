@@ -7,20 +7,21 @@
 // saved and recently closed sessions. GitEngine owns Git operations.
 
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex, Popup, ScrollHandle } from "gpui-base";
+import { v_flex, h_flex, InputState, Popup, ScrollHandle } from "gpui-base";
 import {
-  spaces, machines, panes, run, exec, openOverlay, theme, layout, home, checking, nextCommand, keys, window, shared,
-  setShared, knownAgents, notify, agents, settings,
+  spaces, machines, panes, run, exec, openOverlay, theme, layout, home, checking, nextCommand, window, shared,
+  setShared, knownAgents, notify, agents, settings, props,
 } from "herdr";
 import {
   build, reorder, moves, nextWaiting, freshProfiles, pinnedRepos, sessionLabel, ownerHint, revealTarget, hasKid,
   toggleHerds, keepShutAfter, startContext, sessionId, placeName, waitingIn, waitingJump, sessionsIn, sessionCounts,
 } from "./model.js";
-import { ROW_HEIGHT, SESSION_HEIGHT, SidebarWidth } from "./layout.js";
-import { orderedRows, railRows, resultId, sessionRows } from "./outline.js";
+import { ROW_HEIGHT, SESSION_HEIGHT, HIT_HEIGHT, SidebarWidth } from "./layout.js";
+import { orderedRows, railRows, resultId, searchRows, sessionRows } from "./outline.js";
+import { SessionSearch } from "./search.js";
 import { RowViewport } from "./viewport.js";
 import {
-  capital, errorText, paletteHint, countParts, placeLabel, menuHeader, sidebarLayout, rowLanes, placeKind, factsPath,
+  capital, errorText, countParts, placeLabel, menuHeader, sidebarLayout, rowLanes, placeKind, factsPath,
   repoMenu, remoteMenu, sessionMenu, kidMenu, savedMenu, checkoutItems, withActions, menuRows, checkoutParts,
   copiedToast, placeTip, chromeIcon, spacesIcon, MENU_WIDTH, HEADER_RIGHT,
 } from "./menus.js";
@@ -33,12 +34,14 @@ import { popupSize, START_SIZE } from "./popup.js";
 import { readyRows, stateDetail } from "./live.js";
 import { machineRows, symbol, dot, logo, number, stateIcon, total } from "./status.js";
 import {
-  search, viewSwitch, sessionResult, filterTabs, filterPicker, emptySessions, resumedSession,
+  SEARCH_WIDTH, sidebarTop, search, viewSwitch, sessionResult, filterTabs, filterPicker, emptySessions, resumedSession,
+  searchField, searchResult, searchStatus, moreResults,
   pad, rowButton, foldButton, pencil, countChip, alertButton, menuLine, menuList,
   savedNote, summary, summaryDetail, unreported, herdLabel, treeLines, waitingList, waitingLine, compact, offscreen,
 } from "./rows.js";
 
-/** @import { ClickEvent, Context, Element, MouseMoveEvent, MouseButtonEvent, Point, Task } from "gpui-kit" */
+/** @import { ClickEvent, Context, Element, KeyEvent, MouseMoveEvent, MouseButtonEvent, Point, Task } from "gpui-kit" */
+/** @import { Hit } from "./search.js" */
 /** @import { OverlaySpec, SpaceInfo } from "herdr" */
 /** @import { Entry, Group, Jump, Kid, Pin, Place, Row, Saved, SavedState, SessionItem } from "./model.js" */
 /** @import { Line, Rail, Result } from "./outline.js" */
@@ -127,23 +130,30 @@ function sidebar(sp, pins) {
 }
 
 export default class RepoSpaces extends View {
-  sidebar = new SidebarWidth(layout, settings);
-  menuScroll = ScrollHandle.new();
-  scroll = ScrollHandle.new();
-  viewport = new RowViewport();
-  rail = false;
-  sessionsView = false;
-  /** @type {SessionFilter} */
-  sessionFilter = "all";
-  /** @type {{at: number} | null} */
-  picker = null;
-  /** @type {string | null} */
-  resumedId = null;
-  sessionScroll = ScrollHandle.new();
-  sessionViewport = new RowViewport(SESSION_HEIGHT);
-
   /** @param {unknown} _props @param {Context} cx */
   init(_props, cx) {
+    this.top = props()?.part === "top";
+    if (this.top) return;
+    this.sidebar = new SidebarWidth(layout, settings);
+    this.menuScroll = ScrollHandle.new();
+    this.scroll = ScrollHandle.new();
+    this.viewport = new RowViewport();
+    this.rail = false;
+    /** @type {boolean} */
+    this.sessionsView = false;
+    /** @type {SessionFilter} */
+    this.sessionFilter = "all";
+    /** @type {{at: number} | null} */
+    this.picker = null;
+    /** @type {string | null} */
+    this.resumedId = null;
+    this.sessionScroll = ScrollHandle.new();
+    this.sessionViewport = new RowViewport(SESSION_HEIGHT);
+    this.results = new SessionSearch();
+    this.searchScroll = ScrollHandle.new();
+    this.searchViewport = new RowViewport(HIT_HEIGHT);
+    this.queryFocused = false;
+    this.query = this.searchInput();
     /** @type {Set<string>} */
     this.folded = stored("repos.folded");
     /** @type {Set<string>} */
@@ -217,6 +227,11 @@ export default class RepoSpaces extends View {
   }
 
   close() {
+    if (this.top) return;
+    this.results.close();
+    this.query.release();
+    this.searchViewport.pause();
+    this.searchScroll.release();
     this.viewport.pause();
     this.sessionViewport.pause();
     this.scroll.release();
@@ -293,6 +308,7 @@ export default class RepoSpaces extends View {
     const next = nextWaiting(sidebar(spaces()), this.jump);
     this.jump = next.jump;
     if (!next.row) return;
+    if (this.sessionsView && this.results.active) this.clearSearch(cx, false);
     if (this.sessionsView && !this.matchesFilter(next.row.session)) this.chooseFilter("all", cx);
     this.keepShut = null;
     show(next.row);
@@ -464,6 +480,13 @@ export default class RepoSpaces extends View {
     this.showOverlay({ mod: "repo-start", kind: "popup", ...START_SIZE, props: { ...props, open, sessions, busy, engine: this.engine.copyId } });
   }
 
+  /** @param {Hit} [hit] */
+  openSearch(hit) {
+    const props = hit ? { step: "search", hit } : { step: "search" };
+    this.showOverlay({ mod: "repo-start", kind: "popup", ...START_SIZE, props });
+    if (hit || this.queryFocused) this.focus.overlayKeys = true;
+  }
+
   // The Accounts dialog: each tool's accounts, their usage and limits.
   openAccounts() {
     this.showOverlay({ mod: "accounts", kind: "dialog", width: 560, height: 600 });
@@ -473,7 +496,7 @@ export default class RepoSpaces extends View {
   // sidebar had the keyboard: the "focus" after it closes gives it back only then.
   /** @param {OverlaySpec} spec */
   showOverlay(spec) {
-    this.focus.overlayOpening();
+    if (!this.top) this.focus.overlayOpening();
     openOverlay({ ...spec, ...popupSize(spec.width, spec.height) });
   }
 
@@ -495,11 +518,74 @@ export default class RepoSpaces extends View {
     cx.notify();
   }
 
+  // Keep the live list's filter and scroll untouched until the query clears.
+  searchInput() {
+    const input = InputState.new({ placeholder: "Search sessions" });
+    input.on("focus", (_e, cx) => { this.queryFocused = true; cx.notify(); });
+    input.on("blur", (_e, cx) => { this.queryFocused = false; cx.notify(); });
+    input.on("change", (_e, cx) => {
+      const query = input.value().trim();
+      if (!query) this.results.close();
+      else {
+        if (!this.results.active || this.results.query !== query) this.searchViewport.revealed = null;
+        this.results.update(cx, query, this.currentFilter());
+      }
+      cx.notify();
+    });
+    input.on("submit", (_e, cx) => {
+      const hit = this.results.rows.find((hit) => hit.key === this.results.selected);
+      if (hit) this.readHit(hit, cx);
+    });
+    return input;
+  }
+
+  /** @param {Context} cx @param {boolean} [refocus] */
+  clearSearch = (cx, refocus = true) => {
+    this.results.close();
+    this.query.set_value("");
+    if (refocus) this.query.focus();
+    cx.notify();
+  };
+
+  /** @param {Hit} hit @param {Context} cx */
+  readHit(hit, cx) {
+    if (!this.sessionsView || sidebarLayout(this.sidebar.read()).rail || this.query.value().trim() !== this.results.query ||
+      !this.results.rows.includes(hit)) return;
+    this.results.selected = hit.key;
+    this.openSearch(hit);
+    cx.notify();
+  }
+
+  /** @param {Context} cx */
+  moreHits = (cx) => {
+    this.results.next(cx);
+    cx.notify();
+  };
+
+  /** @param {KeyEvent} e @param {Context} cx */
+  searchKey = (e, cx) => {
+    const key = e.keystroke;
+    if (key === "escape" && this.query.value()) this.clearSearch(cx);
+    else if ((key === "down" || key === "up") && this.results.rows.length) {
+      const { rows, selected } = this.results;
+      const next = rows.findIndex((hit) => hit.key === selected) + (key === "down" ? 1 : -1);
+      if (next === rows.length && this.results.more) this.results.next(cx);
+      else this.results.selected = rows[Math.max(0, Math.min(next, rows.length - 1))].key;
+      cx.notify();
+    } else return;
+    cx.stop_propagation();
+  };
+
+  currentFilter = () => this.results.active ? this.results.status : this.sessionFilter;
+
   /** @param {SessionFilter} filter @param {Context} cx */
   chooseFilter = (filter, cx) => {
     this.picker = null;
     this.resumedId = null;
-    if (this.sessionFilter !== filter) {
+    if (this.results.active) {
+      if (filter !== this.results.status) this.searchViewport.revealed = null;
+      this.results.update(cx, this.results.query, filter);
+    } else if (this.sessionFilter !== filter) {
       if (this.focus.hasKeyboard()) this.filterFocus.focus();
       this.sessionFilter = filter;
       this.sessionViewport.lastFocus = this.sessionViewport.revealed = null;
@@ -516,7 +602,7 @@ export default class RepoSpaces extends View {
   // its click or Enter. Never act on an old row or its replacement by index.
   /** @param {SessionItem} item @param {Context} cx */
   pickSession(item, cx) {
-    if (!this.sessionsView || sidebarLayout(this.sidebar.read()).rail) return;
+    if (!this.sessionsView || this.results.active || sidebarLayout(this.sidebar.read()).rail) return;
     const { items, shown } = sidebar(spaces(), this.pins);
     const fresh = sessionsIn(items).find((choice) => choice.key === item.key);
     if (!fresh || !this.matchesFilter(fresh) || fresh.state !== item.state || fresh.row.status !== item.row.status ||
@@ -532,6 +618,11 @@ export default class RepoSpaces extends View {
   focusCommand() {
     const { shown, items } = sidebar(spaces(), this.pins);
     if (sidebarLayout(this.sidebar.read()).rail) return this.focus.focusCommand(shown?.space && `space-${shown.space}`);
+    if (this.sessionsView && this.results.active) {
+      if (this.focus.overlayKeys !== false) this.query.focus();
+      this.focus.overlayKeys = null;
+      return;
+    }
     const { lastFocus } = this.sessionsView ? this.sessionViewport : this.viewport;
     if (lastFocus && this.focus.listed.includes(lastFocus)) return this.focus.focusCommand(lastFocus);
     if (this.sessionsView) {
@@ -1101,6 +1192,7 @@ export default class RepoSpaces extends View {
       case "rail": return compact(row, this.focus, t, visible);
       case "result": return sessionResult(row, this.focus, t, visible, this.compactSessions, row.item.row.terminal === target,
         (cx) => this.pickSession(row.item, cx));
+      case "hit": return searchResult(row.id, row.hit, row.hit.key === this.results.selected, visible, t, (cx) => this.readHit(row.hit, cx));
       case "repo": return this.repoRow(row.group, inline, t, visible);
       case "place": return this.placeRow(row.place, row.depth, row.repo, inline, t, visible);
       case "session": return this.sessionRow(row.entry, row.place, row.depth, row.open, target, t, visible);
@@ -1128,7 +1220,7 @@ export default class RepoSpaces extends View {
     if (peers?.includes(this.pressed)) {
       const start = lines.findIndex((line) => line.id === this.over);
       const row = lines[start];
-      if (row && row.kind !== "rail" && row.kind !== "result") {
+      if (row && row.kind !== "rail" && row.kind !== "result" && row.kind !== "hit") {
         const after = peers.indexOf(this.pressed) < peers.indexOf(this.over);
         const at = after ? row.last ?? start : start;
         const line = div().absolute().left(0).right(0).h(2).bg(t.accent);
@@ -1141,6 +1233,9 @@ export default class RepoSpaces extends View {
   /** @param {Context} cx */
   render(cx) {
     const t = /** @type {Palette} */ (theme());
+    const win = window();
+    const hasLights = win?.platform === "macos" && !win.fullscreen;
+    if (this.top) return sidebarTop(t, hasLights, win?.titlebar === "none", () => this.openSearch());
     const width = this.sidebar.read();
     // sidebarLayout says from which width a hovered row has room for its
     // inline actions beside its label. The rail has no git.
@@ -1148,12 +1243,12 @@ export default class RepoSpaces extends View {
     this.tight = width < 250;
     this.compactSessions = width < 320;
     const flat = !collapsed && this.sessionsView;
+    const finding = flat && this.results.active;
+    const live = flat && !finding;
     if (!flat || !this.compactSessions) this.picker = null;
-    const viewport = flat ? this.sessionViewport : this.viewport;
-    const scroll = flat ? this.sessionScroll : this.scroll;
-    (flat ? this.viewport : this.sessionViewport).pause();
-    const key = checking() ? null : keys().find((k) => k.section === "global" && k.action === "app.palette");
-    const hint = paletteHint(window(), width, key?.keys);
+    const viewport = finding ? this.searchViewport : live ? this.sessionViewport : this.viewport;
+    const scroll = finding ? this.searchScroll : live ? this.sessionScroll : this.scroll;
+    for (const other of [this.viewport, this.sessionViewport, this.searchViewport]) if (other !== viewport) other.pause();
     const sp = spaces();
     this.refreshPins(cx);
     const { items, siblings, order, open, active, shown, waiting, byId, rows, offline, terminals } = sidebar(sp, this.pins);
@@ -1164,13 +1259,15 @@ export default class RepoSpaces extends View {
     if (collapsed) this.closeMenu(null, false);
     const target = revealTarget(shown, this.jump, rows);
     this.keepShut = keepShutAfter(this.keepShut, target);
-    const choices = flat ? sessionsIn(items) : null;
-    const totals = flat ? sessionCounts(choices) : null;
-    const { out: lines, activeAt } = flat ? sessionRows(choices.filter(this.matchesFilter), target)
+    if (finding) this.results.sync(cx);
+    const choices = live ? sessionsIn(items) : null;
+    const totals = finding ? this.results.counts : live ? sessionCounts(choices) : null;
+    const { out: lines, activeAt } = finding ? searchRows(this.results)
+      : live ? sessionRows(choices.filter(this.matchesFilter), target)
       : collapsed ? railRows(order, byId, rows, target)
       : orderedRows(items, this, target, (x) => this.sessions.loadSaved(x, cx));
     // Loading saved rows above the active pane must not steal the user's scroll.
-    const activeId = target ?? shown?.terminal ?? active;
+    const activeId = finding ? `${activeAt}:${this.results.selected}` : target ?? shown?.terminal ?? active;
     const selected = activeAt < 0 ? null : activeId;
     const changed = selected !== viewport.revealed || (!flat && collapsed !== this.rail);
     let reveal = changed ? activeAt : -1;
@@ -1183,16 +1280,16 @@ export default class RepoSpaces extends View {
     const id = focused ? focused.replace(/^summary-/, "") : null;
     // GPUI drops focus when a result unmounts. Return it to the filter
     // unless the user moved to another view or control in the meantime.
-    if (flat && id?.startsWith("result-") && !lines.some((line) => line.id === id)) {
+    if (live && id?.startsWith("result-") && !lines.some((line) => line.id === id)) {
       viewport.lastFocus = null;
       this.resumedId = id;
       cx.timer.after(0, () => {
-        if (!this.sessionsView || sidebarLayout(this.sidebar.read()).rail || !this.focus.keyboard) return;
+        if (!this.sessionsView || this.results.active || sidebarLayout(this.sidebar.read()).rail || !this.focus.keyboard) return;
         if (this.viewFocus.is_focused() || this.focus.listed.some((key) => this.isFocused(key))) return;
         this.filterFocus.focus();
       });
     }
-    const resumed = flat && this.resumedId && choices.find((item) => item.state === "running" && resultId(item) === this.resumedId);
+    const resumed = live && this.resumedId && choices.find((item) => item.state === "running" && resultId(item) === this.resumedId);
     if (flat && !resumed) this.resumedId = null;
     if (id && id !== viewport.focusedRow) {
       const at = lines.findIndex((line) => line.id === id);
@@ -1220,6 +1317,7 @@ export default class RepoSpaces extends View {
     const wideSessions = flat && !this.compactSessions;
     const next = waitingLine(waiting, collapsed, t, (cx) => this.showNextWaiting(cx), !flat ? null : wideSessions || this.tight ? "icon" : "label");
     const picker = this.picker;
+    const searchNotice = finding && (this.results.loading || this.results.refreshing || this.results.warnings.length > 0);
     const disconnected = machineRows(offline, collapsed, t, flat ? undefined : (i) => viewport.includes(out.length + i));
     return v_flex().id("repo-spaces").size_full().min_h(0).bg(t.chrome).text_size(13)
       .on_size_change(this.sidebar.measure)
@@ -1242,7 +1340,7 @@ export default class RepoSpaces extends View {
         if (e.keystroke === "tab" || e.keystroke === "shift-tab") this.focus.keyMoved(e, cx);
       })
       .on_mouse_up("left", (_e, cx) => this.cancelDrag(cx))
-      .when(hint !== null, (el) => el.child(search(t, hint)))
+      .when(hasLights && width >= SEARCH_WIDTH, (el) => el.child(h_flex().flex_none().px(8).child(search(t, () => this.openSearch()))))
       .child(h_flex().h(collapsed ? 26 : 38).flex_none().pl(7).pr(HEADER_RIGHT).items_center().justify_between().text_color(t.muted)
         .when(collapsed, (el) => el.pl(0).pr(0).justify_center())
         .when(!collapsed, (el) => el.child(viewSwitch(() => this.sessionsView, inline, this.viewFocus, t, (sessions, cx) => this.switchView(sessions, cx))))
@@ -1255,17 +1353,20 @@ export default class RepoSpaces extends View {
             .role("button").accessibility_label("Start a session in a repo, or an empty space").tooltip("Start a session in a repo, or an empty space")
             .on_click(() => this.openStart({})).child(svg(chromeIcon("plus")).size(14)))))
       .when(!flat, (el) => el.children(next))
-      .when(wideSessions, (el) => el.child(filterTabs(() => this.sessionFilter, totals, this.filterFocus, t, this.chooseFilter)))
+      .when(wideSessions, (el) => el.child(filterTabs(this.currentFilter, totals, this.filterFocus, t, this.chooseFilter)))
       .when(flat && this.compactSessions, (el) => el.child(h_flex().flex_none().h(35).mx(8).mb(6).pb(6).items_center().justify_between()
         .border_b(1).border_color(t.border)
-        .child(filterPicker(this.sessionFilter, totals, this.filterFocus, t, picker, (option, cx, selected) => {
+        .child(filterPicker(this.currentFilter(), totals, this.filterFocus, t, picker, (option, cx, selected) => {
           if (picker !== this.picker) return;
           if (picker && option) picker.at = option.at;
           else this.picker = option;
           if (selected) this.chooseFilter(selected, cx);
           else cx.notify();
         })).children(next)))
+      .when(flat, (el) => el.child(searchField(this.results, this.query, this.queryFocused, this.compactSessions, t, this.searchKey, this.clearSearch)))
+      .when(searchNotice, (el) => el.child(searchStatus(this.results, t)))
       .child(v_flex().id(flat ? "sessions-list" : "spaces-list").flex_1().min_h(0).px(collapsed ? 0 : 8).pb(14)
+        .when(finding, (el) => el.role("list_box").accessibility_label("Session search results"))
         .overflow_y_scrollbar().mode("always").track_scroll(scroll)
         .on_size_change((_size, cx) => viewport.watch(scroll, cx))
         .on_scroll_wheel((_e, cx) => viewport.watch(scroll, cx))
@@ -1274,7 +1375,9 @@ export default class RepoSpaces extends View {
           if (over) viewport.watch(scroll, cx);
         })
         .children(out).when(!flat, (el) => el.children(disconnected))
-        .when(flat && !out.length, (el) => el.child(emptySessions(this.sessionFilter, totals, t, this.chooseFilter))))
+        .when(live && !out.length, (el) => el.child(emptySessions(this.sessionFilter, totals, t, this.chooseFilter)))
+        .when(finding && !out.length && !searchNotice, (el) => el.child(div().p(10).text_color(t.muted).child("No matches"))))
+      .when(finding && this.results.more && !this.results.loading, (el) => el.child(moreResults(t, this.moreHits)))
       .when(Boolean(resumed), (el) => el.child(resumedSession(resumed, t, this.chooseFilter)))
       .when(flat && offline.length > 0, (el) => el.child(v_flex().id("sessions-offline").mx(8).max_h(3 * ROW_HEIGHT)
         .border_t(1).border_color(t.border).overflow_y_scrollbar().children(disconnected)));

@@ -26,6 +26,7 @@
 // "Clean up N merged…" and the cleanup step list wt's prune preview,
 // checked unless skipped; Space unchecks, ⌘↵
 // sends one request for the checked ones. The lists and cursor rules are in model.js.
+// Search or run and a session hit open a separate picker with { step: "search", hit? }.
 
 import { View, div, svg, image } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input, ScrollHandle, v_virtual_list, VirtualListScrollHandle, Scrollbar } from "gpui-base";
@@ -41,6 +42,7 @@ import {
 } from "./actions.js";
 import { repoDir, dropStale, openPr, errorMessage } from "./git.js";
 import { loadStep, newHints, workbenchPath } from "./loading.js";
+import { SearchPopup } from "./finder.js";
 
 /** @import { Color, Context, Element, KeyEvent, MouseButtonEvent, MouseMoveEvent } from "gpui-kit" */
 /** @import { StartProps, KnownAgent, Step, Lists, Row, ListLine, Target, Repo, Usage, Profile } from "./model.js" */
@@ -142,9 +144,13 @@ export default class RepoStart extends View {
 
   /** @param {unknown} _props @param {Context} cx */
   init(_props, cx) {
-    /** @type {StartProps} */
+    /** @type {StartProps | {step: "search", hit?: import("./search.js").Hit}} */
     const p = props() ?? {};
     this.openingSize = overlaySize(START_SIZE);
+    if (p.step === "search") {
+      this.finder = new SearchPopup(p.hit, cx, () => this.dismiss());
+      return;
+    }
     this.open = p.open ?? [];
     this.sessions = p.sessions ?? [];
     this.busy = p.busy ?? [];
@@ -331,6 +337,7 @@ export default class RepoStart extends View {
 
   close() {
     this.closed = true;
+    this.finder?.close();
   }
 
   dismiss() {
@@ -1015,9 +1022,11 @@ export default class RepoStart extends View {
       .role("list_box").accessibility_label(this.title()).children(children);
   }
 
-  render() {
+  /** @param {Context} cx */
+  render(cx) {
     const t = /** @type {Theme} */ (theme());
     const { width, height } = overlaySize(this.openingSize);
+    if (this.finder) return this.finder.render(t, width, height, cx);
     // Below 300 px the regular columns leave less than 82 px for a profile name.
     this.gap = width < 300 ? 4 : 9;
     this.hintWidth = width / 3;

@@ -14,7 +14,7 @@ import { readyRows } from "../herdr-app/mods/repo-spaces/live.js";
 import {
   sidebarLayout, rowLanes, placeKind, factsPath, countParts, countTip, placeLabel, menuHeader, repoMenu, remoteMenu, sessionMenu, kidMenu,
   savedMenu, checkoutMenu, MENU_WIDTH, checkoutItems, menuRows, checkoutParts, gitActions, linkedWorktree, withActions,
-  paletteHint, confirmText, doneToast,
+  confirmText, doneToast,
 } from "../herdr-app/mods/repo-spaces/menus.js";
 import {
   srcRepo, gitArgv, GIT_READS, trackArgs, gitState, fetchArgs, CONFIG_ARGS, repoConfig, autoFetchDue, logPath, logLine,
@@ -70,15 +70,8 @@ function test(name, fn) {
   if (process.env.VERBOSE) console.log(`ok ${name}`);
 }
 
-test("the windowed Mac sidebar shows the palette shortcut outside the rail", () => {
-  const win = { platform: "macos", fullscreen: false };
-  assert.equal(paletteHint(win, 210, "cmd-shift-p"), "⌘⇧P");
-  assert.equal(paletteHint(win, 210, "cmd-P"), "⌘⇧P");
-  assert.equal(paletteHint(win, 159, "cmd-p"), null);
-  assert.equal(paletteHint({ ...win, fullscreen: true }, 400), null);
-});
-
-test("the desktop dialogs and Start link to the shared modules in Spaces", () => {
+test("the desktop dialogs, Start and Spaces link to their shared modules", () => {
+  assert.equal(readlinkSync(new URL("../herdr-app/mods/repo-spaces/sidebar.js", import.meta.url)), "../repo-agents/sidebar.js");
   for (const file of ["repo-start/github.js", "repo-start/branch-name.js", "repo-start/submodules.js", "repo-start/popup.js",
     "repo-finish/branch-name.js", "repo-finish/popup.js", "accounts/popup.js", "repo-confirm/popup.js", "repo-git/popup.js"]) {
     const link = new URL(`../herdr-app/mods/${file}`, import.meta.url);
@@ -821,6 +814,22 @@ test("a chip click stores the collapsed sessions and prunes gone ones only while
   assert.deepEqual([kept.length, kept[0], kept[99]], [100, "session-1", a]);
 });
 
+test("a Workbench child shows its task name and puts its settings in its detail; other children keep their names", () => {
+  const { items } = sidebar([agent("Lead", main, { status: "working" })], [
+    { address: "wb-1a2b", parent: "Lead-t0", state: "live", name: "w-1a2b", status: "working", labels: {
+      herd: "/tmp/run", name: "fix-login", role: "worker", tool: "codex", model: "gpt-5", effort: "high", depth: "1", attempt: "2",
+    } },
+    { address: "wb-short", parent: "Lead-t0", state: "live", status: "working", labels: { herd: "/tmp/run", name: "docs", role: "reviewer" } },
+    { address: "plain", parent: "Lead-t0", state: "live", name: "plain-name", status: "working", labels: { name: "not-workbench", tool: "grok" } },
+  ]);
+  const [full, short, plain] = items[0].group.places[0].entries[0].kids;
+  assert.equal(full.title, "fix-login");
+  assert.match(full.detail, /^fix-login · worker · codex · gpt-5 · high · depth 1 · attempt 2 · /);
+  assert.match(short.detail, /^docs · reviewer · /);
+  assert.equal(plain.title, "plain-name");
+  assert.doesNotMatch(plain.detail, /not-workbench|grok/);
+});
+
 test("a kept worker follows its parent in space order and uses its pane's status", () => {
   const { items, order, shown } = sidebar([
     agent("Lead", main),
@@ -1519,6 +1528,7 @@ globalThis.herdrStandIn = {
   window: () => ({ active: true, visible: true }),
   settings: () => ({ zoom: app.zoom ?? 1 }),
   layout: () => ({ id: "sidebar", size: { px: globalThis.sidebarWidth } }),
+  layoutOptions: () => ({ sidebar_button: app.sidebarButton }),
   shared: (key) => app.requests?.[key],
   setShared: (key, value) => { app.requests[key] = value; },
   spaces: () => [],
@@ -1577,9 +1587,16 @@ const host = `
   export const Button = { new: (id) => div().id(id) }, Popup = { new: (id, trigger) => div().id(id).child(trigger) };
   export const Tabs = Button, Tab = Button, RadioGroup = Button, Radio = Button, Switch = Button, TextView = null;
   export const theme = () => ({ selected: "selected", working: "gray", idle: "gray" });
-  export const keys = () => [], nextCommand = null, knownAgents = null;
+  export const keys = () => [{ section: "global", action: "app.palette", keys: "cmd-shift-p" }], nextCommand = null, knownAgents = null;
   export const Scrollbar = { vertical: (id) => div().id("bar-" + id) };
-  export const InputState = null, Input = null, v_virtual_list = null, VirtualListScrollHandle = null;
+  export const InputState = { new: () => ({
+    text: "", handlers: {}, on(event, fn) { this.handlers[event] = fn; },
+    value() { return this.text; }, set_value(text) { this.text = text; },
+    edit(text, cx) { this.text = text; this.handlers.change({}, cx); },
+    focus() { this.focused = true; }, release() { this.released = true; },
+  }) };
+  export const Input = { new: (state) => Object.assign(div(), { state }) };
+  export const v_virtual_list = null, VirtualListScrollHandle = null;
 `;
 // The view's localStorage, which Node has only behind a flag.
 const storage = new Map();
@@ -1593,7 +1610,6 @@ const { SessionHistory } = await import("../herdr-app/mods/repo-spaces/sessions.
 const { factsOf } = await import("../herdr-app/mods/repo-spaces/git-io.js");
 const { default: RepoSpaces } = await import("../herdr-app/mods/repo-spaces/main.js");
 const { default: RepoStart } = await import("../herdr-app/mods/repo-start/main.js");
-const { RowFocus } = await import("../herdr-app/mods/repo-spaces/focus.js");
 
 // The view's cx as the engine uses it; settle waits until every task, also
 // those that tasks started, has ended, and throws the first failure.
@@ -1806,12 +1822,13 @@ test("the popup starts local sessions with the installed workbench and remote ro
   ]);
 });
 
-// A sidebar view without init: no row has a focus handle yet.
+// Initialize the list without starting its background tasks.
 function panelOf(copyId = "c1") {
   const panel = new RepoSpaces();
-  panel.focus = new RowFocus({ focus() {}, is_focused: () => false });
-  panel.viewFocus = { release() { this.released = true; } };
-  panel.filterFocus = { release() { this.released = true; } };
+  panel.init({}, {
+    focus_handle: () => ({ focus() {}, is_focused: () => false, release() { this.released = true; } }),
+    timer: { every() {} }, spawn() {},
+  });
   panel.sessions = new SessionHistory(copyId);
   return panel;
 }
@@ -2275,7 +2292,7 @@ async function sessionsPanel(list, terminals, check) {
   const panel = drawPanel();
   let focused;
   const { cx, tick } = frameContext({
-    notify() {}, stop_propagation() {},
+    ...context(), stop_propagation() {},
     focus_handle: () => {
       const handle = { focus() { focused = handle; }, is_focused: () => focused === handle, release() {} };
       return handle;
@@ -2298,10 +2315,232 @@ async function sessionsPanel(list, terminals, check) {
   const click = (row) => row.click(null, cx);
   globalThis.sidebarWidth = 320;
   app.runs = [];
+  app.overlays = [];
   await withStandIn("home", () => home, () => withStandIn("spaces", () => list.map((x) => x.s), () =>
     withStandIn("panes", () => list.flatMap((x) => x.ps), () => withStandIn("terminals", () => terminals, () =>
       check({ panel, cx, draw, tick, key, click })))));
 }
+
+const mac = () => ({ platform: "macos", visible: true });
+await testAsync("Search or run opens one combined popup in either window mode without advertising the palette shortcut", () => {
+  const win = { ...mac(), titlebar: "none" };
+  return withStandIn("window", () => win, () => sessionsPanel([], [], async ({ draw, click }) => {
+    const top = new RepoSpaces();
+    // Only the list gets focus handles, timers and command listeners.
+    await withStandIn("props", () => ({ part: "top" }), () => top.init({}, {}));
+    for (const [platform, fullscreen, inHeader] of [["macos", false, false], ["macos", true, true], ["linux", false, true]]) {
+      Object.assign(win, { platform, fullscreen });
+      for (const width of [320, 160, 159]) {
+        const list = draw(width), header = top.render({});
+        assert.equal(Boolean(getRow(list, "repo-search")), !inHeader && width >= 160);
+        assert.equal(Boolean(getRow(header, "repo-search")), inHeader && width >= 160);
+        if (width < 160) continue;
+        const button = getRow(inHeader ? header : list, "repo-search");
+        assert.deepEqual(button.flat(Infinity), ["Search or run"]);
+        assert.equal(button.label, "Search or run");
+        assert.equal(typeof button.ring, "function");
+        click(button);
+        assert.deepEqual(app.overlays.splice(0), [{ mod: "repo-start", kind: "popup", width: 420, height: 440, props: { step: "search" } }]);
+        assert.deepEqual(app.runs, []);
+      }
+    }
+    top.close();
+  }));
+});
+
+await testAsync("the header keeps the window buttons clear and folds, restores or hides the sidebar", async () => {
+  const win = { ...mac(), titlebar: "none" };
+  const top = new RepoSpaces();
+  const requests = app.requests;
+  app.requests = { layout: "workbench" };
+  app.runs = [];
+  try {
+    await withStandIn("props", () => ({ part: "top" }), () => top.init({}, {}));
+    await withStandIn("window", () => win, () => {
+      const toggle = (width) => {
+        globalThis.sidebarWidth = width;
+        return getRow(top.render({}), "sheet-sidebar-toggle");
+      };
+      const press = (width, label) => {
+        const button = toggle(width);
+        assert.deepEqual([button.label, button.tip, button.pxSize], [label, label, 26]);
+        assert.deepEqual(images(button), ["sidebar"]);
+        const cx = { stop_propagation() {} };
+        button.click(null, cx);
+        return app.runs.splice(0);
+      };
+      assert.deepEqual(press(365, "Fold sidebar"), [["layout.resize", { id: "sidebar", px: 76 }]]);
+      assert.equal(toggle(76), undefined);
+      win.titlebar = "system";
+      assert.deepEqual(press(76, "Expand sidebar"), [["layout.resize", { id: "sidebar", px: 365 }]]);
+      app.sidebarButton = "hide";
+      assert.deepEqual(press(199, "Expand sidebar"), [["layout.resize", { id: "sidebar", px: 365 }]]);
+      assert.deepEqual(press(200, "Hide sidebar"), [["layout.hide", { id: "sidebar" }], ["layout.show", { id: "sheet-left-margin" }]]);
+      win.fullscreen = true;
+      assert.equal(toggle(76).label, "Expand sidebar");
+    });
+    top.close();
+  } finally {
+    app.requests = requests;
+    delete app.sidebarButton;
+  }
+});
+
+const searchHit = (key, extra = {}) => ({
+  key, id: key, name: "Test coverage", tool: "codex", profile: "codex-reserve", cwd: main,
+  time: 1, count: 2, role: "user", at: 17, excerpt: "Add test cases", ...extra,
+});
+const searchPage = (rows, more = false) => ({
+  rows, more, counts: { all: rows.length, running: 0, blocked: 0, completed: 0 },
+});
+async function searchPanel(query, check, list = []) {
+  const calls = [];
+  const exec = async (file, args) => {
+    assert.equal(file, home + "/.local/bin/workbench-search");
+    const request = JSON.parse(args[0]);
+    calls.push(request);
+    const data = request.op === "refresh" ? {} : await query(request);
+    return { code: 0, stdout: JSON.stringify(data) };
+  };
+  return withStandIn("window", mac, () => withStandIn("exec", exec, () => sessionsPanel(list, [], (panel) => {
+    const { draw, click } = panel;
+    assert.equal(getRow(draw(), "session-search"), undefined);
+    click(getRow(draw(), "view-sessions"));
+    const input = getRow(draw(), "session-query")?.state;
+    assert.ok(input);
+    return check({ ...panel, input, calls, results: () => getRow(draw(), "sessions-list") });
+  })));
+}
+
+await testAsync("Sessions searches below either status control after a paste and restores the live scroll and filter", () => {
+  const list = Array.from({ length: 40 }, (_, i) => agent("Live " + i, main, { status: "working" }));
+  const live = searchHit("live", { state: "running", terminal: "Live 0-t0", role: "assistant", excerpt: "I added tests" });
+  const saved = searchHit("saved");
+  const query = ({ state }) => ({ rows: state ? [live] : [saved, live], counts: { all: 2, running: 1, blocked: 0, completed: 0 } });
+  return searchPanel(query, async ({ draw, cx, click, key, input, calls, results }) => {
+    for (const [width, id] of [[200, "session-picker"], [320, "session-filters"]]) {
+      const tree = draw(width), rendered = [...nodes(tree)];
+      assert.ok(rendered.indexOf(getRow(tree, id)) < rendered.indexOf(getRow(tree, "session-query")));
+      assert.ok(rendered.indexOf(getRow(tree, "session-query")) < rendered.indexOf(getRow(tree, "sessions-list")));
+      assert.equal(getRow(tree, "session-query").label, "Search sessions");
+    }
+    click(getRow(draw(), "filter-running"));
+    const liveList = results(), stale = liveList.kids[0];
+    liveList.scroll.y = 24 * 48;
+    delete liveList.scroll.at;
+    input.edit("   ", cx);
+    await cx.settle();
+    assert.deepEqual(calls, []);
+    const pasted = 'tool:codex "test cases" ✓';
+    input.edit(pasted, cx);
+    click(stale);
+    assert.match(draw().flat(Infinity).join(" "), /Searching/);
+    await cx.settle();
+    assert.equal(calls[0].q, pasted);
+    assert.equal(calls[0].state, "running");
+    assert.deepEqual(getRow(draw(), "filter-all").flat(Infinity), ["All", "2"]);
+    assert.equal(results().kids.length, 1);
+    assert.match(results().kids[0].label, /Assistant.*I added tests/);
+    assert.notEqual(results().scroll, liveList.scroll);
+    key(getRow(draw(), "session-filters"), "right");
+    key(getRow(draw(), "session-filters"), "right");
+    await cx.settle();
+    assert.equal(calls.at(-1).state, undefined);
+    assert.equal(results().kids.length, 2);
+    const hit = results().kids[0];
+    for (const detail of ["You", "Add test cases", "codex-reserve", "atlas", "2 matches", "Saved"]) assert.ok(hit.label.includes(detail), detail);
+    assert.deepEqual(app.runs, []);
+    assert.deepEqual(app.overlays, []);
+    const oldSort = getRow(draw(), "search-sort"), beforeClear = calls.length;
+    click(getRow(draw(200), "clear-search"));
+    click(oldSort);
+    await cx.settle();
+    assert.equal(calls.length, beforeClear, "a queued sort cannot restart a cleared query");
+    assert.equal(input.value(), "");
+    assert.equal(getRow(draw(320), "filter-running").selected, true);
+    assert.equal(results().scroll, liveList.scroll);
+    assert.equal(results().scroll.y, 24 * 48);
+    assert.equal(results().scroll.at, undefined);
+    assert.equal(results().kids.length, 40);
+    click(hit);
+    assert.deepEqual(app.overlays, []);
+  }, list);
+});
+
+await testAsync("inline search pages and sorts by identity, then opens the selected transcript without focusing or resuming", () => {
+  const hits = Array.from({ length: 36 }, (_, i) => searchHit(String(i), { role: i ? "assistant" : "user", time: i }));
+  return searchPanel(({ offset, limit, sort }) => {
+    const ordered = sort === "best" ? [hits[0], ...hits.slice(1).reverse()] : hits.slice().reverse();
+    return searchPage(ordered.slice(offset, offset + limit), offset + limit < hits.length);
+  }, async ({ panel, draw, cx, click, key, input, calls, results }) => {
+    input.edit("test", cx);
+    await cx.settle();
+    assert.equal(results().kids.length, 30);
+    assert.ok(results().kids[0].highlight);
+    assert.equal(results().kids[29].length, 0, "offscreen rows keep a placeholder");
+    key(getRow(draw(), "session-search"), "down");
+    assert.equal(results().scroll.at, 1);
+    assert.ok(results().kids[1].highlight);
+    assert.match(getRow(draw(), "search-sort").label, /Best match/);
+    click(getRow(draw(), "search-sort"));
+    await cx.settle();
+    assert.equal(calls.at(-1).sort, "recent");
+    assert.ok(results().kids[0].highlight);
+    click(getRow(draw(), "search-more"));
+    await cx.settle();
+    assert.equal(calls.at(-1).offset, 30);
+    assert.equal(results().kids.length, 36);
+    assert.equal(getRow(draw(), "search-more"), undefined);
+    click(getRow(draw(), "repo-search"));
+    assert.deepEqual(app.overlays.pop().props, { step: "search" });
+    assert.equal(input.value(), "test");
+    assert.ok(results().kids[0].highlight);
+    input.handlers.submit({}, cx);
+    const props = app.overlays.pop().props;
+    assert.equal(props.step, "search");
+    assert.deepEqual(props.hit, { ...hits[35], key: '["","35"]', machine: "", sourceKey: "35", process: undefined });
+    panel.focusCommand();
+    assert.equal(input.focused, true);
+    assert.ok(results().kids[0].highlight);
+    click(results().kids[1]);
+    assert.equal(app.overlays.pop().props.hit.sourceKey, "34");
+    assert.ok(results().kids[1].highlight);
+    assert.deepEqual(app.runs, []);
+    key(getRow(draw(), "session-search"), "escape");
+    assert.equal(input.value(), "");
+    assert.ok(getRow(draw(), "sessions-empty"));
+    input.edit("test", cx);
+    await cx.settle();
+    const scroll = results().scroll;
+    delete scroll.at;
+    input.edit("tests", cx);
+    await cx.settle();
+    assert.equal(results().scroll.at, 0, "reveal the first match even when a new query returns the same first row");
+  });
+});
+
+await testAsync("search reports unavailable and empty history, retries, and ignores stale rows while typing", () => {
+  let failed = true;
+  return searchPanel(({ q }) => failed ? { error: "History unavailable" } : searchPage(q === "test" ? [searchHit("one")] : []),
+    async ({ draw, cx, click, input, results }) => {
+      input.edit("test", cx);
+      await cx.settle();
+      assert.match(draw().flat(Infinity).join(" "), /History unavailable/);
+      failed = false;
+      click(getRow(draw(), "search-retry"));
+      await cx.settle();
+      const old = results().kids[0];
+      input.edit("missing", cx);
+      click(old);
+      input.handlers.submit({}, cx);
+      await cx.settle();
+      assert.deepEqual(app.overlays, []);
+      assert.match(draw().flat(Infinity).join(" "), /No matches/);
+      await withStandIn("machines", () => [{ name: "studio", layout: "unavailable" }], async () => {
+        assert.match(draw().flat(Infinity).join(" "), /studio.*offline/i);
+      });
+    });
+});
 
 await testAsync("Sessions shows two-line results across folds and opens the exact pane or child preview", async () => {
   const lead = agent("Lead", main, { active: true, status: "working" });
@@ -2744,7 +2983,7 @@ await testAsync("R6 shows the folded count's totals, paths and priority order, t
   key(menu(), "escape");
   assert.equal(focused(), id);
   assert.equal(menu(), undefined);
-  assert.deepEqual([app.runs, [...storage], panel.jump, panel.folded.has(group.key)], [[], before, undefined, true]);
+  assert.deepEqual([app.runs, [...storage], panel.jump, panel.folded.has(group.key)], [[], before, null, true]);
   assert.equal(getRow(draw(), group.id).fillColor, "selected");
   getRow(draw(), group.id).click(null, cx);
   const chip = getRow(draw(), `summary-${primary.id}`);

@@ -55,11 +55,13 @@ set -euo pipefail
 tool="${0##*/}"
 case "$tool:$WRITE_TEST" in
   cargo:build-fail) exit 99 ;;
-  cargo:no-renderer | cargo:no-picker)
+  cargo:no-renderer | cargo:no-picker | cargo:no-search)
     mkdir -p target/release
-    if [[ "$WRITE_TEST" == no-picker ]]; then exe=workbench-render; else exe=workbench; fi
-    touch "target/release/$exe"
-    chmod +x "target/release/$exe"
+    for exe in no-picker:workbench no-renderer:workbench-render no-search:workbench-search; do
+      [[ "${exe%:*}" != "$WRITE_TEST" ]] || continue
+      touch "target/release/${exe#*:}"
+      chmod +x "target/release/${exe#*:}"
+    done
     exit 0
     ;;
   cargo:*) [[ -z ${CARGO_BUILD_TARGET-} ]] || exit 98; umask 022 ;;
@@ -161,7 +163,7 @@ check_desktop() {
   for file in AGENTS.local.md mods/repo-notes/stickies.js mods/repo-spaces/icons/activity.svg \
     mods/{accounts,repo-agents,repo-confirm,repo-finish,repo-git,repo-spaces,repo-start}/popup.js \
     mods/repo-agents/{focus,live,place,status}.js mods/repo-finish/branch-name.js mods/repo-start/{branch-name,github,submodules}.js \
-    mods/{repo-agents,repo-notes,repo-spaces,vitals}/layout.js mods/repo-spaces/{git-reads,outline,viewport}.js mods/repo-start/loading.js; do
+    mods/{repo-agents,repo-notes,repo-spaces,vitals}/layout.js mods/repo-spaces/{git-reads,outline,search,sidebar,viewport}.js mods/repo-start/{finder,loading,place,search}.js; do
     [[ -f "$app/$file" && ! -L "$app/$file" && ! -e "$app/$file.bak" ]] || fail "missing, linked or replaced $file"
     cmp "$fixture/herdr-app/$file" "$app/$file" || fail "unexpected contents of $file"
   done
@@ -177,6 +179,7 @@ grep -Fq "merge codex/config.toml into $reserve/config.toml" "$log" || fail 'dry
 grep -Fq "$reserve/hooks.json" "$log" || fail 'dry run omitted reserve links'
 grep -Fq "$installed_bin/workbench" "$log" || fail 'dry run omitted workbench'
 grep -Fq "$installed_bin/workbench-render" "$log" || fail 'dry run omitted workbench-render'
+grep -Fq "$installed_bin/workbench-search" "$log" || fail 'dry run omitted workbench-search'
 grep -Fq 'workbench-recovery.py' "$log" || fail 'dry run omitted session recovery'
 [[ ! -e "$agents" ]] || fail 'dry run created LaunchAgents'
 if [[ "$(uname -s)" == Darwin ]]; then
@@ -215,14 +218,14 @@ ln -sf "$installed_bin/cs-agy.py" "$installed_bin/cs-discovery.zsh"
 apply build-fail -n || fail 'upgrade dry run failed'
 [[ ! -e "$state/workbench" && ! -e "$cache/cs/.workbench-stamps" && ! -e "$cache/cs-limits/.workbench-limits" ]] ||
   fail 'upgrade dry run migrated Workbench data'
-for failure in build-fail no-renderer no-picker; do
+for failure in build-fail no-renderer no-picker no-search; do
   if apply "$failure"; then fail "ignored Workbench failure ($failure)"; fi
   [[ ! -e "$primary" && ! -e "$fixture_home/.agents" && ! -e "$state/workbench" &&
     ! -e "$cache/cs/.workbench-stamps" && ! -e "$cache/cs-limits/.workbench-limits" &&
     "$(< "$installed_bin/workbench")" == 'old picker' && "$(< "$installed_bin/workbench-render")" == 'old renderer' ]] ||
     fail "Workbench failure changed the previous installation ($failure)"
   if [[ "$failure" != build-fail ]]; then
-    grep -Fq 'missing executable' "$log" || fail "did not check for both executables ($failure)"
+    grep -Fq 'missing executable' "$log" || fail "did not check for each executable ($failure)"
     rm -r "$fixture_cli/target"
   fi
 done
@@ -244,8 +247,8 @@ unlink "$fixture/herdr-app/mods/repo-start/outside.js"
 fixture_home="$fresh" state="" cache="" apply normal || fail 'fresh install failed'
 check_desktop "$fresh"
 [[ ! -e "$fresh/.local/state/workbench" && ! -e "$fresh/.cache/workbench-limits" &&
-  ! -e "$fresh/.local/bin/workbench.bak" && -x "$fresh/.local/bin/workbench-render" ]] ||
-  fail 'fresh install created migration data or missed the renderer'
+  ! -e "$fresh/.local/bin/workbench.bak" && -x "$fresh/.local/bin/workbench-render" && -x "$fresh/.local/bin/workbench-search" ]] ||
+  fail 'fresh install created migration data or missed the renderer or search'
 HOME="$fresh" XDG_CACHE_HOME="" XDG_STATE_HOME="" env -u WORKBENCH_HELPERS -u WORKBENCH_CD_FILE \
   "$fresh/.local/bin/workbench" --list repos || fail 'fresh picker could not use the installed helpers'
 
@@ -268,6 +271,7 @@ else
 fi
 check_desktop "$fixture_home"
 cmp "$cli/target/release/workbench-render" "$installed_bin/workbench-render" || fail 'release renderer was not installed'
+cmp "$cli/target/release/workbench-search" "$installed_bin/workbench-search" || fail 'release search was not installed'
 [[ -x "$installed_bin/workbench-render" && ! -L "$installed_bin/workbench-render" &&
   "$(< "$installed_bin/workbench-render.bak")" == 'old renderer' ]] || fail 'missing executable or backup'
 cmp "$repo/herdr/agent-detection/agy.toml" "$herdr/agent-detection/agy.toml" || fail 'agy detection was not installed'
@@ -364,7 +368,7 @@ cmp "$tmp/logs/custom-cs" "$installed_bin/cs" || fail 'installer replaced a cust
 [[ "$(state "$reserve/config.toml")" == "$initial_reserve" && -z "$(find "$reserve" -name '*.bak*')" ]] ||
   fail 'first rerun changed reserve settings or backed up a correct link'
 
-for revision in 5ca347f8d84e48fd1971402b1b201816dd78587a 59c9cf29c83fff3fbc2ead18b91a1f79bc0bb9b0 63e23eb779213542102a5c68ca6f2aeb6491b2f9 c865ba23ddee3f9219534884eaf50c678ff7c1f9; do
+for revision in b951399 5ca347f8d84e48fd1971402b1b201816dd78587a 59c9cf29c83fff3fbc2ead18b91a1f79bc0bb9b0 63e23eb779213542102a5c68ca6f2aeb6491b2f9 c865ba23ddee3f9219534884eaf50c678ff7c1f9; do
   legacy="$revision:skills/my-skills/workbench"
   git -C "$repo" cat-file -e "$legacy" 2> /dev/null || continue
   rm -r "$skills/workbench"
@@ -480,7 +484,7 @@ cat > "$tmp/logs/main.json" << 'JSON'
     {"id":"spaces","terminal_padding":[6,18],"content":{"mod":"sheet-side","props":{"part":"spaces"}}},
     {"id":"agents","content":{"mod":"sheet-side","props":{"part":"agents"}}},
     {"id":"spaces","content":{"mod":"other"}},
-    {"id":"sidebar","children":[{"id":"sidebar-footer","content":{"mod":"sheet-side","props":{"part":"foot"}}}]}
+    {"id":"sidebar","children":[{"id":"sidebar-top","type":"block","size":{"px":46},"content":{"mod":"sheet-side","props":{"part":"top"}}},{"id":"sidebar-footer","content":{"mod":"sheet-side","props":{"part":"foot"}}}]}
   ],
   "children": [
     {"id":"tabs","type":"block","size":{"px":46},"window_drag":true,"content":{"mod":"sheet-tabs"}},
@@ -498,7 +502,8 @@ cp "$tmp/logs/main.json" "$layouts/main.json"
 apply normal || fail "the layout did not render"
 jq -e '
   [.panels[].content] == [{"mod": "repo-spaces"}, {"mod": "repo-agents"}, {"mod": "other"}, null] and
-  [.panels[3].children[] | [.id, .content.mod]] == [["vitals", "vitals"], ["sidebar-footer", "sheet-side"]] and
+  [.panels[3].children[] | [.id, .content.mod, .content.props.part]] ==
+    [["sidebar-top", "repo-spaces", "top"], ["vitals", "vitals", null], ["sidebar-footer", "sheet-side", "foot"]] and
   .terminal_padding == [4, 4] and .panels[0].terminal_padding == [4, 4] and
   (.children[0] | .id == "workbench-tabs" and .type == "row" and .resizable == false and .size.px == 46 and
     (.children[0] | .id == "tabs" and .window_drag and .content.mod == "sheet-tabs" and .content.props.workbench and .size.weight == 1) and
@@ -517,7 +522,7 @@ apply normal || fail 'install with an existing workbench layout failed'
 cmp "$layouts/workbench.json" "$tmp/logs/workbench.json" || fail 'repeat install changed the workbench layout'
 [[ "$(state "$layouts/workbench.json")" == "$installed_layout" ]] || fail 'repeat install replaced the workbench layout'
 for change in '.panels[0].content.mod = "spaces"' 'del(.panels[1])' '.panels += [.panels[1]]' '.panels[1].content.mod = "agents"' \
-  'del(.panels[3])' '.children[0].content.mod = "tabs"' '.children += [.children[0]]' \
+  'del(.panels[3])' 'del(.panels[3].children[0])' '.panels[3].children[0].content.mod = "top"' '.children[0].content.mod = "tabs"' '.children += [.children[0]]' \
   '.children[1].children[0].type = "row"' 'del(.children[1].children[0].children[1])' '.children += [{"id":"notes"}]' \
   'del(.children[2])' '.children[2].content.tab = "inactive"' '.children += [.children[2]]' \
   '.children[2].floating += [{"id":"stickies"}]' '.children += [{"id":"vitals"}]' '., .'; do
@@ -806,7 +811,7 @@ enabled = true
 TOML
 cp "$tmp/scripts/original" "$live"
 chmod 640 "$live"
-printf '%s\n' '{"cleanupPeriodDays":5,"local":true}' > "$fixture_home/.claude/settings.json"
+printf '%s\n' '{"cleanupPeriodDays":5,"local":true,"modelSettings":{"claude-fable-5-2":1,"claude-opus-5-5":1,"claude-sonnet-5-5":1,"mine":1}}' > "$fixture_home/.claude/settings.json"
 printf '%s\n' 'local = true' '[permission]' 'deny = ["retired"]' > "$fixture_home/.grok/config.toml"
 apply normal || fail 'settings merge failed'
 yq -p toml -o json '.' "$live" | jq -e --arg path "$fixture_home/managed/SKILL.md" '
@@ -815,7 +820,7 @@ yq -p toml -o json '.' "$live" | jq -e --arg path "$fixture_home/managed/SKILL.m
   .skills.config == [{name:"managed*",enabled:true,extra:"keep"},{path:"managed",enabled:true},
     {name:"managed",enabled:false},{path:$path,enabled:false}]
 ' > /dev/null || fail 'Codex kept a retired key, or did not keep exact, ordered personal selectors before managed selectors'
-jq -e '. == {managed:true,local:true}' "$fixture_home/.claude/settings.json" > /dev/null || fail 'Claude drop changed'
+jq -e '. == {managed:true,local:true,modelSettings:{mine:1}}' "$fixture_home/.claude/settings.json" > /dev/null || fail 'Claude drop changed'
 yq -p toml -o json '.' "$fixture_home/.grok/config.toml" | jq -e '
   .managed and .local and (.permission | has("deny") | not)
 ' > /dev/null || fail 'Grok drop changed'

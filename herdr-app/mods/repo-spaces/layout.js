@@ -1,6 +1,7 @@
-// Spaces and the rail use single lines. Sessions uses two lines per result.
+// Spaces and the rail use single lines. Search adds an excerpt to a session.
 export const ROW_HEIGHT = 26;
 export const SESSION_HEIGHT = 48;
+export const HIT_HEIGHT = 64;
 
 /** @param {number} width */
 export const railed = (width) => width < 200;

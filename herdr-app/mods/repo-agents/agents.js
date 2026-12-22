@@ -271,11 +271,11 @@ export class AgentList {
    * @param {string | null} shown
    * @param {AgentInfo} pinned
    */
-  subRow(t, parent, { terminal: k, pane, title: name, status, lines }, shown, pinned) {
+  subRow(t, parent, { terminal: k, pane, title: name, workbench, status, lines }, shown, pinned) {
     const id = rowId(k.address, parent);
     const { app, ageText, reason } = this.report(k.address, status, !pane);
     const where = pane?.cwd || k.cwd || this.paths.get(parent) || this.places.get(parent)?.label;
-    const tip = [name, pane?.program?.name || app, machine(k.address), where, pane?.branch, stateDetail(status, ageText, reason)].filter(Boolean).join(" · ");
+    const tip = [name, workbench, pane?.program?.name || app, machine(k.address), where, pane?.branch, stateDetail(status, ageText, reason)].filter(Boolean).join(" · ");
     const show = () => run(pane ? "pane.focus" : "terminal.peek", { terminal: k.address });
     // As in Spaces, limit the visible tree lines so the state and pin always fit.
     const row = h_flex().id(id).h(26).pl(11 - RING).pr(2 - RING).gap(5).rounded(7).flex_none().items_center().text_size(11.5)

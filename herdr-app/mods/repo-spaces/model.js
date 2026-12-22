@@ -12,7 +12,7 @@ export { clean };
 /** @typedef {{terminal: string, pane: string, tab: string, space: string, title: string, cwd: string, program: Program, status: Status | null, selected: boolean, detail?: string, session?: SessionReport}} LiveRow */
 /** @typedef {LiveRow & {key: string, branch: string, root: string}} Session */
 /** @typedef {Session & {id: string, kids: Kid[], kidStatus: Status | null, place?: never}} Entry */
-/** @typedef {LiveRow & {depth: number, lines: string[], machine: string, place?: Location, key?: never, id?: never, kids?: never}} Kid */
+/** @typedef {LiveRow & {depth: number, lines: string[], machine: string, workbench: string | null, place?: Location, key?: never, id?: never, kids?: never}} Kid */
 /** @typedef {Entry | Kid} Row */
 /** @typedef {Summary & {id: string, key: string, label: string, path: string, selected: boolean}} Container */
 /** @typedef {Container & {name: string, places: Place[]}} Group */
@@ -51,11 +51,11 @@ export function counts(kids) {
 }
 
 /** @param {Helper} child @param {Map<string, string>} spaceOf @returns {Kid} */
-function kidRow({ terminal: k, pane, title, status, lines }, spaceOf) {
+function kidRow({ terminal: k, pane, title, workbench, status, lines }, spaceOf) {
   return {
     terminal: k.address, pane: pane?.pane ?? null, tab: pane?.tab ?? null, space: pane ? spaceOf.get(pane.tab) ?? null : null,
     cwd: pane?.cwd || k.cwd, machine: k.machine,
-    title, status, program: pane?.program ?? k.program ?? null, depth: lines.length - 1, selected: false, lines,
+    title, workbench, status, program: pane?.program ?? k.program ?? null, depth: lines.length - 1, selected: false, lines,
   };
 }
 
@@ -179,7 +179,8 @@ export function build(sp, ps, ts, home, saved = [], pins = [], agents = []) {
     const branch = "branch" in row ? row.branch : pane?.branch;
     const where = [row.place?.machine ?? space.machine, row.cwd || (row.place ? row.place.path : parent.cwd || space.name), branch];
     const tool = row.program?.name || pane?.app || app;
-    row.detail = [row.title, tool, ...where, stateDetail(row.status, ageText, reason)].filter(Boolean).join(" · ");
+    const workbench = "workbench" in row ? row.workbench : null;
+    row.detail = [row.title, workbench, tool, ...where, stateDetail(row.status, ageText, reason)].filter(Boolean).join(" · ");
     const state = sessionState(row, terminal);
     if (!state) return;
     if (row.place?.path && at.repo) noteRepo(at.repo, at.name);

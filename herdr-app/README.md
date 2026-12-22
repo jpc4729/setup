@@ -64,13 +64,13 @@ To add a Claude Code or Codex account, select the connect row under the tool. St
 ## Change Workbench
 
 - The [installer](../install.sh) rebuilds Workbench from Herdr’s `main` layout. Save a copy of any local edits to `workbench.json` first. A successful rebuild can replace them without a backup. It needs Spaces, Agents, the sidebar footer, the tab bar, the active terminal and the Files and Changes panel. If rendering fails, the last good layout stays in place.
-- Herdr Core (`hc`) runs terminals and agents. This repo supplies [worker templates](../herdr-core/templates/). The [Workbench CLI](workbench-cli/README.md) discovers and launches sessions.
+- Herdr Core (`hc`) runs terminals and agents. This repo supplies [worker templates](../herdr-core/templates/). The [Workbench CLI](workbench-cli/README.md) discovers and launches sessions. The [search helper](workbench-cli/src/bin/workbench-search/) builds a private index on each machine. The [sidebar and popup](mods/repo-spaces/search.js) share the search code and keep separate queries.
 - The desktop [mods](mods/) provide the interface. [Spaces](mods/repo-spaces/) owns Git operations and shares sidebar and Git helpers through source links. The installer puts a regular file in each mod that uses one.
 - The [Git scheduler](mods/repo-spaces/git-reads.js) limits background scans. The [Start loader](mods/repo-start/loading.js) shares display hints between popups. Spaces checks current state before a Git operation.
-- [Layout helpers](mods/repo-spaces/layout.js) define the 200 px rail threshold and the row heights for Spaces (26 px) and Sessions (48 px). The [sidebar](mods/repo-spaces/outline.js) orders all rows before it draws the [visible range](mods/repo-spaces/viewport.js). Keep a keyboard target for each selectable row, including rows outside that range.
+- [Layout helpers](mods/repo-spaces/layout.js) define the 200 px rail threshold and the row heights for Spaces (26 px), live sessions (48 px) and search results (64 px). The [sidebar](mods/repo-spaces/outline.js) orders all rows before it draws the [visible range](mods/repo-spaces/viewport.js). Keep a keyboard target for each selectable row, including rows outside that range.
 - Herdr rewrites `AGENTS.md` on launch. [AGENTS.local.md](AGENTS.local.md) directs agents to this source.
 
-Check the [test requirements](../docs/install.md#requirements), including Node.js with `registerHooks`. From the setup checkout, run these checks for the mods, session recovery, TUI plugin and installer. See [the picker tests](workbench-cli/README.md#test-and-record-the-picker) for the CLI. Run `herdr-app check` on a copy of a mod because it writes type files.
+Check the [test requirements](../docs/install.md#requirements), including Node.js with `registerHooks`. From the setup checkout, run these checks for the mods, session search, session recovery, TUI plugin and installer. See [the picker tests](workbench-cli/README.md#test-and-record-the-picker) for the CLI. Run `herdr-app check` on a copy of a mod because it writes type files.
 
 ```sh
 bash -ec 'for test in tests/herdr-app-*.mjs; do node "$test"; done'

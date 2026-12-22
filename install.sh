@@ -42,7 +42,7 @@ merged="claude/settings.json codex/config.toml grok/config.toml"
 
 # Delete retired settings. A user hook can share a matcher with a retired hook.
 claude_drop='del(.advisorModel, .cleanupPeriodDays, .env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, .env.CLAUDE_CODE_PLUGIN_DIRS,
-    .modelSettings."claude-fable-5-1", .permissions.allow, .permissions.ask, .permissions.deny)
+    .modelSettings["claude-fable-5-1", "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5"], .permissions.allow, .permissions.ask, .permissions.deny)
   | if .hooks then
     .hooks |= with_entries(
       .value |= map(
@@ -385,11 +385,11 @@ for helper in "${helpers[@]}"; do
   fi
 done
 if [[ -n "$dry" ]]; then
-  echo "build and install $HOME/.local/bin/workbench and $HOME/.local/bin/workbench-render"
+  echo "build and install $HOME/.local/bin/workbench, $HOME/.local/bin/workbench-render and $HOME/.local/bin/workbench-search"
 else
   (cd "$cli" && PATH="$PATH${CARGO_HOME:+:$CARGO_HOME/bin}:$HOME/.cargo/bin:$HOME/.local/share/cargo/bin" env -u CARGO_BUILD_TARGET cargo build --locked --release --quiet --target-dir target)
   release="$cli/target/release"
-  for exe in "$release"/{workbench,workbench-render}; do
+  for exe in "$release"/{workbench,workbench-render,workbench-search}; do
     if [[ ! -f "$exe" || -L "$exe" || ! -x "$exe" ]]; then
       echo "install.sh: missing executable $exe" >&2
       exit 1
@@ -639,7 +639,7 @@ install_workbench() (
   fi
 
   rsync -a ${dry:+"$dry"} --checksum --backup --suffix=.bak \
-    "${helpers[@]}" ${release:+"$release/workbench-render" "$release/workbench"} "$dir/"
+    "${helpers[@]}" ${release:+"$release/workbench-render" "$release/workbench-search" "$release/workbench"} "$dir/"
   if [[ -z "$dry" ]]; then
     [[ "$replace" == false ]] || trap restore_picker EXIT
     migrate pins "$state/cs" "$state/workbench" "$state/cs/pins"
@@ -732,7 +732,7 @@ fi
 # Herdr loads imports from each mod's own folder. macOS rsync cannot
 # follow source links and check their contents with --checksum together.
 install_desktop() {
-  local app="$repo/herdr-app" dest="$HOME/.config/herdr-app" mod file source
+  local app="$repo/herdr-app" dest="$HOME/.config/herdr-app" mod file source target
   local options=(-a ${dry:+"$dry"} --checksum --no-links --backup --suffix=.bak --exclude .DS_Store)
   local shared
   rsync "${options[@]}" "$app/AGENTS.local.md" "$app/mods" "$dest/"
@@ -741,8 +741,9 @@ install_desktop() {
     shared=()
     for file in "$mod"/*.js; do
       [[ -L "$file" ]] || continue
-      source="$app/mods/repo-spaces/${file##*/}"
-      [[ "$(readlink "$file")" == "../repo-spaces/${file##*/}" && ! -L "${source%/*}" && -f "$source" && ! -L "$source" ]] ||
+      target="$(readlink "$file")"
+      source="$app/mods/${target#../}"
+      [[ ("$target" == "../repo-spaces/${file##*/}" || "$target" == "../repo-agents/${file##*/}") && ! -L "${source%/*}" && -f "$source" && ! -L "$source" ]] ||
         workbench_error "invalid shared module $file"
       shared+=("$source")
     done
@@ -762,6 +763,7 @@ elif [[ -f "$herdr_main" ]]; then
   if jq -se '
     def node($id): .. | objects | select(.id == $id);
     def part($id): node($id) | select(.content.mod? == "sheet-side" and .content.props.part? == $id);
+    def top: node("sidebar-top") | select(.type == "block" and .content.mod? == "sheet-side" and .content.props.part? == "top");
     def side: .. | objects | select(.children | type == "array") | select(any(.children[]; .id? == "sidebar-footer"));
     def tabs: node("tabs") | select(.type == "block" and .content.mod? == "sheet-tabs" and .size);
     def terminal: recurse(.children[]?) | select(.id == "main" and .type == "block" and .content.tab? == "active");
@@ -771,6 +773,7 @@ elif [[ -f "$herdr_main" ]]; then
     def invalid($why): error("herdr-app main.json " + $why + ": update install.sh");
     if length != 1 then invalid("needs one layout") else .[0] end
     | if [part("spaces")] | length != 1 then invalid("needs one sheet-side spaces block")
+    elif ([node("sidebar-top")] | length != 1) or ([top] | length != 1) then invalid("needs one sheet-side sidebar-top block")
     elif [part("agents")] | length != 1 then invalid("needs one sheet-side agents block")
     elif ([node("sidebar-footer")] | length != 1) or ([side] | length != 1) then invalid("needs one sidebar-footer in a children array")
     elif [tabs] | length != 1 then invalid("needs one sheet-tabs block")
@@ -779,6 +782,7 @@ elif [[ -f "$herdr_main" ]]; then
     elif [node("workbench-tabs"), node("repo-tools"), node("notes"), node("vitals"), node("stickies")] | length != 0 then invalid("already uses a Workbench id")
     else
       (part("spaces") | .content) = {mod: "repo-spaces"}
+      | (top | .content.mod) = "repo-spaces"
       | (part("agents") | .content) = {mod: "repo-agents"}
       | (side | .children) |= map(if .id? == "sidebar-footer" then {id: "vitals", type: "block", size: {px: 26}, content: {mod: "vitals"}}, . else . end)
       # Give the tab bar its own saved panel choices. The stock layout has no Notes.
@@ -821,10 +825,21 @@ known_skill() (
     [[ ! -L "$file" ]] || return 1
   done
   if [[ "$1" == workbench && ${#files[@]} == 12 ]]; then
-    # Workbench c865ba2 includes six references.
+    # Workbench c865ba2 and b951399 include six references.
     for file in references/*; do
       [[ -f "$file" ]] || return 1
     done
+    shasum -a 256 -c - > /dev/null 2>&1 << 'HASHES' && return 0
+ee9e643b58be414885713f94083cc0fe3dd9f57d080661ca41a8f98cc10c703d  SKILL.md
+3ea119c1402a1e094ba209d689ddc075ba419ffc3d6f69ef082766c74d088909  agents/openai.yaml
+0aa183acdbab123687457fffbf402bb7b89908bd3674a5ca6745855e112e5bf0  references/depth-1.md
+89a97973e3c5554cc34a67263165e24a933461c51987123150987c277b8ea59f  references/handoff.md
+53a80627eb3639eac1073f751f60c0d995440151def169a6cc6a8088823ea622  references/limits.md
+11f43a3d90d8e2ca1c664e38747d17f51ba1b65031a2817185360cc712602734  references/recovery.md
+1d188752bdc2004f9f7416a7332c11446baa2469c98c4cf5d58af9e244aab326  references/send-mode.md
+cc2e9880ece23116324e28079e39e84576ebff178b4a2b7f446b8a717a5f478f  references/start-options.md
+392553d3da9414a9d67bf77730e0e38ca7fdab1350841ba5d482b0ee9306c4f6  scripts/herd.py
+HASHES
     shasum -a 256 -c - > /dev/null 2>&1 << 'HASHES'
 605b8c338ad896100bbacf213e212ea673b063cf88cd7d3e7838205233301ba4  SKILL.md
 3ea119c1402a1e094ba209d689ddc075ba419ffc3d6f69ef082766c74d088909  agents/openai.yaml

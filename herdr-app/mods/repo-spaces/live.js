@@ -1,6 +1,6 @@
 /** @import { AgentInfo, PaneInfo, Program, SpaceInfo, Status, TerminalSelectionState } from "herdr" */
 /** @typedef {TerminalSelectionState & {address: string, parent?: string, keep?: boolean, state: string, status?: string, labels?: Record<string, string>, name?: string, title?: string, template?: string, cwd?: string, machine?: string, program?: Program, foreground?: {pid?: number, argv?: string[], name?: string}, report?: {state?: string, app?: string, kind?: string}}} Terminal */
-/** @typedef {{terminal: Terminal, pane: PaneInfo | null, title: string, status: Status | null, lines: string[]}} Helper */
+/** @typedef {{terminal: Terminal, pane: PaneInfo | null, title: string, workbench: string | null, status: Status | null, lines: string[]}} Helper */
 
 const STATE = { blocked: "Needs you", done: "Done", working: "Working", idle: "Idle" };
 /** @param {Status | null} status */
@@ -103,6 +103,18 @@ function kidStatus(k, pane) {
   return k.status === "blocked" || k.status === "working" || k.status === "idle" ? k.status : null;
 }
 
+// herd.py labels each Workbench worker's terminal with its run folder (`herd`),
+// task name and settings. Other terminals keep their own names.
+/** @param {Record<string, string> | undefined} labels */
+const workbenchLabels = (labels) => labels?.herd ? labels : null;
+
+// One tooltip part, such as "reviewer · claude · opus · high · depth 2 · attempt 2".
+/** @param {Record<string, string>} labels */
+function workbenchSettings({ role, tool, model, effort, depth, attempt }) {
+  const parts = [role, tool, model, effort, depth && `depth ${depth}`, attempt && `attempt ${attempt}`];
+  return parts.filter(Boolean).join(" · ") || null;
+}
+
 // Only hide a kept terminal if a visible session reaches it through live children.
 /** @param {string[]} addresses @param {Terminal[]} terminals @param {Map<string, PaneInfo>} paneOf */
 export function liveTree(addresses, terminals, paneOf) {
@@ -146,8 +158,10 @@ export function liveTree(addresses, terminals, paneOf) {
     while (stack.length) {
       const { k, lead, last } = stack.pop();
       const pane = paneOf.get(k.address);
-      const title = k.name || k.title || pane?.name || pane?.title || k.template || k.program?.name || k.address;
-      rows.push({ terminal: k, pane, title, status: kidStatus(k, pane), lines: [...lead, last ? "└" : "├"] });
+      const wb = workbenchLabels(k.labels);
+      const title = wb?.name || k.name || k.title || pane?.name || pane?.title || k.template || k.program?.name || k.address;
+      const workbench = wb ? workbenchSettings(wb) : null;
+      rows.push({ terminal: k, pane, title, workbench, status: kidStatus(k, pane), lines: [...lead, last ? "└" : "├"] });
       pushKids(k.address, [...lead, last ? "" : "│"]);
     }
     return rows;

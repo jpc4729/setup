@@ -5,10 +5,12 @@ import { urgency } from "./live.js";
 
 /** @import { SpaceInfo } from "herdr" */
 /** @import { Entry, Group, Item, Kid, Place, Row, Saved, SavedState, SessionItem } from "./model.js" */
+/** @import { Hit, SessionSearch } from "./search.js" */
 /** @typedef {{kind: "repo", group: Group} | {kind: "place", place: Place, repo: string} | {kind: "session", entry: Entry, place: Place, open: boolean} | {kind: "kid", kid: Kid} | {kind: "note", text: string} | {kind: "saved", saved: Saved, place: Place, state: SavedState}} Content */
 /** @typedef {Content & {id: string, depth: number, last?: number}} Line */
 /** @typedef {{kind: "rail", id: string, space: SpaceInfo, number: number, entries: Row[], top: Row}} Rail */
-/** @typedef {{kind: "result", id: string, item: SessionItem}} Result */
+/** @typedef {{kind: "result", id: string, item: SessionItem}} LiveResult */
+/** @typedef {LiveResult | {kind: "hit", id: string, hit: Hit}} Result */
 
 /** @param {SessionItem} item */
 export const resultId = (item) => `result-${item.key}`;
@@ -19,6 +21,13 @@ export function sessionRows(choices, target) {
   const out = choices.map((item) => ({ kind: "result", id: resultId(item), item }));
   const peek = target ? choices.findIndex(({ row }) => row.terminal === target) : -1;
   return { out, activeAt: peek < 0 ? choices.findIndex(({ row }) => row.selected) : peek };
+}
+
+/** @param {SessionSearch} search */
+export function searchRows(search) {
+  /** @type {Result[]} */
+  const out = search.rows.map((hit) => ({ kind: "hit", id: `hit-${hit.key}`, hit }));
+  return { out, activeAt: search.rows.findIndex((hit) => hit.key === search.selected) };
 }
 
 /**

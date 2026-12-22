@@ -3,7 +3,7 @@ use anyhow::{Context, Result, bail, ensure};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::Value;
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::env;
 use std::fs::{self, File};
 use std::io::{BufRead, BufReader, Read, Seek};
@@ -57,7 +57,7 @@ fn workspace(uris: &str) -> Option<String> {
     decode(uri.strip_prefix("file://")?)
 }
 
-fn agy(home: &Path, out: &mut Vec<Source>) -> Result<()> {
+fn agy(home: &Path, out: &mut Vec<Source>, report: &mut index::Report) -> Result<()> {
     let state = home.join(".gemini/antigravity-cli");
     let index = state.join("conversation_summaries.db");
     if !index.try_exists()? {
@@ -114,7 +114,18 @@ fn agy(home: &Path, out: &mut Vec<Source>) -> Result<()> {
             "brain/{id}/.system_generated/logs/transcript_full.jsonl"
         ));
         let saved = regular(home, &db);
-        let path = if regular(home, &log) {
+        let readable = regular(home, &log);
+        // A linked transcript is excluded. A file that we cannot open may
+        // still hold the only copy of a previously indexed exchange.
+        if !readable && unlinked(home, &log) && log.try_exists().unwrap_or(true)
+            || !saved && unlinked(home, &db) && db.try_exists().unwrap_or(true)
+        {
+            report.unread(
+                format!("agy:{id}"),
+                "Some agy history is unavailable.".to_owned(),
+            );
+        }
+        let path = if readable {
             log
         } else if saved {
             db
@@ -135,13 +146,26 @@ fn agy(home: &Path, out: &mut Vec<Source>) -> Result<()> {
     Ok(())
 }
 
-fn records(file: File) -> impl Iterator<Item = Result<Value>> {
+pub(super) fn records(file: File) -> impl Iterator<Item = Result<Value>> {
     BufReader::new(file)
         .split(b'\n')
         .filter_map(|line| match line {
             Ok(bytes) => serde_json::from_slice(&bytes).ok().map(Ok),
             Err(error) => Some(Err(error.into())),
         })
+}
+
+fn without_line_ending(text: &str) -> &str {
+    text.strip_suffix("\r\n")
+        .or_else(|| text.strip_suffix('\n'))
+        .unwrap_or(text)
+}
+
+// Block wrappers contribute one newline on each side of the original text.
+fn block_body(text: &str) -> &str {
+    text.strip_prefix("\r\n")
+        .or_else(|| text.strip_prefix('\n'))
+        .map_or(text, without_line_ending)
 }
 
 fn agy_messages(path: &Path) -> Result<Messages> {
@@ -152,16 +176,18 @@ fn agy_messages(path: &Path) -> Result<Messages> {
             if field(&record, "status") != "DONE" {
                 continue;
             }
-            let text = field(&record, "content").trim();
+            let text = field(&record, "content");
             match (field(&record, "type"), field(&record, "source")) {
                 ("USER_INPUT", "USER_EXPLICIT") => {
-                    let prompt = match text.strip_prefix("<USER_REQUEST>") {
-                        Some(body) => body.split_once("</USER_REQUEST>").map_or("", |(q, _)| q),
+                    let prompt = match text.trim_start().strip_prefix("<USER_REQUEST>") {
+                        Some(body) => body
+                            .split_once("</USER_REQUEST>")
+                            .map_or("", |(q, _)| block_body(q)),
                         None => text,
                     };
-                    messages.push(("user".to_owned(), prompt.trim().to_owned()));
+                    messages.push(("user".to_owned(), prompt.to_owned()));
                 }
-                ("PLANNER_RESPONSE", "MODEL") if !text.is_empty() => {
+                ("PLANNER_RESPONSE", "MODEL") if !text.trim().is_empty() => {
                     messages.push(("assistant".to_owned(), text.to_owned()));
                 }
                 _ => {}
@@ -213,11 +239,11 @@ impl<'a> Inputs<'a> {
         &mut self,
         path: &Path,
         parse: impl FnOnce(File) -> Result<T>,
-    ) -> Result<T> {
+    ) -> Result<(T, bool)> {
         let file = private_file(path)?;
         let Some(db) = self.db else {
             // Validation always checks the files themselves.
-            return parse(file);
+            return Ok((parse(file)?, false));
         };
         let path = path.to_str().context("path")?;
         let mark = index::stamp(&file.metadata()?);
@@ -229,13 +255,21 @@ impl<'a> Inputs<'a> {
             && let Ok(value) = serde_json::from_slice(&bytes)
         {
             self.stale.remove(path);
-            return Ok(value);
+            return Ok((value, false));
         }
         let value = parse(file)?;
+        // A project log can be replaced with identical prompts. Appending
+        // to the same file must not invalidate every other session in it.
+        let replaced = self.stale.contains(path)
+            && db
+                .prepare_cached("SELECT mark FROM grok_inputs WHERE path=?")?
+                .query_row([path], |row| row.get::<_, String>(0))
+                .optional()?
+                .is_some_and(|old| !index::same_file(&old, &mark));
         db.prepare_cached("INSERT OR REPLACE INTO grok_inputs VALUES(?,?,?)")?
             .execute(params![path, mark, serde_json::to_vec(&value)?])?;
         self.stale.remove(path);
-        Ok(value)
+        Ok((value, replaced))
     }
 
     fn prune(self) -> Result<()> {
@@ -263,14 +297,15 @@ fn prompt_log(file: File) -> Result<HashMap<String, Option<PromptLog>>> {
     for line in records(file) {
         let record = line?;
         let id = field(&record, "session_id");
-        let text = field(&record, "prompt").trim();
-        if !uuid(id) || record["is_bash"] != false || text.is_empty() || history::injected(text) {
+        let text = field(&record, "prompt");
+        let body = text.trim();
+        if !uuid(id) || record["is_bash"] != false || body.is_empty() || history::injected(body) {
             continue;
         }
         // Remember the identity of an automated session without its instructions.
         let log = logs
             .entry(id.to_owned())
-            .or_insert_with(|| (!history::worker(text)).then(PromptLog::default));
+            .or_insert_with(|| (!history::worker(body)).then(PromptLog::default));
         if let Some(log) = log {
             let time = stamp
                 .query_row([field(&record, "timestamp")], |row| row.get(0))
@@ -286,6 +321,8 @@ fn prompts(
     home: &Path,
     grok: &Path,
     inputs: &mut Inputs,
+    unread: &mut HashSet<String>,
+    report: &mut index::Report,
 ) -> Result<HashMap<String, Option<Source>>> {
     let mut sources = HashMap::new();
     for project in folders(home, &grok.join("sessions"))? {
@@ -297,10 +334,16 @@ fn prompts(
             continue;
         };
         let path = project.join("prompt_history.jsonl");
-        let Ok(logs) = inputs.read(&path, prompt_log) else {
+        let Ok((logs, replaced)) = inputs.read(&path, prompt_log) else {
+            if path.try_exists().unwrap_or(true) {
+                unread.insert(cwd);
+            }
             continue;
         };
         for (id, log) in logs {
+            if replaced {
+                report.replaced.insert(format!("grok:{id}"));
+            }
             let source = log.map(|log| Source {
                 tool: "grok",
                 id: id.clone(),
@@ -357,6 +400,30 @@ fn metadata(file: File, id: &str) -> Result<Option<GrokMeta>> {
     }))
 }
 
+const PROMPTS_UNAVAILABLE: &str = "Some Grok prompts are unavailable.";
+
+fn report_unread_projects(
+    db: Option<&Connection>,
+    unread: &HashSet<String>,
+    report: &mut index::Report,
+) -> Result<()> {
+    if unread.is_empty() {
+        return Ok(());
+    }
+    report.warnings.push(PROMPTS_UNAVAILABLE.to_owned());
+    // The unreadable logs cannot tell us which cached sessions to retain.
+    if let Some(db) = db {
+        let mut stored = db.prepare("SELECT key,cwd FROM sessions WHERE tool='grok'")?;
+        let mut rows = stored.query([])?;
+        while let Some(row) = rows.next()? {
+            if unread.contains(&row.get::<_, String>(1)?) {
+                report.unread(row.get(0)?, PROMPTS_UNAVAILABLE.to_owned());
+            }
+        }
+    }
+    Ok(())
+}
+
 fn grok(
     home: &Path,
     db: Option<&Connection>,
@@ -368,13 +435,12 @@ fn grok(
     if !state.try_exists()? {
         return inputs.prune();
     }
-    let mut by_id = prompts(home, &state, &mut inputs).unwrap_or_else(|_| {
-        report.unread(
-            "grok:".to_owned(),
-            "Some Grok prompts are unavailable.".to_owned(),
-        );
+    let mut unread = HashSet::new();
+    let mut by_id = prompts(home, &state, &mut inputs, &mut unread, report).unwrap_or_else(|_| {
+        report.unread("grok:".to_owned(), PROMPTS_UNAVAILABLE.to_owned());
         HashMap::new()
     });
+    report_unread_projects(db, &unread, report)?;
     let installed = grok_binary().is_some();
     let sessions = folders(home, &state.join("agent-host/sessions")).unwrap_or_else(|_| {
         report.unread(
@@ -384,9 +450,10 @@ fn grok(
         Vec::new()
     });
     if !installed && !sessions.is_empty() {
-        report
-            .warnings
-            .push("Grok export is unavailable. Showing saved prompts and names.".to_owned());
+        report.grok_offline = true;
+        report.warnings.push(
+            "Grok export is unavailable. Showing cached history, prompts and names.".to_owned(),
+        );
     }
     for dir in sessions {
         let Some(id) = dir
@@ -400,15 +467,28 @@ fn grok(
             continue;
         }
         let path = dir.join("meta.json");
-        let Ok(meta) = inputs.read(&path, |file| metadata(file, id)) else {
+        let Ok((meta, _)) = inputs.read(&path, |file| metadata(file, id)) else {
+            if path.try_exists().unwrap_or(true) {
+                report.unread(
+                    format!("grok:{id}"),
+                    "Some Grok sessions are unavailable.".to_owned(),
+                );
+            }
             continue;
         };
         let fallback = by_id.remove(id).flatten();
         let Some(meta) = meta else { continue };
+        if unread.contains(&meta.cwd) {
+            report.unread(format!("grok:{id}"), PROMPTS_UNAVAILABLE.to_owned());
+        }
         if ["", "-wal", "-shm", "-journal"].iter().any(|suffix| {
             let file = dir.join(format!("session.sqlite{suffix}"));
             file.is_symlink() || file.exists() && private_file(&file).is_err()
         }) {
+            report.unread(
+                format!("grok:{id}"),
+                "Some Grok sessions are unavailable.".to_owned(),
+            );
             continue;
         }
         let mut source = Source {
@@ -423,9 +503,6 @@ fn grok(
         };
         if let Some(history) = fallback.filter(|s| s.cwd == source.cwd) {
             source.prompts = history.prompts;
-            if !installed {
-                source.path = history.path;
-            }
         }
         by_id.insert(id.to_owned(), Some(source));
     }
@@ -440,7 +517,7 @@ pub(crate) fn sources(
     report: &mut index::Report,
 ) -> Vec<Source> {
     let mut out = Vec::new();
-    if matches!(tool, None | Some("agy")) && agy(home, &mut out).is_err() {
+    if matches!(tool, None | Some("agy")) && agy(home, &mut out, report).is_err() {
         report.unread(
             "agy:".to_owned(),
             "Some agy history is unavailable.".to_owned(),
@@ -459,7 +536,7 @@ fn markdown(text: &str) -> Messages {
     let mut messages = Messages::new();
     let mut active = false;
     let mut fence: Option<&str> = None;
-    for line in text.lines() {
+    for line in text.split_inclusive('\n') {
         let trimmed = line.trim();
         if let Some(open) = fence {
             if trimmed.starts_with(open) && trimmed.trim_start_matches(&open[..1]).is_empty() {
@@ -490,12 +567,11 @@ fn markdown(text: &str) -> Messages {
         }
         if active && let Some((_, body)) = messages.last_mut() {
             body.push_str(line);
-            body.push('\n');
         }
     }
     messages.retain_mut(|(_, body)| {
-        *body = body.trim().to_owned();
-        !body.is_empty()
+        *body = block_body(without_line_ending(body)).to_owned();
+        !body.trim().is_empty()
     });
     messages
 }
@@ -508,7 +584,7 @@ fn prompt_messages(source: &Source) -> Messages {
         .collect()
 }
 
-fn export(source: &Source, deadline: Instant) -> Result<Messages> {
+fn export(source: &Source, deadline: Instant) -> Result<Option<Messages>> {
     let id = &source.id;
     let deadline = deadline.min(Instant::now() + Duration::from_secs(12));
     ensure!(Instant::now() < deadline);
@@ -536,7 +612,7 @@ fn export(source: &Source, deadline: Instant) -> Result<Messages> {
                 let expected =
                     format!("Error: Session '{id}' has no conversation content to export");
                 ensure!(error.strip_suffix('\n').unwrap_or(&error) == expected);
-                return Ok(prompt_messages(source));
+                return Ok(None);
             }
             break;
         }
@@ -550,7 +626,7 @@ fn export(source: &Source, deadline: Instant) -> Result<Messages> {
     output.rewind()?;
     let mut text = String::new();
     output.read_to_string(&mut text)?;
-    Ok(markdown(&text))
+    Ok(Some(markdown(&text)))
 }
 
 impl Source {
@@ -559,39 +635,58 @@ impl Source {
     }
 }
 
+// A project log can be ahead of an export. Match each occurrence separately,
+// using the original logged bytes when Markdown loses outer whitespace.
+pub(super) fn merge_prompts(part: &mut history::Part, prompts: &[String]) {
+    part.exported_turns = Some(part.turns.len());
+    let mut logged = HashMap::<_, VecDeque<_>>::new();
+    for (index, text) in prompts.iter().enumerate() {
+        logged.entry(text.trim()).or_default().push_back(index);
+    }
+    let mut matched = vec![false; prompts.len()];
+    let mut expected = prompts.iter().map(|s| s.trim()).peekable();
+    for turn in &mut part.turns {
+        if turn.role != "user" {
+            continue;
+        }
+        let text = &mut turn.text;
+        expected.next_if_eq(&text.trim());
+        if let Some(index) = logged.get_mut(text.trim()).and_then(VecDeque::pop_front) {
+            matched[index] = true;
+            text.clone_from(&prompts[index]);
+        }
+    }
+    for (text, found) in prompts.iter().zip(matched) {
+        if !found {
+            part.push("user", text.clone(), "");
+        }
+    }
+    // Appended prompts have no reliable position relative to replies.
+    // The sources can also disagree without any prompt being absent.
+    if part.exported_turns != Some(0) && expected.next().is_some() {
+        part.ordered = Some(false);
+    }
+}
+
 fn read(source: &Source, deadline: Instant) -> Result<Option<Messages>> {
-    let mut messages = if source.tool == "agy" {
+    let messages = if source.tool == "agy" {
         agy_messages(&source.path)?
     } else if source.needs_export() {
-        export(source, deadline)?
+        // A confirmed empty export has no turns of its own. The project
+        // log will be merged separately and may later be deleted.
+        let Some(messages) = export(source, deadline)? else {
+            return Ok(Some(Vec::new()));
+        };
+        messages
     } else {
         prompt_messages(source)
     };
     let first = messages.iter().find(|(role, _)| role == "user");
-    // A CLI with a different export format must not hide a saved prompt.
+    // Only the explicit no-content response above confirms an empty export.
+    ensure!(!source.needs_export() || !messages.is_empty());
     ensure!(source.prompts.is_empty() || first.is_some());
-    if first.is_some_and(|(_, text)| history::worker(text)) {
+    if first.is_some_and(|(_, text)| history::worker(text.trim())) {
         return Ok(None);
-    }
-    // The project log can be ahead of an otherwise successful export. Match
-    // each occurrence separately so repeated requests survive.
-    if !source.prompts.is_empty() {
-        let mut exported = HashMap::new();
-        for (role, text) in &messages {
-            if role == "user" {
-                *exported.entry(text).or_insert(0) += 1;
-            }
-        }
-        let mut missing = Vec::new();
-        for text in &source.prompts {
-            let count = exported.entry(text).or_insert(0);
-            if *count > 0 {
-                *count -= 1;
-            } else {
-                missing.push(("user".to_owned(), text.clone()));
-            }
-        }
-        messages.extend(missing);
     }
     Ok(Some(messages))
 }

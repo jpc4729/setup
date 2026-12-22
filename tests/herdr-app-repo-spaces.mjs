@@ -72,7 +72,7 @@ function test(name, fn) {
 
 test("the desktop dialogs, Start and Spaces link to their shared modules", () => {
   assert.equal(readlinkSync(new URL("../herdr-app/mods/repo-spaces/sidebar.js", import.meta.url)), "../repo-agents/sidebar.js");
-  for (const file of ["repo-start/github.js", "repo-start/branch-name.js", "repo-start/submodules.js", "repo-start/popup.js",
+  for (const file of ["repo-start/github.js", "repo-start/branch-name.js", "repo-start/submodules.js", "repo-start/popup.js", "repo-start/insights.js",
     "repo-finish/branch-name.js", "repo-finish/popup.js", "accounts/popup.js", "repo-confirm/popup.js", "repo-git/popup.js"]) {
     const link = new URL(`../herdr-app/mods/${file}`, import.meta.url);
     assert.equal(readlinkSync(link), "../repo-spaces/" + file.split("/")[1]);
@@ -2516,6 +2516,52 @@ await testAsync("inline search pages and sorts by identity, then opens the selec
     input.edit("tests", cx);
     await cx.settle();
     assert.equal(results().scroll.at, 0, "reveal the first match even when a new query returns the same first row");
+  });
+});
+
+await testAsync("return from Insights restores only the originating sidebar search and requests fresh rows", () => {
+  const rows = Array.from({ length: 36 }, (_, i) => searchHit(String(i), {
+    time: 50 - i, sessionRevision: "r", turn: "t", anchor: "a", state: "running", terminal: "t" + i,
+  }));
+  return searchPanel(({ q, offset, limit }) => q === "test" ? searchPage(rows.slice(offset, offset + limit), !offset)
+    : searchPage([searchHit("different")]), async ({ panel, draw, cx, click, input, calls, results }) => {
+    input.edit(" test ", cx);
+    click(getRow(draw(), "filter-running"));
+    click(getRow(draw(), "search-sort"));
+    await cx.settle();
+    click(getRow(draw(), "search-more"));
+    await cx.settle();
+    const list = results();
+    list.scroll.y = 29 * 64;
+    click(list.kids[30]);
+    assert.equal(app.overlays.pop().props.hit.sourceKey, "30");
+    panel.rememberSearch();
+    click(getRow(draw(), "repo-search"));
+    assert.deepEqual(app.overlays.pop().props, { step: "search" });
+    input.edit("other", cx);
+    click(getRow(draw(), "filter-all"));
+    await cx.settle();
+    list.scroll.y = 0;
+    click(results().kids[0]);
+    assert.equal(app.overlays.pop().props.hit.sourceKey, "different");
+    click(getRow(draw(), "view-spaces"));
+    input.focused = false;
+    rows[30].excerpt = "fresh match";
+    panel.returnSearch(cx);
+    assert.equal(input.value(), " test ");
+    assert.equal(input.focused, true);
+    assert.doesNotMatch(draw().flat(Infinity).join(" "), /Add test cases/);
+    await cx.settle();
+    assert.equal(calls.at(-1).offset, 30);
+    assert.equal(calls.at(-1).q, "test");
+    assert.equal(calls.at(-1).state, "running");
+    assert.equal(calls.at(-1).sort, "recent");
+    const restored = results();
+    assert.equal(restored.kids[30].highlight, true);
+    assert.equal(restored.scroll.at, 30, "reveal through row 30 to put row 29 at the top of the 96 px viewport");
+    assert.ok(getRow(draw(), "filter-running").selected);
+    assert.deepEqual(app.runs, []);
+    assert.deepEqual(app.overlays, []);
   });
 });
 

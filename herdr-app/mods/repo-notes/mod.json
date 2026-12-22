@@ -1,1 +1,1 @@
-{ "place": "none", "title": "Notes and Stickies" }
+{ "place": "none", "title": "Notes and Stickies", "palette": [{ "title": "Prompt Insights", "command": "repo-notes.insights", "words": "prompts sessions patterns recommendations" }] }

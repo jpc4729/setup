@@ -7,7 +7,7 @@ import { clean } from "./place.js";
 /** @typedef {{tool: string, profile: string, id: string, name: string, time: number, cwd: string}} Session */
 /** @typedef {Session & {terminal: string, state: string, pid: number, terminalPid: number, created: number}} Live */
 /** @typedef {Session & {key: string, role: "name" | "user" | "assistant", nameMatch?: boolean, excerpt: string, at: number, count: number, terminal?: string, state?: string}} Match */
-/** @typedef {Match & {machine: string, sourceKey: string, process: string, anchor?: string, byte?: number}} Hit */
+/** @typedef {Match & {machine: string, sourceKey: string, process: string, anchor?: string, byte?: number, sessionRevision?: string, turn?: string, savedTime?: number}} Hit */
 /** @typedef {{at: number, role: string, text: string}} Message */
 /** @typedef {{offset: number, byte: number, reverse: boolean}} Cursor */
 /** @typedef {{hit: Hit, messages: Message[], prompts: boolean, cursor?: Cursor, prev?: Cursor, next?: Cursor, loading: boolean, acting: boolean, error: string}} Detail */
@@ -18,6 +18,19 @@ const sortOrder = [...SORTS.keys()];
 export const nextSort = (current) => sortOrder[(sortOrder.indexOf(current) + 1) % sortOrder.length];
 /** @param {Hit} hit */
 export const searchCheckout = (hit) => hit.cwd.split("/").filter(Boolean).slice(-2).join(" › ");
+
+// Older helpers and live-only titles remain searchable. A saved session can
+// also have a terminal, so check the source identity, not the pane status.
+/** @param {Omit<Hit, "excerpt">} [hit] */
+export function canAnalyze(hit) {
+  if (!hit || typeof hit.machine !== "string" || typeof hit.sourceKey !== "string" || !hit.sourceKey
+    || hit.sourceKey.startsWith("live:") || typeof hit.sessionRevision !== "string" || !hit.sessionRevision) return false;
+  if (hit.role === "name") return hit.turn === undefined && hit.anchor === undefined && hit.byte === undefined;
+  return (hit.role === "user" || hit.role === "assistant")
+    && Number.isSafeInteger(hit.at) && hit.at >= 0
+    && (hit.byte === undefined || Number.isSafeInteger(hit.byte) && hit.byte >= 0)
+    && typeof hit.turn === "string" && hit.turn.length > 0 && typeof hit.anchor === "string" && hit.anchor.length > 0;
+}
 
 const PAGE = 30;
 /** @param {Hit} hit */
@@ -32,20 +45,21 @@ const ready = (machine) => machines().some((m) => (m.name ?? "") === machine && 
 
 // A machine's exec starts in its own home. Never send the local home path to it.
 /** @param {string} machine @param {{op: string} & Record<string, unknown>} input */
-async function request(machine, input) {
+export async function request(machine, input) {
+  if (machine && input.op.startsWith("assess-")) throw new Error("Reviews require local history.");
   if (!ready(machine)) throw new Error("Machine offline.");
   const cmd = `${machine ? "." : home()}/.local/bin/workbench-search`;
   let data;
   try {
     const result = await exec(cmd, [JSON.stringify(input)], {
-      on: machine || null, timeout: input.op === "refresh" ? 600_000 : 30_000,
+      on: machine || null, timeout: input.op === "refresh" ? 600_000 : input.op === "assess-run" ? 120_000 : 30_000,
     });
     if (result.code === 0) data = JSON.parse(result.stdout);
   } catch {
     // An exec error may quote the private argument. Never display it.
   }
   if (!data || typeof data !== "object") throw new Error("Session history is unavailable.");
-  if (data.error) throw new Error(data.error);
+  if (data.error) throw Object.assign(new Error(data.error), { code: data.code });
   return data;
 }
 
@@ -181,15 +195,17 @@ export class SessionSearch {
     this.merge();
   }
 
-  /** @param {Context} cx @param {string} [query] @param {Status} [status] @param {string} [sort] */
-  open(cx, query = "", status = "all", sort = "best") {
+  /** @param {Context} cx @param {string} [query] @param {Status} [status] @param {string} [sort]
+   * @param {{limit: number, selected: string}} [restore] */
+  open(cx, query = "", status = "all", sort = "best", restore) {
     this.close();
     if (checking()) return;
     this.active = true;
     this.query = query;
     this.status = status;
     this.sort = sort;
-    this.limit = PAGE;
+    this.limit = restore?.limit ?? PAGE;
+    this.selected = restore?.selected ?? "";
     this.sync(cx);
   }
 

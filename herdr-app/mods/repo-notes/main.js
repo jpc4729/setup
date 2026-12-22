@@ -1,8 +1,9 @@
 // The toolbar, Notes panel and floating Stickies each have their own copy.
 import { View, div, svg } from "gpui-kit";
 import { Button, h_flex, v_flex } from "gpui-base";
-import { checking, layout, notify, panes, props, run, setShared, settings, shared, spaces, theme } from "herdr";
+import { checking, layout, nextCommand, notify, panes, props, run, setShared, settings, shared, spaces, theme } from "herdr";
 import { checkout, repository } from "./discovery.js";
+import { openInsights } from "./insights.js";
 import { findNode as findLayoutNode } from "./layout.js";
 import { NotesPanel, errorMessage } from "./notes.js";
 import { ScopeMenu } from "./scope.js";
@@ -81,6 +82,11 @@ export default class Notes extends View {
     // sheet-tabs restores a space's last panel only if its name is enabled.
     const enabled = shared("workspace.panels") ?? ["files", "changes"];
     if (Array.isArray(enabled) && !enabled.includes("notes")) setShared("workspace.panels", [...enabled, "notes"]);
+    cx.spawn(async () => {
+      for (;;) {
+        if (await nextCommand() === "insights") openInsights();
+      }
+    });
   }
 
   /** @param {PaneInfo} pane @param {Record<string, Color>} t */
@@ -91,8 +97,8 @@ export default class Notes extends View {
     // Use the whole tab bar to decide which labels fit. A short branch must
     // not keep the next, longer branch stuck at the previous button width.
     const available = checking() ? Infinity : window.viewport_size().width / zoom - visibleWidth(sidebar);
-    const limit = Math.max(100, Math.min(300, Math.floor(available / 4)));
-    const labels = limit >= (pane?.branch ? 252 : 170);
+    const limit = Math.max(124, Math.min(328, Math.floor(available / 4)));
+    const labels = limit >= (pane?.branch ? 280 : 198);
     const visible = shared(visibility) === true;
     return h_flex().id("repo-tools").size_full().min_w(0).items_end().justify_end().text_size(12.5)
       .child(h_flex().id("toolbar-buttons").h(35).flex_none().max_w(limit).pr(10).items_center()
@@ -104,7 +110,7 @@ export default class Notes extends View {
           button("repo-finish", `Commit or push ${pane.branch}\n${pane.cwd}`, t).min_w(0).pl(2)
             .on_click((_e, cx) => openBranchActions(pane, cx))
             .child(svg("mods/workspace-chrome/git-branch.svg").size(14).flex_none())
-            .when(limit >= 156, (el) => el.child(div().min_w(0).truncate().child(pane.branch))
+            .when(limit >= 184, (el) => el.child(div().min_w(0).truncate().child(pane.branch))
               .child(svg("mods/workspace-chrome/chevron-down.svg").size(12).flex_none()))))
         .child(button("panel-notes", "Notes", t).flex_none()
           .when(!labels, (el) => el.px(7))
@@ -117,7 +123,10 @@ export default class Notes extends View {
           .when(visible, (el) => el.bg(t.selected).text_color(t.foreground))
           .on_click(() => setShared(visibility, !visible))
           .child(stickyIcon())
-          .when(labels, (el) => el.child("Stickies"))));
+          .when(labels, (el) => el.child("Stickies")))
+        .child(button("prompt-insights", "Prompt Insights", t).px(7).flex_none()
+          .on_click(() => openInsights())
+          .child(svg("mods/prompt-insights/chart.svg").size(14))));
   }
 
   /** @param {PaneInfo} pane @param {Context} cx */

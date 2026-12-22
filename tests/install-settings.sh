@@ -161,7 +161,9 @@ check_desktop() {
     [[ ! -e "$app/$file" && ! -L "$app/$file" ]] || fail "installed repository-only $file"
   done
   for file in AGENTS.local.md mods/repo-notes/stickies.js mods/repo-spaces/icons/activity.svg \
-    mods/{accounts,repo-agents,repo-confirm,repo-finish,repo-git,repo-spaces,repo-start}/popup.js \
+    mods/{accounts,prompt-insights,repo-agents,repo-confirm,repo-finish,repo-git,repo-notes,repo-spaces,repo-start}/popup.js \
+    mods/{prompt-insights,repo-notes,repo-spaces,repo-start}/insights.js \
+    mods/prompt-insights/{mod.json,chart.svg,main.js,model.js,detail.js,patterns.js,place.js,review.js,review-panel.js,search.js,ui.js} \
     mods/repo-agents/{focus,live,place,status}.js mods/repo-finish/branch-name.js mods/repo-start/{branch-name,github,submodules}.js \
     mods/{repo-agents,repo-notes,repo-spaces,vitals}/layout.js mods/repo-spaces/{git-reads,outline,search,sidebar,viewport}.js mods/repo-start/{finder,loading,place,search}.js; do
     [[ -f "$app/$file" && ! -L "$app/$file" && ! -e "$app/$file.bak" ]] || fail "missing, linked or replaced $file"

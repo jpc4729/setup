@@ -806,7 +806,7 @@ const div = () => new Proxy({}, {
 globalThis.herdrStandIn = {
   div, h_flex: div, v_flex: div, svg: div,
   agents: () => [], terminals: () => app.terminals ?? [], panes: () => [],
-  machines: () => [{ name: null, layout: "ready" }],
+  machines: () => app.machines ?? [{ name: null, layout: "ready" }],
   input() {
     const handlers = {};
     return {
@@ -818,11 +818,12 @@ globalThis.herdrStandIn = {
       handlers,
     };
   },
-  scroll: () => ({ positions: [], scroll_to_item(i) { this.positions.push(i); }, offset: () => ({ y: 0 }) }),
+  scroll: () => ({ positions: [], scroll_to_item(i) { this.positions.push(i); }, offset() { return { y: this.y ?? 0 }; } }),
   v_virtual_list: (id, count, sizes, key, draw) => Object.assign(div().id(id), { count, sizes, key, draw }),
   run: (command, args) => { app.runs.push([command, args]); },
   notify: (n) => { app.notes.push(n); },
   closeOverlay: (id) => { app.closed = id; },
+  openOverlay: (spec) => { app.opened = { ...spec, closed: app.closed }; },
   props: () => app.props ?? {},
   home: () => app.home,
   exec: (command, args = [], { cwd, timeout } = {}) => new Promise((resolve, reject) => {
@@ -897,9 +898,11 @@ async function searchPopup(name, exercise) {
       calls.push(input);
       return { code: 0, stdout: JSON.stringify(fixture.reply(input)) };
     };
-    const view = new RepoStart();
-    const open = (hit) => {
-      app.props = { overlay: "find", step: "search", hit };
+    let view;
+    const open = (hit, restore) => {
+      view?.close();
+      app.props = { overlay: "find", step: "search", hit, restore };
+      view = new RepoStart();
       view.init({}, cx);
     };
     const render = () => {
@@ -925,10 +928,12 @@ async function searchPopup(name, exercise) {
     try {
       await exercise({ open, render, results, key, click, type, fixture, calls, cx, runs: () => app.runs.slice(runs) });
     } finally {
-      view.close();
+      view?.close();
       host.exec = exec;
       app.runs.length = runs;
       delete app.closed;
+      delete app.opened;
+      delete app.machines;
       delete app.props;
       delete app.viewport;
       delete app.terminals;
@@ -1052,6 +1057,89 @@ await searchPopup("Prompts pages by keyboard, keeps the selected identity and re
   const restored = results();
   assert.ok(restored.rows.some((r, i) => list.key(i) === '["","s17"]' && r.selected === true));
   assert.deepEqual(restored.list.scroll.positions, positions);
+});
+
+await searchPopup("Insights dismisses Search or run first and restores its query, mode, sort, page, selection, scroll and focus", async ({ open, render, key, type, results, fixture, calls, cx, runs }) => {
+  const original = fixture.reply;
+  const rows = Array.from({ length: 31 }, (_, i) => ({
+    ...saved, key: "s" + i, time: 40 - i, sessionRevision: "rev", turn: "t", anchor: "a", byte: 65540,
+  }));
+  fixture.reply = (r) => r.op === "query" ? searchPage(rows.slice(r.offset, r.offset + 30), !r.offset) : original(r);
+  open();
+  await cx.settle();
+  const input = type('tool:codex "bold');
+  key("ctrl-p");
+  key("ctrl-s");
+  await cx.settle();
+  key("up");
+  results();
+  input.handlers.submit({}, cx);
+  await cx.settle();
+  const { list } = results();
+  list.scroll.y = 24 + 26 * 62;
+  input.handlers.submit({}, cx);
+  await cx.settle();
+  render();
+  assert.match(elements.get("search-insights").label, /Prompt Insights/);
+  key("ctrl-shift-i", true);
+  assert.equal(app.opened, undefined);
+  key("ctrl-shift-i");
+  const { closed, mod, kind, key: windowKey, props } = app.opened;
+  assert.deepEqual([closed, mod, kind, windowKey, props.caller], ["find", "prompt-insights", "window", "prompt-insights", "popup"]);
+  assert.equal(props.hit.sourceKey, "s30");
+  assert.equal(props.hit.byte, 65540);
+  assert.doesNotMatch(JSON.stringify(props), /reset the token|message 22/);
+  assert.deepEqual(runs(), []);
+  assert.ok(calls.every((c) => ["query", "read", "refresh"].includes(c.op)));
+  const { returnToSearch } = await import("../herdr-app/mods/repo-start/insights.js");
+  returnToSearch(props.caller, props.restore);
+  assert.equal(app.opened.mod, "repo-start");
+  assert.deepEqual(app.opened.props, { step: "search", restore: props.restore });
+  rows[30].excerpt = "fresh match";
+  app.machines = [{ name: null, layout: "ready" }, { name: "studio", layout: "loading" }];
+  open(undefined, app.opened.props.restore);
+  assert.doesNotMatch(results().text, /reset the token/);
+  await cx.settle();
+  const restored = results();
+  assert.equal(calls.at(-1).q, 'tool:codex "bold" you:');
+  assert.equal(calls.at(-1).sort, "recent");
+  assert.equal(calls.at(-1).offset, 30);
+  assert.match(restored.text, /Prompts.*fresh match/);
+  assert.equal(restored.rows[31].selected, true);
+  assert.equal(restored.list.scroll.positions.at(-1), 27);
+  const field = elements.get("search-input").state;
+  assert.equal(field.value(), 'tool:codex "bold');
+  assert.ok(field.focused);
+  assert.deepEqual(runs(), []);
+});
+
+await searchPopup("a verified sidebar hit opens Insights by pointer and returns to the sidebar without invoking Focus or Resume", async ({ open, render, click, cx, runs }) => {
+  open({ ...savedHit, sessionRevision: "rev", turn: "t", anchor: "a", terminal: "t1", savedTime: 0 });
+  await cx.settle();
+  render();
+  click("search-insights");
+  click("search-insights");
+  const { caller, hit, restore } = app.opened.props;
+  assert.equal(caller, "sidebar");
+  assert.equal(hit.savedTime, 0);
+  assert.equal(app.opened.closed, "find");
+  const { returnToSearch } = await import("../herdr-app/mods/repo-start/insights.js");
+  returnToSearch(caller, restore);
+  assert.deepEqual(runs().map(([name]) => name), ["repo-spaces.remember-search", "repo-spaces.return-search"]);
+});
+
+await searchPopup("stale, unverified and live-only hits cannot launch Insights by button or shortcut", async ({ open, render, key, fixture, cx, runs }) => {
+  for (const hit of [savedHit, { ...savedHit, role: "name", sourceKey: "live:t1", terminal: "t1", id: "" },
+    { ...savedHit, sessionRevision: "rev", turn: "t", anchor: "a" }]) {
+    if (hit.anchor) fixture.reply = () => ({ error: "The session changed. Search again." });
+    open(hit);
+    await cx.settle();
+    render();
+    assert.equal(elements.has("search-insights"), false);
+    key("ctrl-shift-i");
+    assert.equal(app.opened, undefined);
+  }
+  assert.deepEqual(runs(), []);
 });
 
 await searchPopup("A direct sidebar hit fits narrow windows, retries failed reads and closes on Back without searching", async ({ open, render, key, click, fixture, calls, cx, runs }) => {

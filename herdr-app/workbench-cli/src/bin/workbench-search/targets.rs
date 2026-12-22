@@ -303,7 +303,8 @@ fn owner(home: &Path, row: &query::Session, path: &Path) -> Result<PathBuf> {
 }
 
 pub fn validate(home: &Path, db: &Connection, key: &str) -> Result<Value> {
-    let (row, path) = db.query_row("SELECT * FROM sessions WHERE key=?", [key], |r| {
+    let sql = format!("{} WHERE key=?", query::SELECT_SESSIONS);
+    let (row, path) = db.query_row(&sql, [key], |r| {
         Ok((query::session(r)?, r.get::<_, String>("path")?))
     })?;
     let cwd = Path::new(&row.cwd);

@@ -1,9 +1,9 @@
-use crate::history::Part;
-use crate::{Source, field, other, private_file, profile_tool, uuid};
+use crate::history::{Lineage, Part, Turn};
+use crate::{Source, field, other, private_file, profile_tool, provenance, uuid};
 use anyhow::{Context, Result, ensure};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{File, Metadata};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom};
@@ -45,9 +45,25 @@ struct Previous {
     mark: String,
 }
 
+impl Previous {
+    fn unchanged(&self, source: &Source, mark: &str) -> bool {
+        if self.mark == mark {
+            return true;
+        }
+        // A project log has a shared five-field file stamp, followed by
+        // this session's own time, prompt digest, metadata and path.
+        source.tool == "grok"
+            && !source.needs_export()
+            && same_file(&self.mark, mark)
+            && self.mark.splitn(6, ':').nth(5) == mark.splitn(6, ':').nth(5)
+    }
+}
+
 #[derive(Default)]
 pub struct Report {
     pub warnings: Vec<String>,
+    pub grok_offline: bool,
+    pub replaced: HashSet<String>,
     // The start of each source name that this run could not list. Their indexed
     // sessions stay, because a failed read does not prove that a file is gone.
     unread: Vec<String>,
@@ -58,12 +74,18 @@ impl Report {
         self.unread.push(source);
         self.warnings.push(warning);
     }
+
+    fn unavailable(&self, source: &str) -> bool {
+        self.unread.iter().any(|p| source.starts_with(p))
+    }
 }
 
 struct Update<'a> {
     db: &'a Connection,
     old: HashMap<String, Previous>,
+    names: HashMap<String, BTreeMap<String, String>>,
     changed: HashSet<String>,
+    stale: HashSet<String>,
     report: Report,
     more: bool,
 }
@@ -77,6 +99,11 @@ pub(super) fn stamp(meta: &Metadata) -> String {
         meta.mtime_nsec(),
         meta.len()
     )
+}
+
+// The device and inode identify the file even when its contents change.
+pub(super) fn same_file(old: &str, new: &str) -> bool {
+    old.split(':').take(2).eq(new.split(':').take(2))
 }
 
 // A growing file can also have edits in its middle. Check the previous
@@ -104,7 +131,7 @@ fn records(db: &Connection, path: &Path, tool: &str) -> Result<(Part, u64, Strin
         })
         .optional()?;
     let size = file.metadata()?.len();
-    let mut part = Part::default();
+    let mut part = Part::fresh();
     let mut pos = 0;
     let mut hash = DefaultHasher::new();
     if let Some((end, edge)) = old
@@ -190,6 +217,102 @@ fn walk(dir: &Path, depth: u8, files: &mut Vec<PathBuf>) -> Result<()> {
     Ok(())
 }
 
+fn log_folders(tool: &str) -> &'static [(&'static str, u8)] {
+    if tool == "claude" {
+        &[("projects", 1)]
+    } else {
+        &[("sessions", 3), ("archived_sessions", 3)]
+    }
+}
+
+fn matches_index(
+    db: &Connection,
+    source: &str,
+    mark: &str,
+    (part, pos, edge): &(Part, u64, String),
+) -> Result<bool> {
+    let Some(data) = db
+        .prepare_cached("SELECT data FROM parts WHERE source=? AND mark=? AND pos=? AND edge=?")?
+        .query_row(params![source, mark, pos, edge], |r| r.get::<_, Vec<u8>>(0))
+        .optional()?
+    else {
+        return Ok(false);
+    };
+    let current = serde_json::to_vec(part)?;
+    if current == data {
+        return Ok(true);
+    }
+    // Older helpers omitted these fields. Compare without inferring
+    // ancestry for a legacy turn or changing the newly parsed part.
+    let prior: Part = serde_json::from_slice(&data)?;
+    let mut normalized: Part = serde_json::from_slice(&current)?;
+    if prior.lineage == Lineage::Unknown {
+        normalized.lineage = Lineage::Unknown;
+    }
+    if prior.ordered.is_none() {
+        normalized.ordered = None;
+    }
+    Ok(serde_json::to_vec(&normalized)? == serde_json::to_vec(&prior)?)
+}
+
+// A split can change sessions without changing its filename, size or mtime.
+fn codex_id(path: &Path) -> Result<String> {
+    for record in other::records(private_file(path)?) {
+        let row = record?;
+        if row["type"] == "session_meta" {
+            let id = field(&row["payload"], "id");
+            if !id.is_empty() {
+                return Ok(id.to_owned());
+            }
+        }
+    }
+    Ok(String::new())
+}
+
+// Read every contributor and check the headers of other possible splits.
+pub(super) fn verify_logs(home: &Path, db: &Connection, key: &str) -> Result<()> {
+    let (profile, id) = key.split_once(':').context("session")?;
+    let tool = profile_tool(profile).context("profile")?;
+    ensure!(uuid(id));
+    let root = home.join(format!(".{profile}"));
+    ensure!(!root.is_symlink());
+    let mut files = Vec::new();
+    for (dir, depth) in log_folders(tool) {
+        walk(&root.join(dir), *depth, &mut files)?;
+    }
+    let names = root.join("session_index.jsonl");
+    if tool == "codex" && names.try_exists()? {
+        files.push(names.clone());
+    }
+    let mut remaining = db
+        .prepare("SELECT source FROM parts WHERE key=? OR key=?")?
+        .query_map([key, profile], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<HashSet<_>>>()?;
+    ensure!(!remaining.is_empty());
+    let mut previous = db.prepare("SELECT mark FROM parts WHERE source=?")?;
+    for path in files {
+        if tool == "claude" && path.file_stem().is_none_or(|name| name != id) {
+            continue;
+        }
+        let source = path.to_str().context("source")?;
+        let meta = path.symlink_metadata()?;
+        ensure!(meta.mode() & 0o444 != 0);
+        let mark = stamp(&meta);
+        if !remaining.remove(source) {
+            ensure!(tool == "codex" && path != names);
+            ensure!(codex_id(&path)? != id);
+            continue;
+        }
+        // A matching size forces records() to parse from byte zero.
+        ensure!(previous.query_row([source], |r| r.get::<_, String>(0))? == mark);
+        let parsed = records(db, &path, tool)?;
+        ensure!(matches_index(db, source, &mark, &parsed)?);
+        ensure!(stamp(&path.symlink_metadata()?) == mark);
+    }
+    ensure!(remaining.is_empty());
+    Ok(())
+}
+
 impl Update<'_> {
     fn store(
         &mut self,
@@ -219,6 +342,16 @@ impl Update<'_> {
     }
 
     fn logs(&mut self, home: &Path) -> Result<()> {
+        // Review can detect edits with the same size and modification time.
+        // Recheck stale sessions and their shared title file before recovery.
+        let recheck = self
+            .db
+            .prepare(
+                "SELECT key FROM insight_sessions WHERE stale=1
+                 UNION SELECT profile FROM insight_sessions JOIN sessions USING(key) WHERE stale=1",
+            )?
+            .query_map([], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<HashSet<_>>>()?;
         for dir in home.read_dir()? {
             let dir = dir?;
             let kind = dir.file_type()?;
@@ -242,11 +375,7 @@ impl Update<'_> {
                 }
                 continue;
             }
-            for (subdir, depth) in if tool == "claude" {
-                &[("projects", 1)][..]
-            } else {
-                &[("sessions", 3), ("archived_sessions", 3)]
-            } {
+            for (subdir, depth) in log_folders(tool) {
                 let dir = root.join(subdir);
                 if walk(&dir, *depth, &mut files).is_err() {
                     self.report.unread(
@@ -267,25 +396,44 @@ impl Update<'_> {
                     Ok(_) => continue,
                     Err(e) if e.kind() == ErrorKind::NotFound => continue,
                     Err(_) => {
-                        self.old.remove(source);
-                        self.report
-                            .warnings
-                            .push(format!("A {profile} file is unavailable."));
+                        self.report.unread(
+                            source.to_owned(),
+                            format!("A {profile} file is unavailable."),
+                        );
                         continue;
                     }
                 };
+                if meta.mode() & 0o444 == 0 || meta.uid() != rustix::process::getuid().as_raw() {
+                    self.report.unread(
+                        source.to_owned(),
+                        format!("A {profile} file is unavailable."),
+                    );
+                    continue;
+                }
                 let mark = stamp(&meta);
-                if self.old.get(source).is_some_and(|old| old.mark == mark) {
+                let matching = self.old.get(source).filter(|old| old.mark == mark);
+                if matching.is_some_and(|old| !recheck.contains(&old.key)) {
+                    // Another session's split may now belong to a stale session.
+                    if tool != "codex"
+                        || !recheck.contains(profile)
+                        || codex_id(&path)
+                            .is_ok_and(|id| !recheck.contains(&format!("{profile}:{id}")))
+                    {
+                        self.old.remove(source);
+                        continue;
+                    }
+                }
+                let Ok(parsed) = records(self.db, &path, tool) else {
+                    self.report.unread(
+                        source.to_owned(),
+                        format!("A {profile} transcript could not be read."),
+                    );
+                    continue;
+                };
+                if matching.is_some() && matches_index(self.db, source, &mark, &parsed)? {
                     self.old.remove(source);
                     continue;
                 }
-                let Ok(parsed) = records(self.db, &path, tool) else {
-                    self.old.remove(source);
-                    self.report
-                        .warnings
-                        .push(format!("A {profile} transcript could not be read."));
-                    continue;
-                };
                 let key = if path.ends_with("session_index.jsonl") {
                     profile.to_owned()
                 } else if uuid(&parsed.0.id) {
@@ -306,7 +454,20 @@ impl Update<'_> {
         let mut pending = Vec::new();
         for s in &sources {
             let key = format!("{}:{}", s.tool, s.id);
+            if self.report.replaced.contains(&key) {
+                self.db
+                    .prepare_cached("INSERT OR IGNORE INTO insight_changes VALUES(?)")?
+                    .execute([&key])?;
+            }
+            if self.report.unavailable(&key) {
+                self.stale.insert(key.clone());
+                if self.old.contains_key(&key) {
+                    continue;
+                }
+            }
             let Ok(meta) = s.path.symlink_metadata() else {
+                self.report
+                    .unread(key, format!("Some {} history is unavailable.", s.tool));
                 continue;
             };
             if !meta.is_file() || meta.nlink() != 1 {
@@ -316,6 +477,11 @@ impl Update<'_> {
             // Grok can write prompts or replies without touching meta.json.
             let mut revision = DefaultHasher::new();
             s.prompts.hash(&mut revision);
+            let offline = s.needs_export() && self.report.grok_offline;
+            if offline {
+                self.stale.insert(key.clone());
+                "offline".hash(&mut revision);
+            }
             if s.needs_export() {
                 for file in ["session.sqlite", "session.sqlite-wal"] {
                     let meta = s.path.with_file_name(file).symlink_metadata().ok();
@@ -332,10 +498,18 @@ impl Update<'_> {
                 s.name,
                 path
             );
-            if self.old.get(&key).is_some_and(|old| old.mark == mark) {
+            if self
+                .old
+                .get(&key)
+                .is_some_and(|old| old.unchanged(s, &mark))
+            {
                 self.old.remove(&key);
+            } else if offline {
+                let part = self.earlier(&key, s)?.unwrap_or_else(|| with_prompts(s));
+                self.store(&key, &key, &mark, s.time, (part, 0, String::new()))?;
             } else if stage == "main" && s.needs_export() {
                 self.more = true;
+                self.stale.insert(key.clone());
                 // A terminal can keep its latest results while exports are loading.
                 if self.old.remove(&key).is_none() {
                     self.store(
@@ -356,21 +530,33 @@ impl Update<'_> {
         for ((key, mut mark, s), result) in pending.into_iter().zip(messages) {
             let mut part = source_part(s);
             match result {
-                Ok(Some(turns)) => {
-                    for (role, text) in turns {
+                Ok(Some(messages)) => {
+                    for (role, text) in messages {
                         part.push(&role, text, "");
                         if part.skip {
                             break;
                         }
                     }
+                    if s.needs_export() && !part.skip {
+                        other::merge_prompts(&mut part, &s.prompts);
+                    } else if s.tool == "grok" {
+                        part.exported_turns = Some(0);
+                    }
                 }
                 Ok(None) => part.skip = true,
                 Err(_) => {
+                    self.stale.insert(key.clone());
                     self.report
                         .warnings
                         .push(format!("Some {} history is unavailable.", s.tool));
+                    // Retry the export next time. Do not replace identical
+                    // cached evidence on every unsuccessful attempt.
+                    mark.insert_str(0, "retry:");
+                    if self.old.get(&key).is_some_and(|old| old.mark == mark) {
+                        self.old.remove(&key);
+                        continue;
+                    }
                     part = self.earlier(&key, s)?.unwrap_or_else(|| with_prompts(s));
-                    mark.clear();
                 }
             }
             self.store(&key, &key, &mark, s.time, (part, 0, String::new()))?;
@@ -385,22 +571,39 @@ impl Update<'_> {
             .query_row("SELECT data FROM parts WHERE source=?", [key], |r| r.get(0))
             .optional()?;
         let Some(data) = data else { return Ok(None) };
-        let old: Part = serde_json::from_slice(&data)?;
-        Ok(old
-            .turns
-            .iter()
-            .any(|t| t.role == "assistant")
-            .then(|| Part {
-                turns: old.turns,
-                ..source_part(source)
-            }))
+        let mut old: Part = serde_json::from_slice(&data)?;
+        if let Some(count) = old.exported_turns {
+            old.turns.truncate(count);
+        } else if self
+            .old
+            .get(key)
+            .is_some_and(|previous| previous.mark.ends_with("/prompt_history.jsonl"))
+        {
+            // A legacy project-only import had no export boundary.
+            return Ok(None);
+        }
+        if old.turns.is_empty() {
+            return Ok(None);
+        }
+        let mut part = Part {
+            turns: old.turns,
+            ordered: old.ordered,
+            lineage: old.lineage,
+            ..source_part(source)
+        };
+        if source.needs_export() {
+            other::merge_prompts(&mut part, &source.prompts);
+        }
+        Ok(Some(part))
     }
 
     fn finish(mut self, stage: &str) -> Result<Value> {
         for (source, old) in self.old {
-            if stage == "exports" && !source.starts_with("grok:")
-                || self.report.unread.iter().any(|p| source.starts_with(p))
-            {
+            if stage == "exports" && !source.starts_with("grok:") {
+                continue;
+            }
+            if self.report.unavailable(&source) {
+                self.stale.insert(old.key);
                 continue;
             }
             self.db
@@ -408,37 +611,32 @@ impl Update<'_> {
                 .execute([source])?;
             self.changed.insert(old.key);
         }
-        let mut names = HashMap::new();
-        for row in self
-            .db
-            .prepare("SELECT key,data FROM parts WHERE key<>'' AND instr(key,':')=0")?
-            .query_map([], |r| {
-                Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
-            })?
-        {
-            let (profile, data) = row?;
-            names.insert(profile, serde_json::from_slice::<Part>(&data)?.names);
-        }
         let changed = !self.changed.is_empty();
         let mut dirty = HashSet::new();
         for key in self.changed {
             if key.contains(':') {
                 dirty.insert(key);
             } else if !key.is_empty() {
-                let mut keys = self
-                    .db
-                    .prepare("SELECT DISTINCT key FROM parts WHERE key LIKE ?")?;
-                for key in keys.query_map([format!("{key}:%")], |r| r.get::<_, String>(0))? {
-                    dirty.insert(key?);
+                let previous = self.names.entry(key.clone()).or_default();
+                let current = parts(self.db, &key)?
+                    .pop()
+                    .map(|(_, _, part)| part.names)
+                    .unwrap_or_default();
+                for id in previous.keys().chain(current.keys()) {
+                    if previous.get(id) != current.get(id) {
+                        dirty.insert(format!("{key}:{id}"));
+                    }
                 }
+                *previous = current;
             }
         }
         for key in dirty {
             if let Some((profile, id)) = key.split_once(':') {
-                let name = names.get(profile).and_then(|map| map.get(id));
+                let name = self.names.get(profile).and_then(|map| map.get(id));
                 rebuild(self.db, &key, profile, id, name)?;
             }
         }
+        let changed = provenance::reconcile(self.db, &self.stale, stage)? || changed;
         let mut warnings = self.report.warnings;
         warnings.sort();
         warnings.dedup();
@@ -451,12 +649,13 @@ fn source_part(source: &Source) -> Part {
         id: source.id.clone(),
         cwd: source.cwd.clone(),
         name: source.name.clone(),
-        ..Part::default()
+        ..Part::fresh()
     }
 }
 
 fn with_prompts(source: &Source) -> Part {
     let mut part = source_part(source);
+    part.exported_turns = Some(0);
     for text in &source.prompts {
         part.push("user", text.clone(), "");
         if part.skip {
@@ -466,14 +665,7 @@ fn with_prompts(source: &Source) -> Part {
     part
 }
 
-fn rebuild(
-    db: &Connection,
-    key: &str,
-    profile: &str,
-    id: &str,
-    name: Option<&String>,
-) -> Result<()> {
-    let tool = profile_tool(profile).unwrap_or(profile);
+pub(super) fn parts(db: &Connection, key: &str) -> Result<Vec<(String, i64, Part)>> {
     let mut parts = Vec::new();
     let mut files =
         db.prepare_cached("SELECT source,time,data FROM parts WHERE key=? ORDER BY source")?;
@@ -487,12 +679,45 @@ fn rebuild(
         let (source, time, data) = row?;
         parts.push((source, time, serde_json::from_slice::<Part>(&data)?));
     }
-    let mut seen = HashSet::new();
-    let turns: Vec<_> = parts
-        .iter()
-        .flat_map(|(_, _, part)| part.messages())
-        .filter(|m| m.id.is_empty() || seen.insert(&m.id))
-        .collect();
+    Ok(parts)
+}
+
+pub(super) fn merged(parts: &[(String, i64, Part)]) -> (Vec<&Turn>, bool) {
+    let mut positions = HashMap::new();
+    let mut turns: Vec<&Turn> = Vec::new();
+    let mut ordered = true;
+    for (_, _, part) in parts {
+        let mut previous = None;
+        for turn in part.messages() {
+            let at = if turn.id.is_empty() {
+                turns.len()
+            } else {
+                *positions.entry(&turn.id).or_insert(turns.len())
+            };
+            if let Some(original) = turns.get(at) {
+                ordered &= original.role == turn.role && original.text == turn.text;
+            } else {
+                turns.push(turn);
+            }
+            // Keep the first occurrence for search. Every split must agree
+            // on the relative order before its context can support a rule.
+            ordered &= previous.is_none_or(|last| last <= at);
+            previous = Some(at);
+        }
+    }
+    (turns, ordered)
+}
+
+fn rebuild(
+    db: &Connection,
+    key: &str,
+    profile: &str,
+    id: &str,
+    name: Option<&String>,
+) -> Result<()> {
+    let tool = profile_tool(profile).unwrap_or(profile);
+    let parts = parts(db, key)?;
+    let (turns, _) = merged(&parts);
     let first = turns.iter().find(|m| m.role == "user");
     let remove =
         parts.iter().any(|p| p.2.skip) || first.is_none() && matches!(tool, "claude" | "codex");
@@ -553,16 +778,26 @@ pub fn refresh(home: &Path, db: &mut Connection, stage: &str) -> Result<Value> {
     db.execute_batch(
         "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;",
     )?;
-    let setup = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    if !current(&setup)? {
-        setup.execute_batch(
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if !current(&tx)? {
+        provenance::reset(&tx)?;
+        tx.execute_batch(
             "DROP TABLE IF EXISTS docs; DROP TABLE IF EXISTS messages; DROP TABLE IF EXISTS sessions;
              DROP TABLE IF EXISTS parts; DROP TABLE IF EXISTS grok_inputs;",
         )?;
-        schema(&setup)?;
+        schema(&tx)?;
     }
-    setup.commit()?;
-    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    provenance::prepare(&tx)?;
+    let mut names = HashMap::new();
+    for row in tx
+        .prepare("SELECT key,data FROM parts WHERE key<>'' AND instr(key,':')=0")?
+        .query_map([], |r| {
+            Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+        })?
+    {
+        let (profile, data) = row?;
+        names.insert(profile, serde_json::from_slice::<Part>(&data)?.names);
+    }
     let old = tx
         .prepare("SELECT source,key,mark FROM parts")?
         .query_map([], |r| {
@@ -578,7 +813,9 @@ pub fn refresh(home: &Path, db: &mut Connection, stage: &str) -> Result<Value> {
     let mut update = Update {
         db: &tx,
         old,
+        names,
         changed: HashSet::new(),
+        stale: HashSet::new(),
         report: Report::default(),
         more: false,
     };

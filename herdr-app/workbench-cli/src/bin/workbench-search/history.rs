@@ -1,4 +1,4 @@
-use crate::field;
+use crate::{field, uuid};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::borrow::Cow;
@@ -12,8 +12,24 @@ pub struct Part {
     pub fallback: String,
     pub skip: bool,
     pub turns: Vec<Turn>,
+    // An old part does not say whether it was copied from another session.
+    #[serde(default)]
+    pub lineage: Lineage,
+    #[serde(default)]
+    pub ordered: Option<bool>,
+    // Keep the boundary between a Grok export and later project-log prompts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exported_turns: Option<usize>,
     // A session_index.jsonl maps many thread ids to user-assigned names.
     pub names: BTreeMap<String, String>,
+}
+
+#[derive(Default, Deserialize, Eq, PartialEq, Serialize)]
+pub enum Lineage {
+    #[default]
+    Unknown,
+    Root,
+    Fork(String),
 }
 
 #[derive(Deserialize, Serialize)]
@@ -114,7 +130,40 @@ fn content(v: &Value, role: &str) -> String {
     }
 }
 
+// A continuation depends on an earlier turn. It cannot stand alone as a rule.
+pub(super) fn continuation(text: &str) -> bool {
+    let phrase = text
+        .trim()
+        .trim_end_matches(['.', '!', '?', '…'])
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_lowercase();
+    matches!(
+        phrase.strip_prefix("please ").unwrap_or(&phrase),
+        "keep going"
+            | "continue"
+            | "go on"
+            | "yes"
+            | "ok"
+            | "okay"
+            | "do it"
+            | "go ahead"
+            | "proceed"
+            | "yes please"
+            | "sounds good"
+    )
+}
+
 impl Part {
+    pub fn fresh() -> Self {
+        Self {
+            lineage: Lineage::Root,
+            ordered: Some(true),
+            ..Self::default()
+        }
+    }
+
     pub fn push(&mut self, role: &str, text: String, id: &str) {
         let body = text.trim();
         if body.is_empty() || role == "user" && injected(body) {
@@ -159,6 +208,10 @@ impl Part {
                     return;
                 }
                 let text = content(&message["content"], role);
+                let session = field(record, "sessionId");
+                if session != self.id && uuid(session) && self.lineage == Lineage::Root {
+                    self.lineage = Lineage::Fork(session.to_owned());
+                }
                 if role == "user"
                     && self
                         .turns
@@ -192,12 +245,27 @@ impl Part {
             // A fork copies the records of its parent, so only the first one names this file.
             ("session_meta", _) if self.id.is_empty() => {
                 self.id = field(p, "id").to_owned();
+                if let Some(parent) = p["forked_from_id"].as_str() {
+                    self.lineage = if uuid(parent) && parent != self.id {
+                        Lineage::Fork(parent.to_owned())
+                    } else {
+                        Lineage::Unknown
+                    };
+                }
                 self.cwd = field(p, "cwd").to_owned();
                 self.name = field(p, "thread_name").to_owned();
                 self.skip = p["source"].is_object()
                     || matches!(field(p, "source"), "subagent" | "exec" | "review")
                     || p["thread_source"] == "subagent"
                     || p["ephemeral"] == true;
+            }
+            // The first copied header identifies the immediate parent. Later
+            // headers can belong to its ancestors.
+            ("session_meta", _) if self.lineage == Lineage::Root => {
+                let parent = field(p, "id");
+                if uuid(parent) && parent != self.id {
+                    self.lineage = Lineage::Fork(parent.to_owned());
+                }
             }
             ("event_msg", "item_completed") => {
                 let item = &p["item"];

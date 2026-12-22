@@ -3,13 +3,15 @@
 import { div, svg } from "gpui-kit";
 import { Button, h_flex, Input, InputState, Scrollbar, ScrollHandle, v_flex, v_virtual_list, VirtualListScrollHandle } from "gpui-base";
 import { checking, run } from "herdr";
-import { filter } from "./model.js";
-import { SessionSearch, SORTS, nextSort, searchCheckout } from "./search.js";
+import { filter, lineAt } from "./model.js";
+import { SessionSearch, SORTS, canAnalyze, nextSort, searchCheckout } from "./search.js";
+import { openInsights } from "./insights.js";
 
 /** @import { Color, Context, KeyEvent } from "gpui-kit" */
 /** @import { Detail, Hit } from "./search.js" */
 /** @typedef {Record<string, Color>} Theme */
 /** @typedef {{key: string, label: string, height: number, header?: boolean, command?: string, hit?: Hit}} Line */
+/** @typedef {{step: "search", hit?: Hit, restore?: {query: string, prompts: boolean, sort: string, limit: number, selected: string, top: string}}} SearchProps */
 
 // Only actions that open a view or navigate. The system palette owns the rest.
 const COMMANDS = [
@@ -23,6 +25,8 @@ const FILTERS = 'Try "exact words", you:, ai:, tool:, repo:, after:7d, is:runnin
 const speaker = (role) => role === "user" ? "You" : "Assistant";
 /** @param {Hit} hit */
 const identity = (hit) => [hit.profile || hit.tool, hit.machine, searchCheckout(hit) || hit.cwd, hit.state || "saved"].filter(Boolean).join(" · ");
+/** @param {Detail} d */
+const canOpenInsights = (d) => !d.error && !d.loading && !d.acting && canAnalyze(d.hit);
 
 /** @param {Theme} t @param {string} id @param {string} label @param {string} tip
  * @param {(cx: Context) => void} click @param {boolean} [active] */
@@ -87,8 +91,8 @@ export class SearchPopup {
   /** @type {Line[]} */
   lines = [];
 
-  /** @param {Hit} hit @param {Context} cx @param {() => void} dismiss */
-  constructor(hit, cx, dismiss) {
+  /** @param {SearchProps} props @param {Context} cx @param {() => void} dismiss */
+  constructor({ hit, restore }, cx, dismiss) {
     this.dismiss = dismiss;
     this.direct = Boolean(hit);
     this.handle = cx.focus_handle();
@@ -97,6 +101,12 @@ export class SearchPopup {
       this.handle.focus();
       return;
     }
+    if (restore) {
+      this.input.set_value(restore.query);
+      this.search.open(cx, this.criteria(restore.prompts), "all", restore.sort, restore);
+      this.command = "";
+      this.restoreTop = restore.top;
+    } else this.search.open(cx);
     this.input.on("focus", (_e, cx) => { this.focused = true; cx.notify(); });
     this.input.on("blur", (_e, cx) => { this.focused = false; cx.notify(); });
     this.input.on("change", (_e, cx) => { this.update(cx); cx.notify(); });
@@ -104,7 +114,6 @@ export class SearchPopup {
       if (this.update(cx)) return cx.notify();
       this.pick(this.selected, cx);
     });
-    this.search.open(cx);
     this.input.focus();
     // The host may give the opening overlay focus after its first paint.
     if (!checking()) cx.timer.after(600, () => {
@@ -121,26 +130,32 @@ export class SearchPopup {
     return this.command || this.search.selected;
   }
 
-  /** @param {Context} cx @param {boolean} [prompts] */
-  update(cx, prompts = this.prompts) {
-    const query = this.input.value();
-    if (this.closed || this.search.detail || (query === this.query && prompts === this.prompts)) return false;
-    this.query = query;
+  /** @param {boolean} prompts */
+  criteria(prompts) {
+    const query = this.query = this.input.value();
     this.prompts = prompts;
     this.commands = prompts ? [] : filter(COMMANDS, query);
+    // Close an open quote, or it takes in the role filter.
+    const closed = query.split('"').length % 2 ? query : query + '"';
+    return prompts ? closed + " you:" : query;
+  }
+
+  /** @param {Context} cx @param {boolean} [prompts] */
+  update(cx, prompts = this.prompts) {
+    if (this.closed || this.search.detail || (this.input.value() === this.query && prompts === this.prompts)) return false;
+    this.restoreTop = "";
+    this.search.update(cx, this.criteria(prompts));
     this.command = this.commands[0]?.key ?? "";
     this.lines = []; // Invalidate queued clicks before the next render.
     this.previous = null;
     this.shown = "";
-    // Close an open quote, or it takes in the role filter.
-    const closed = query.split('"').length % 2 ? query : query + '"';
-    this.search.update(cx, prompts ? closed + " you:" : query);
     return true;
   }
 
   /** @param {Context} cx */
   sort(cx) {
     const s = this.search;
+    this.restoreTop = "";
     this.previous = null;
     if (this.command === "more") this.command = "";
     s.update(cx, s.query, s.status, nextSort(s.sort));
@@ -149,6 +164,7 @@ export class SearchPopup {
 
   /** @param {Line} line */
   select(line) {
+    this.restoreTop = "";
     this.previous = null;
     this.command = line.hit ? "" : line.key;
     if (line.hit) this.search.selected = line.key;
@@ -184,6 +200,22 @@ export class SearchPopup {
     this.input.focus();
   }
 
+  /** @param {Detail} d */
+  analyze(d) {
+    if (this.closed || this.search.detail !== d || !canOpenInsights(d)) return;
+    const { excerpt, ...hit } = d.hit;
+    const caller = this.direct ? "sidebar" : "popup";
+    let restore = {};
+    if (this.direct) run("repo-spaces.remember-search");
+    else {
+      const { sort, limit } = this.search;
+      const first = lineAt(this.lines.map((line) => line.height), this.scroll.offset().y);
+      restore = { query: this.query, prompts: this.prompts, sort, limit, selected: hit.key, top: this.lines[first]?.key };
+    }
+    this.dismiss();
+    openInsights({ hit, caller, restore });
+  }
+
   /** @param {KeyEvent} e @param {Context} cx */
   onKey(e, cx) {
     const s = this.search, d = s.detail;
@@ -192,6 +224,7 @@ export class SearchPopup {
     else if (e.keystroke === "ctrl-r" && !e.is_held && !d?.acting) s.retry(cx);
     else if (d) {
       if (e.keystroke === "cmd-enter" && !e.is_held) s.act(cx, this.dismiss);
+      else if (e.keystroke === "ctrl-shift-i" && !e.is_held) this.analyze(d);
       else if (e.key === "left" || e.key === "right") s.page(cx, e.key === "left" ? -1 : 1);
       else if (e.keystroke === "ctrl-p" && !e.is_held) s.prompts(cx, !d.prompts);
       else if ((e.key === "up" || e.key === "down") && d.messages === this.page && this.blocks.length) {
@@ -239,7 +272,15 @@ export class SearchPopup {
     const selected = this.selected;
     const at = lines.findIndex((r) => r.key === selected);
     const shown = at + ":" + selected;
-    if (shown !== this.shown) {
+    if (this.restoreTop && !s.loading) {
+      const first = lines.findIndex((r) => r.key === this.restoreTop);
+      this.restoreTop = "";
+      if (first >= 0) {
+        this.shown = shown;
+        this.scroll.scroll_to_item(first, "top");
+      }
+    }
+    if (shown !== this.shown && !this.restoreTop) {
       this.shown = shown;
       this.scroll.scroll_to_item(at <= 1 ? 0 : at, at <= 1 ? "top" : "center");
     }
@@ -310,6 +351,7 @@ export class SearchPopup {
       .child(h_flex().flex_none().h(32).items_center().gap(6)
         .child(button(t, "back", back, back + " · esc", () => this.back()))
         .child(div().flex_1().min_w(0).truncate().font_semibold().tooltip(hit.name + "\n" + hit.cwd).child(hit.name || hit.id))
+        .when(canOpenInsights(d), (el) => el.child(button(t, "insights", "Insights", "Open Prompt Insights · ⌃⇧I", () => this.analyze(d))))
         .when(!d.error && !d.loading && !d.acting, (el) => el.child(button(t, "act", verb, verb + " · ⌘↵", (cx) => {
           if (s.detail === d) s.act(cx, this.dismiss);
         }, true)))

@@ -72,11 +72,12 @@ fn agy_joins_top_level_summaries_to_explicit_requests_and_planner_text() {
         "brain/{ID}/.system_generated/logs/transcript_full.jsonl"
     ));
     let log = [
-        json!({"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE","content":"<USER_REQUEST>\nask maple\n</USER_REQUEST>\n<ADDITIONAL_METADATA>excluded</ADDITIONAL_METADATA>"}),
+        json!({"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE","content":"<USER_REQUEST>\n  ask maple\n\n</USER_REQUEST>\n<ADDITIONAL_METADATA>excluded</ADDITIONAL_METADATA>"}),
         json!({"type":"USER_INPUT","source":"SYSTEM","status":"DONE","content":"excluded"}),
         json!({"type":"SYSTEM_MESSAGE","content":"excluded"}),
         json!({"type":"GENERIC","content":"excluded"}),
-        json!({"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","content":"maple reply","thinking":"excluded","tool_calls":[{"text":"excluded"}]}),
+        json!({"type":"PLANNER_RESPONSE","source":"MODEL","status":"DONE","content":"  maple reply\n","thinking":"excluded","tool_calls":[{"text":"excluded"}]}),
+        json!({"type":"USER_INPUT","source":"USER_EXPLICIT","status":"DONE","content":"\tplain prompt  \n"}),
     ].map(|v| v.to_string()).join("\n");
     write(path.clone(), format!("{log}\n{{"));
     run(&home, json!({"op":"refresh"}));
@@ -91,11 +92,15 @@ fn agy_joins_top_level_summaries_to_explicit_requests_and_planner_text() {
     assert_eq!(
         read["messages"],
         json!([
-            {"at":0,"role":"user","text":"ask maple"},
-            {"at":1,"role":"assistant","text":"maple reply"}
+            {"at":0,"role":"user","text":"  ask maple\n"},
+            {"at":1,"role":"assistant","text":"  maple reply\n"},
+            {"at":2,"role":"user","text":"\tplain prompt  \n"}
         ])
     );
     assert_eq!(rows(&home, "old")[0]["id"], OTHER);
+    let overview = run(&home, json!({"op":"insights","view":"overview"}));
+    assert_eq!(overview["tools"]["agy"], json!({"sessions":2,"prompts":2}));
+    assert_eq!(overview["coverage"]["titleOnly"], 1);
     assert!(rows(&home, "excluded").is_empty());
     assert!(!state.join("conversation_summaries.db-shm").exists());
     // A database that agy closed badly can keep a WAL without its index.
@@ -219,7 +224,7 @@ END
         ),
     )
     .unwrap();
-    fs::set_permissions(tool, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
     run(home, json!({"op":"refresh","stage":"main"}));
     assert!(!home.join("calls").exists());
     assert_eq!(rows(home, "you:birch")[0]["name"], "Grok notes");
@@ -229,6 +234,9 @@ END
     assert_eq!(row["count"], 2);
     assert_eq!(row["profile"], "grok");
     assert_eq!(row["name"], "Grok notes");
+    let prompts = run(home, json!({"op":"insights","view":"prompts","q":"birch"}));
+    assert_eq!(prompts["tools"]["grok"], json!({"sessions":1,"prompts":1}));
+    assert_eq!(prompts["rows"][0]["role"], "user");
     assert_eq!(row["time"], 1700000000999_i64);
     assert_eq!(rows(home, "ai:literal")[0]["id"], ID);
     assert_eq!(rows(home, "ai:paragraph")[0]["id"], ID);
@@ -236,6 +244,35 @@ END
     assert!(rows(home, "excluded").is_empty());
     run(home, json!({"op":"refresh"}));
     assert_eq!(fs::read_to_string(home.join("calls")).unwrap(), "call\n");
+    let hidden = home.join("hidden");
+    fs::rename(&tool, &hidden).unwrap();
+    run(home, json!({"op":"refresh"}));
+    assert_eq!(rows(home, "ai:birch").len(), 1);
+    let cached = run(home, json!({"op":"insights","view":"prompts","q":"birch"}));
+    assert_eq!(cached["rows"][0]["stale"], true);
+    let log = home.join(".grok/sessions/%2Fsrc%2Fa%20b/prompt_history.jsonl");
+    let followup = json!({"session_id":ID,"prompt":"More details","is_bash":false});
+    let original = fs::read_to_string(&log).unwrap();
+    fs::write(&log, format!("{original}{followup}\n{followup}\n")).unwrap();
+    for _ in 0..2 {
+        run(home, json!({"op":"refresh"}));
+        let page = run(
+            home,
+            json!({"op":"insights","view":"prompts","q":"details"}),
+        );
+        assert_eq!(page["counts"]["prompts"], 2);
+        assert_eq!(page["coverage"]["unordered"], 1);
+        assert_eq!(page["rows"][0]["stale"], true);
+        assert_eq!(rows(home, "ai:birch").len(), 1);
+    }
+    fs::write(&log, original).unwrap();
+    run(home, json!({"op":"refresh"}));
+    assert!(rows(home, "you:details").is_empty());
+    fs::rename(&hidden, &tool).unwrap();
+    run(home, json!({"op":"refresh"}));
+    let recovered = run(home, json!({"op":"insights","view":"prompts","q":"birch"}));
+    assert_eq!(recovered["rows"][0]["stale"], false);
+    assert_eq!(rows(home, "ai:birch").len(), 1);
 }
 
 #[test]
@@ -243,7 +280,7 @@ fn grok_partial_exports_keep_follow_ups_and_assistant_text() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
     meta(home, ID, json!({"title":"Questions","isArchived":false}));
-    let prompts = ["First", "Second", "Second"].map(|prompt| {
+    let prompts = ["  First\n", "Second", "\tSecond\n\n"].map(|prompt| {
         json!({"session_id":ID,"prompt":prompt,"is_bash":false,"timestamp":"2025-07-01T00:00:00Z"}).to_string()
     });
     write(
@@ -259,11 +296,18 @@ fn grok_partial_exports_keep_follow_ups_and_assistant_text() {
     fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
     run(home, json!({"op":"refresh"}));
     let key = &rows(home, "ai:reply")[0]["key"];
+    let revision = rows(home, "you:second")[0]["sessionRevision"].clone();
+    let log = home.join(".grok/sessions/%2Fsrc%2Fa%20b/prompt_history.jsonl");
+    let replacement = home.join("replacement");
+    fs::copy(&log, &replacement).unwrap();
+    fs::rename(replacement, log).unwrap();
+    run(home, json!({"op":"refresh"}));
+    assert_ne!(rows(home, "you:second")[0]["sessionRevision"], revision);
     let expected = json!([
-        {"role":"user","text":"First","at":0},
+        {"role":"user","text":"  First\n","at":0},
         {"role":"assistant","text":"Reply","at":1},
         {"role":"user","text":"Second","at":2},
-        {"role":"user","text":"Second","at":3}
+        {"role":"user","text":"\tSecond\n\n","at":3}
     ]);
     assert_eq!(
         run(home, json!({"op":"read","key":key}))["messages"],
@@ -398,7 +442,7 @@ exit 1
 "#,
     )
     .unwrap();
-    fs::set_permissions(tool, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
     let first = run(home, json!({"op":"refresh"}));
     assert_eq!(first["warnings"], json!([]));
     assert_eq!(rows(home, "you:birch")[0]["id"], ID);
@@ -413,7 +457,7 @@ exit 1
     let updated = fs::read_to_string(&history)
         .unwrap()
         .replace("birch", "maple");
-    fs::write(history, updated).unwrap();
+    fs::write(&history, updated).unwrap();
     run(home, json!({"op":"refresh"}));
     assert_eq!(rows(home, "you:maple")[0]["id"], ID);
     assert!(rows(home, "you:birch").is_empty());
@@ -422,6 +466,14 @@ exit 1
     meta(home, CHILD, json!({"title":"Renamed","isArchived":false}));
     run(home, json!({"op":"refresh"}));
     assert_eq!(calls(CHILD), "call\ncall\n");
+    fs::remove_file(&tool).unwrap();
+    fs::remove_file(&history).unwrap();
+    run(home, json!({"op":"refresh"}));
+    assert!(
+        rows(home, "you:maple").is_empty(),
+        "an empty export cannot preserve a removed project log"
+    );
+    assert_eq!(rows(home, "found")[0]["id"], ID);
 }
 
 #[test]
@@ -464,6 +516,39 @@ fn grok_retains_prompts_when_export_is_missing_or_fails_after_writing() {
 }
 
 #[test]
+fn grok_does_not_treat_removed_project_prompts_as_exported_turns() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    prompts(home);
+    run(home, json!({"op":"refresh"}));
+    assert_eq!(rows(home, "you:birch").len(), 1);
+    // Older project-only sessions predate the export boundary.
+    let cache = Connection::open(home.join(".cache/workbench-search/index.sqlite3")).unwrap();
+    cache.execute("UPDATE parts SET data=CAST(json_remove(CAST(data AS TEXT),'$.exported_turns') AS BLOB) WHERE key=?", [format!("grok:{ID}")]).unwrap();
+    meta(home, ID, json!({"title":"Retained title"}));
+    fs::remove_file(home.join(".grok/sessions/%2Fsrc%2Fa%20b/prompt_history.jsonl")).unwrap();
+    run(home, json!({"op":"refresh"}));
+    assert!(rows(home, "you:birch").is_empty());
+    assert_eq!(rows(home, "retained")[0]["id"], ID);
+}
+
+#[test]
+fn grok_keeps_a_user_only_export_on_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    meta(home, ID, json!({"title":"Before"}));
+    let tool = home.join("grok");
+    fs::write(&tool, "#!/bin/sh\necho '## User\nOriginal prompt'\n").unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+    run(home, json!({"op":"refresh"}));
+    assert_eq!(rows(home, "you:original").len(), 1);
+    fs::write(&tool, "#!/bin/sh\nexit 2\n").unwrap();
+    meta(home, ID, json!({"title":"After"}));
+    run(home, json!({"op":"refresh"}));
+    assert_eq!(rows(home, "you:original").len(), 1);
+}
+
+#[test]
 fn grok_keeps_exported_replies_when_a_later_export_fails() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
@@ -471,15 +556,22 @@ fn grok_keeps_exported_replies_when_a_later_export_fails() {
     let tool = home.join("grok");
     fs::write(
         &tool,
-        "#!/bin/sh\nprintf '## User\\nask\\n## Assistant\\nwalrus\\n'\n",
+        "#!/bin/sh\nprintf '## User\\n\\n  ask\\n\\n\\n## Assistant\\n\\n  walrus\\n\\n'\n",
     )
     .unwrap();
     fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
     run(home, json!({"op":"refresh"}));
     assert_eq!(rows(home, "ai:walrus")[0]["name"], "Before");
+    let read = run(home, json!({"op":"read","key":format!("grok:{ID}")}));
+    assert_eq!(read["messages"][0]["text"], "  ask\n");
+    assert_eq!(read["messages"][1]["text"], "  walrus");
     fs::write(&tool, "#!/bin/sh\nexit 1\n").unwrap();
     meta(home, ID, json!({"title":"After","isArchived":false}));
     run(home, json!({"op":"refresh"}));
+    assert_eq!(rows(home, "ai:walrus")[0]["name"], "After");
+    fs::write(&tool, "#!/bin/sh\necho 'Unknown export format'\n").unwrap();
+    let retry = run(home, json!({"op":"refresh"}));
+    assert!(!retry["warnings"].as_array().unwrap().is_empty());
     assert_eq!(rows(home, "ai:walrus")[0]["name"], "After");
 }
 
@@ -503,6 +595,51 @@ fn grok_does_not_export_a_linked_database() {
     run(home, json!({"op":"refresh"}));
     assert!(!home.join("calls").exists());
     assert!(rows(home, "excluded").is_empty());
+}
+
+#[test]
+fn unreadable_grok_project_does_not_hide_or_freeze_other_projects() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    prompts(home);
+    let log = home.join(".grok/sessions/%2Fother/prompt_history.jsonl");
+    let private = home.join("private");
+    write(
+        private.clone(),
+        json!({"session_id":CHILD,"prompt":"Private","is_bash":false}).to_string(),
+    );
+    fs::create_dir_all(log.parent().unwrap()).unwrap();
+    symlink(&private, &log).unwrap();
+    let refresh = || run(home, json!({"op":"refresh"}));
+    let stale =
+        || run(home, json!({"op":"insights","view":"overview"}))["coverage"]["stale"].clone();
+    let warning = json!(["Some Grok prompts are unavailable."]);
+    assert_eq!(refresh()["warnings"], warning);
+    assert_eq!(rows(home, "you:birch").len(), 1);
+    assert!(rows(home, "private").is_empty());
+    assert_eq!(stale(), 0);
+
+    fs::remove_file(&log).unwrap();
+    fs::copy(&private, &log).unwrap();
+    assert_eq!(refresh()["warnings"], json!([]));
+    assert_eq!(rows(home, "you:private").len(), 1);
+    fs::remove_file(&log).unwrap();
+    symlink(&private, &log).unwrap();
+    let healthy = home.join(".grok/sessions/%2Fsrc%2Fa%20b/prompt_history.jsonl");
+    let updated = fs::read_to_string(&healthy)
+        .unwrap()
+        .replace("birch", "elm");
+    fs::write(healthy, updated).unwrap();
+    for _ in 0..2 {
+        assert_eq!(refresh()["warnings"], warning);
+        assert_eq!(rows(home, "you:elm").len(), 1);
+        assert_eq!(rows(home, "you:private").len(), 1);
+        assert_eq!(stale(), 1);
+    }
+    fs::remove_file(log).unwrap();
+    assert_eq!(refresh()["warnings"], json!([]));
+    assert!(rows(home, "private").is_empty());
+    assert_eq!(stale(), 0);
 }
 
 #[test]

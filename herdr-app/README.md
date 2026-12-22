@@ -2,7 +2,7 @@
 
 I use the desktop layout to keep a terminal, its Git checkout, and its notes together. A repository can have several checkouts. A checkout can have several terminals. I can leave a test running in one and open a second terminal in the same folder, all from the sidebar.
 
-[Enable the layout](#enable-the-layout) · [Use the sidebar](#find-the-right-terminal) · [All nine mods](#what-each-mod-does) · [Accounts](#accounts) · [Development](#change-workbench)
+[Enable the layout](#enable-the-layout) · [Use the sidebar](#find-the-right-terminal) · [All ten mods](#what-each-mod-does) · [Accounts](#accounts) · [Development](#change-workbench)
 
 ## Enable the layout
 
@@ -33,7 +33,7 @@ See the [status symbols and keyboard controls](docs/sessions.md#read-the-sidebar
 
 ## What each mod does
 
-The desktop layout uses nine mods from this repo. The links below open their source folders.
+The desktop layout uses ten mods from this repo. The links below open their source folders.
 
 ### Start and follow work
 
@@ -45,6 +45,7 @@ The desktop layout uses nine mods from this repo. The links below open their sou
 ### Keep context nearby
 
 - [Notes and Stickies](mods/repo-notes/) give me a shared repository note, separate worktree notes, and reminders over the terminal. I use the [scope menu](docs/notes.md) to keep a feature checklist out of other checkouts.
+- [Prompt Insights](mods/prompt-insights/) opens from the chart beside Stickies or a verified search result. I can [browse prompts and check repeated instructions](docs/sessions.md#prompt-insights) across machines. The local review preview shows the proposed request. Sending is disabled.
 - [Vitals](mods/vitals/) puts CPU use, memory use, and free disk space in the sidebar. When several builds slow down, I can check the Mac before restarting a job.
 
 ### Check and finish Git work

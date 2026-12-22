@@ -144,11 +144,11 @@ export default class RepoStart extends View {
 
   /** @param {unknown} _props @param {Context} cx */
   init(_props, cx) {
-    /** @type {StartProps | {step: "search", hit?: import("./search.js").Hit}} */
+    /** @type {StartProps | import("./finder.js").SearchProps} */
     const p = props() ?? {};
     this.openingSize = overlaySize(START_SIZE);
     if (p.step === "search") {
-      this.finder = new SearchPopup(p.hit, cx, () => this.dismiss());
+      this.finder = new SearchPopup(p, cx, () => this.dismiss());
       return;
     }
     this.open = p.open ?? [];

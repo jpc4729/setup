@@ -218,6 +218,8 @@ export default class RepoSpaces extends View {
           setShared("workspace.panels", [...new Set([...(Array.isArray(enabled) ? enabled : []), "files", "changes"])]);
         }
         if (command === "focus") this.focusCommand();
+        if (command === "remember-search") this.rememberSearch();
+        if (command === "return-search") this.returnSearch(cx);
         if (command === "finish" || command === "finish-current") this.engine.finishCommand(command, cx);
         if (command.startsWith("git-") || command.endsWith("-confirmed")) this.engine.gitCommand(command, cx);
         if (command.startsWith("worktree-")) this.engine.worktreeCommand(command, cx);
@@ -552,8 +554,45 @@ export default class RepoSpaces extends View {
     if (!this.sessionsView || sidebarLayout(this.sidebar.read()).rail || this.query.value().trim() !== this.results.query ||
       !this.results.rows.includes(hit)) return;
     this.results.selected = hit.key;
+    const { sort, status, limit, selected } = this.results;
+    const y = this.searchScroll.offset().y;
+    const first = this.results.rows[Math.floor(y / HIT_HEIGHT)]?.key;
+    this.readerSearch = { query: this.query.value(), sort, status, limit, selected, first, y };
     this.openSearch(hit);
     cx.notify();
+  }
+
+  // Opening another reader beside Insights must not replace its return point.
+  rememberSearch() {
+    this.insightsSearch = this.readerSearch;
+    this.readerSearch = null;
+  }
+
+  /** @param {Context} cx */
+  returnSearch(cx) {
+    const saved = this.insightsSearch;
+    if (!saved) return;
+    this.insightsSearch = null;
+    this.switchView(true, cx);
+    this.picker = null;
+    this.results.open(cx, saved.query.trim(), saved.status, saved.sort, saved);
+    this.restoreScroll = { ...saved, current: this.searchScroll.offset().y, height: this.searchScroll.viewport_size().height };
+    this.query.set_value(saved.query);
+    this.query.focus();
+  }
+
+  // A plain scroll handle only reveals a child. Keep its position if the
+  // list stayed put. Otherwise reveal the far edge of the saved viewport.
+  /** @param {number} activeAt */
+  restoreSearchRow(activeAt) {
+    const { first, y, height, current } = this.restoreScroll;
+    this.restoreScroll = null;
+    const rows = this.results.rows;
+    const top = rows.findIndex((hit) => hit.key === first);
+    if (top < 0) return activeAt;
+    if (current === y && top === Math.floor(y / HIT_HEIGHT)) return -1;
+    if (current > top * HIT_HEIGHT) return top;
+    return Math.min(top + Math.max(0, Math.ceil(height / HIT_HEIGHT) - 1), rows.length - 1);
   }
 
   /** @param {Context} cx */
@@ -1271,6 +1310,10 @@ export default class RepoSpaces extends View {
     const selected = activeAt < 0 ? null : activeId;
     const changed = selected !== viewport.revealed || (!flat && collapsed !== this.rail);
     let reveal = changed ? activeAt : -1;
+    const restore = this.restoreScroll;
+    if (restore && (!this.results.active || this.results.query !== restore.query.trim() || this.results.selected !== restore.selected
+      || this.results.sort !== restore.sort || this.results.status !== restore.status)) this.restoreScroll = null;
+    if (finding && this.restoreScroll && !this.results.loading) reveal = this.restoreSearchRow(activeAt);
     // The active pane can enter or leave a filter without changing the keyboard row.
     if (activeId !== viewport.activeId) viewport.lastFocus = null;
     viewport.activeId = activeId;
@@ -1375,6 +1418,8 @@ export default class RepoSpaces extends View {
           if (over) viewport.watch(scroll, cx);
         })
         .children(out).when(!flat, (el) => el.children(disconnected))
+        .when(finding && Boolean(this.restoreScroll) && !out.length, (el) =>
+          el.child(div().flex_none().h(restore.y + restore.height)))
         .when(live && !out.length, (el) => el.child(emptySessions(this.sessionFilter, totals, t, this.chooseFilter)))
         .when(finding && !out.length && !searchNotice, (el) => el.child(div().p(10).text_color(t.muted).child("No matches"))))
       .when(finding && this.results.more && !this.results.loading, (el) => el.child(moreResults(t, this.moreHits)))

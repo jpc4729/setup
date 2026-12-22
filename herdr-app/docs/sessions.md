@@ -55,13 +55,47 @@ To filter the sidebar in place, choose Sessions and type in “Search sessions�
 
 In the search window, `Ctrl P` switches between prompts and full history, `Ctrl S` changes the sort order and `Ctrl R` retries a failed request. Commands remain available while history loads.
 
+Open a saved result from either search. Choose “Insights” or press `Ctrl Shift I` to inspect the matching prompt or the session around a reply or title. The action requires a verified saved result. A live pane alone is insufficient. Back returns to that search and restores the selected row. If the source changed, search again.
+
 ### History and privacy
 
-Each ready machine needs the Workbench install from `./install.sh`. Search sends the query to those machines. Each machine keeps its own SQLite index in `${XDG_CACHE_HOME:-$HOME/.cache}/workbench-search/index.sqlite3`. The index includes message text in plain text. The folder and database allow access only to their owner. To rebuild the index, close search, wait for updates to finish and move the `workbench-search` cache folder aside. Opening search rebuilds it from the original files. When you delete a conversation, the next search also erases its text from the index. If a folder cannot be read, search shows a warning and keeps the sessions it already indexed. Search skips a tool home that is a link, such as `~/.claude-work`, and shows a warning.
+Each ready machine needs the Workbench install from `./install.sh`. Search sends the query to those machines. Each machine keeps its own SQLite index in `${XDG_CACHE_HOME:-$HOME/.cache}/workbench-search/index.sqlite3`. The index stores message text and local feedback in plain text. Only its owner can access the folder and databases. A review preview uses `reviews.sqlite3` in the same folder for short-lived reservation details. It stores no message bodies there.
+
+The next refresh that confirms a deletion removes the deleted history and its dependent feedback from the index. If a folder cannot be read, search warns you and keeps its saved results. If Grok cannot export a session or returns an unknown format, search keeps cached replies and includes new prompts from the project log. Repeated failures leave unchanged results open. It marks this history as stale. Stale history cannot support a recommendation or a review. Search skips linked tool homes such as `~/.claude-work` and shows a warning.
+
+To rebuild the index, close search and Prompt Insights, wait for updates to finish and move the `workbench-search` cache folder aside. Opening search rebuilds history from the original files. Feedback stays in the old folder. Rebuilding can recover indentation missing from older Grok or Antigravity imports if the original text is still available.
 
 The first search can take time to index a large history. Later searches show cached results while changes load. No search service runs in the background between searches. You can browse results while another machine connects. If a page fails to load, Retry requests the same page.
 
-Search reads Claude Code profiles, Codex sessions and archived rollouts, Antigravity CLI summaries and transcript logs, and Grok session exports and prompt history. It groups split Codex files by session and profile. It excludes known worker conversations, injected instructions and tool output from saved history. A session without a readable transcript can have only a name or saved prompts. A live session without a verified link to its saved history can appear separately. If two terminals show the same session, each has its own row and a text match appears on one of them. Archived sessions can be read even when the tool cannot resume them.
+Search reads Claude Code profiles, Codex sessions and archived rollouts, Antigravity CLI summaries and transcript logs, and Grok session exports and prompt history. It groups split Codex files by session and profile. If the files disagree on the order or text of a shared message, the reader shows “Order unknown”. You can still search the messages. They cannot support a recommendation. It excludes known worker conversations, injected instructions and tool output from saved history. A session without a readable transcript can have only a name or saved prompts. A live session without a verified link to its saved history can appear separately. If two terminals show the same session, each has its own row and a text match appears on one of them. Archived sessions can be read even when the tool cannot resume them.
+
+## Prompt Insights
+
+Choose the chart after Stickies or press `Cmd Shift P` and choose “Prompt Insights”. The window opens on Overview. Select Prompts, Sessions, Patterns or Recommendations. In narrow windows use the view menu. Use Tab to move between controls, arrow keys to move in a list and Enter to open a row. Escape closes a menu or preview, goes back or closes the window. Browsing never starts or resumes a terminal.
+
+To find guidance about bold fonts, open Prompts, choose “All dates” and search for `"bold fonts"`. Try `bold` for a wider search. The filter matches your messages. Use “Search or run” to include replies and session names. Select a machine, tool or project to narrow the results. Only selected ready machines receive the prompt filter. An offline machine drops out of the totals until it reconnects.
+
+“Sessions updated” defaults to the last 30 days. It includes the start of the range and excludes its end. The time belongs to the session. A prompt can be older. “All dates” includes undated sessions. Opening an older search result leaves your filters in place. Use “Refresh saved history” to move the date range to the current time and check for new sessions on all selected machines.
+
+Overview counts saved user messages once per session after merging split logs. A fork counts as a separate session. Live panes add nothing. A title alone counts as one session and zero prompts. Projects are distinct paths on each machine. With a text filter the counts cover matching prompts and the sessions that contain them. The reader marks inherited prompts and prompts of unknown origin. Missing replies, incomplete history and uncertain message order limit what you can conclude.
+
+Choose “View session” for context. Use Previous, Next or a message number to move between saved messages. Earlier and Later show other byte ranges of a long message. “Copy prompt” copies one complete user message up to 8 MiB, including indentation. A failed or cancelled copy leaves the clipboard unchanged. You can still read larger messages in parts. If session details are too large for a results page, the list stops at the last readable row and shows a warning. Retry requests the page again. Refresh checks for changes to the original history.
+
+### Patterns and recommendations
+
+Press Enter or choose Search to update a pattern filter. Patterns show exact repeats and short English instructions found in at least three sessions on one machine. A phrase counts once per prompt. Open an example to check the original text. A recommendation needs at least three independent sources. Inherited copies add no independent support. Unknown origins, conflicts or withdrawals can prevent a suggestion even when the text filter hides the conflicting message. Compound requests such as “Use bold and italics” can appear as examples. They do not qualify as a single rule.
+
+“Copy rule” writes only to your clipboard. Useful, Dismiss and Restore apply to that version of the suggestion on its source machine. A temporary read failure hides the suggestion until the source is available again. Adding a different session to the same Grok project log keeps your feedback. These actions leave the original history and project rules unchanged.
+
+### Review a local prompt or session
+
+Sending is disabled. Workbench has no verified provider with a fixed account, billing route and isolated environment. “Review prompt…” and “Review session…” let you inspect the proposed request for local history. Nothing goes to a model. Remote history cannot be reviewed. A session with only assistant replies stays readable. Review requires at least one indexed user prompt.
+
+The preview shows whole messages, instructions, omissions and an expiry. The prompt budget is 32 KiB of message text with up to two messages on each side. A session can use 64 KiB. A target that cannot fit, a missing prerequisite or an unverified source blocks sending. Use “Open omission” to inspect a saved message left out of the preview.
+
+If sending becomes available, check Destination and the exact request first. Send would share that request with the named external provider. It can contain secrets and use your quota. Cancel discards a preview. Stop cannot guarantee that a request already sent was free. A retry requires a new preview and consent.
+
+Prompt ratings are model estimates. An overall rating requires verified quotes, a reply, reliable order and at least four supported criteria including clarity and context. Overview shows a median only for rated local prompts, with separate counts for each model and rubric. Session feedback links observations to messages and has no overall score.
 
 ## Find a live session
 

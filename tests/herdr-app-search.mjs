@@ -9,7 +9,7 @@ registerHooks({
   resolve: (name, ctx, next) => name === "herdr"
     ? { url: `data:text/javascript,${encodeURIComponent(host)}`, shortCircuit: true } : next(name, ctx),
 });
-const { SessionSearch } = await import("../herdr-app/mods/repo-spaces/search.js");
+const { SessionSearch, canAnalyze } = await import("../herdr-app/mods/repo-spaces/search.js");
 const modal = await import("../herdr-app/mods/repo-start/search.js");
 assert.equal(modal.SessionSearch, SessionSearch);
 
@@ -45,6 +45,20 @@ function setup(handle) {
   };
   return { app, calls, runs, cx, search: new SessionSearch() };
 }
+
+test("only saved names and anchored turns have an Insights action, including saved hits with a live pane", () => {
+  const name = { ...hit("one"), sourceKey: "one", key: '["studio","one"]', machine: "studio", sessionRevision: "r", at: 0 };
+  const turn = { ...name, role: "user", turn: "first", anchor: "a", byte: 0 };
+  assert.ok(canAnalyze(name));
+  assert.ok(canAnalyze(turn));
+  assert.ok(canAnalyze({ ...turn, role: "assistant", terminal: "studio/t2", savedTime: 0 }));
+  assert.equal(canAnalyze(undefined), false);
+  for (const extra of [{ sourceKey: "live:t1" }, { role: "other" }, { turn: "" }, { anchor: "" }, { role: "name" },
+    { sessionRevision: "" }, { machine: null }, { at: -1 }, { at: 1.5 }, { byte: -1 }, { byte: 0.3 }]) {
+    assert.equal(canAnalyze({ ...turn, ...extra }), false, JSON.stringify(extra));
+  }
+  assert.equal(canAnalyze({ ...name, sessionRevision: undefined }), false);
+});
 
 test("the two views do no idle work and keep requests and filters separate", async () => {
   const { cx, app, calls, search } = setup(({ op, q }) => op === "refresh" ? { changed: false } : page([hit(q)]));

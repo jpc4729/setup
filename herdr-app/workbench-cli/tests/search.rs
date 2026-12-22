@@ -244,11 +244,14 @@ fn live_overlay_counts_identity_and_recovery() {
     assert_eq!(page["rows"][0]["profile"], "claude-mode1");
     assert_eq!(page["rows"][0]["terminal"], "studio/t2");
     let mut renamed = live.clone();
+    renamed[0]["time"] = json!(4_000_000_000_000_i64);
     renamed[0]["name"] = json!("Terminal label");
     for title in ["Same", "Terminal label"] {
         let result = home.run(json!({"op":"query","state":"blocked","live":renamed,"q":title}));
         assert_eq!(result["rows"][0]["name"], title);
         assert_eq!(result["rows"][0]["terminal"], "studio/t2");
+        assert_eq!(result["rows"][0]["time"], renamed[0]["time"]);
+        assert_eq!(result["rows"][0]["savedTime"], page["rows"][0]["time"]);
     }
     assert_eq!(
         home.run(json!({"op":"query","q":"is:saved","live":live}))["rows"][0]["profile"],
@@ -732,5 +735,60 @@ fn benchmark_search() {
             times[times.len() / 2],
             times[times.len() * 95 / 100]
         );
+    }
+}
+
+// Keep the original search workload unchanged. This one exercises user-only counts
+// and pages, including a second process refreshing the same index.
+#[test]
+fn benchmark_insights() {
+    let home = Home::new();
+    let sessions = if cfg!(debug_assertions) { 2 } else { 1000 };
+    for i in 0..sessions {
+        let id = format!("01942906-c44c-7501-90cb-{i:012}");
+        let turns = (0..50).map(|j| json!({
+            "type":"user","sessionId":id,"cwd":home.root(),
+            "message":{"content":format!("Project {i} task {j}. Check the release summary.")}
+        })).collect::<Vec<_>>();
+        home.write(&format!(".claude/projects/test/{id}.jsonl"), &turns);
+    }
+    let refresh = json!({"op":"refresh"});
+    let start = Instant::now();
+    assert!(home.run(refresh.clone())["error"].is_null());
+    eprintln!("build {sessions} sessions {:?}", start.elapsed());
+    for concurrent in [false, true] {
+        for view in ["overview", "prompts"] {
+            let request = json!({"op":"insights","view":view,"limit":30});
+            let mut samples = Vec::new();
+            for _ in 0..if cfg!(debug_assertions) { 1 } else { 21 } {
+                let writer = concurrent.then(|| {
+                    home.command(refresh.clone())
+                        .stdout(std::process::Stdio::piped())
+                        .spawn()
+                        .unwrap()
+                });
+                let start = Instant::now();
+                let reply = home.run(request.clone());
+                samples.push(start.elapsed());
+                if let Some(child) = writer {
+                    let out = child.wait_with_output().unwrap();
+                    assert!(out.status.success());
+                    assert!(
+                        serde_json::from_slice::<Value>(&out.stdout).unwrap()["error"].is_null()
+                    );
+                }
+                assert_eq!(reply["counts"]["prompts"], sessions * 50, "{reply}");
+                assert_eq!(reply["counts"]["sessions"], sessions);
+                if view == "prompts" {
+                    assert_eq!(reply["rows"].as_array().unwrap().len(), 30);
+                }
+            }
+            samples.sort();
+            eprintln!(
+                "{view} concurrent={concurrent} median {:?}, p95 {:?}",
+                samples[samples.len() / 2],
+                samples[samples.len() * 95 / 100]
+            );
+        }
     }
 }

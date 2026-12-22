@@ -80,6 +80,7 @@ For merged settings, a changed file gets a private `.bak` containing its previou
 
 - Copies `src/AGENTS.md` into `~/.local/src`, and merges `worktrunk/config.toml` into `~/.config/worktrunk/config.toml`.
 - Copies the [Herdr desktop mods](../herdr-app/mods/) and `AGENTS.local.md`. Each mod gets local copies of its shared modules. The guides stay in the setup checkout.
+- [Search and Prompt Insights](../herdr-app/docs/sessions.md#history-and-privacy) share an owner-only, plain-text index on each machine. It stores saved conversation text and local feedback. The first refresh builds the index or upgrades an existing one. External reviews are disabled.
 - Builds the [`workbench` layout](../herdr-app/README.md#enable-the-layout) from Herdr’s `main` layout. Save any edits to `~/.config/herdr-app/layouts/workbench.json` elsewhere before you rerun the installer. It replaces a changed layout without making a `.bak` file.
 - On macOS, installs [the Herdr login item](../herdr-app/workbench-cli/com.jpc4729.herdr-login.plist) in `~/Library/LaunchAgents`. The installer leaves an existing file or link in place.
 - Copies [Workbench templates](../herdr-core/templates/) into `~/.config/herdr-core/templates` or the corresponding folder under `XDG_CONFIG_HOME`.

@@ -69,6 +69,8 @@ const host = `
   export const shared = (key) => app.shared[key], setShared = (key, value) => { app.shared[key] = value; };
   export const notify = (note) => app.notices.push(note);
   export const run = (...args) => app.commands.push(args);
+  export const openOverlay = (spec) => { app.overlay = spec; };
+  export const nextCommand = () => new Promise(resolve => { app.send = resolve; });
   export const spaces = () => [{ id: "s1", active: true, machine: app.machine, tabs: [{id:"a", active:true}] }];
   export const panes = () => [app.pane];
   export const exec = (...args) => app.exec(...args);
@@ -92,7 +94,8 @@ async function settle() {
 function block(part) {
   app.props = { part };
   const view = new Notes();
-  view.init(app.props, cx);
+  // The toolbar listens for commands for its lifetime. Don't wait for it to close.
+  view.init(app.props, part === "tools" ? { ...cx, spawn(fn) { fn(cx); } } : cx);
   const draw = view.render.bind(view);
   view.render = (cx) => {
     app.rendering = true;
@@ -164,6 +167,26 @@ await test("only the measured toolbar width is reserved, even after a branch or 
   app.pane.branch = null;
   measure(105);
   assert.deepEqual(app.commands.at(-1), ["layout.resize", { id: "repo-tools", px: 84 }]);
+});
+
+await test("the chart and keyboard open one content-sized window that can shrink during zoom", async () => {
+  app.pane.branch = "feature/".repeat(80);
+  const tools = block("tools");
+  const bar = element(tools.render(cx), "toolbar-buttons");
+  assert.deepEqual(bar.slice(-2).map(el => el.name), ["toggle-stickies", "prompt-insights"]);
+  const icon = element(bar, "prompt-insights");
+  assert.equal(icon.tip, "Prompt Insights");
+  icon.click({}, cx);
+  assert.deepEqual(app.overlay, {
+    mod: "prompt-insights", key: "prompt-insights", kind: "window", props: {},
+  });
+  app.width = 872;
+  app.height = 1312;
+  app.zoom = 2;
+  app.send("insights");
+  await Promise.resolve();
+  assert.deepEqual([app.overlay.key, app.overlay.width, app.overlay.height], ["prompt-insights", undefined, undefined]);
+  assert.equal(app.overlay.keep, undefined);
 });
 
 await test("the branch action carries the selected checkout and all buttons still work at rail width", async () => {

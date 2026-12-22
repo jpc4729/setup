@@ -85,11 +85,11 @@ When one part must pass before another can start, a [planner](claude/agents/plan
 
 1. T1 adds the counter in `src/limits.ts`. The main session runs the ticket’s check. Request 100 must pass and request 101 must fail for the same key within a minute.
 2. T2 and T3 both say `After: T1`. Once T1 passes, one worker connects the counter to `src/middleware/rate-limit.ts`. Another tests the counter directly in `tests/rate-limit.test.ts`. They can start together because neither needs the other’s changes. If they needed the same file, the planner would put them in sequence.
-3. The main session [checks each ticket](claude/plan-build.md) and runs the shared build or type check. A failed check goes back to the worker with the command and the failing lines. Only tickets that pass get `Status: done` and a `Result:` in the plan.
+3. The main session [checks each ticket](skills/my-skills/build-plan/SKILL.md) and runs the shared build or type check. A failed check goes back to the worker with the command and the failing lines. Only tickets that pass get `Status: done` and a `Result:` in the plan.
 
 Here’s why I check the pieces together. The counter could pass every unit test while the middleware sends it the same key for every customer. In one minute, request 101 from key A should get HTTP 429 and the first request from key B should get HTTP 200.
 
-The main session checks the combined diff and runs the full CI test suite for code changes. For planned work, a [reviewer](docs/agents.md#native-roles-and-review) looks for defects and a verifier checks the reported results.
+Before work starts, the main session records these checks under `## Claims` in the plan and gives each worker its claims. The [finish skill](skills/my-skills/finish/SKILL.md) checks the combined diff and runs the full CI test suite for code changes. For planned work, the [review-work skill](skills/my-skills/review-work/SKILL.md) sends a reviewer to look for defects and a verifier to check the claims.
 
 ### What I keep and what goes in /tmp
 
@@ -100,6 +100,8 @@ The main session checks the combined diff and runs the full CI test suite for co
 If I return to a blocked run, `logs/run.md` tells me who owns each task and which questions are open. For T1, I can compare the assignment in `logs/counter.brief.md` with the worker’s report in `logs/counter.a1.r1.md`. Each attempt and follow-up gets a separate report, so a late answer can’t replace a newer one.
 
 After the checks and review, the coordinator stops its finished workers and uses `herd.py clean` to remove that run’s folder. I can close the terminals, keep the plan, and review just the three files in the commit dialog below.
+
+Workbench also [cleans prompt history](skills/my-skills/workbench/references/limits.md#prompt-history) in Claude Code and Codex, except on `start --dry-run`. It replaces recognized worker prompts and notices with spaces. A pasted copy of an exact notice can disappear too. Session transcripts stay intact.
 
 The [coordination guide](docs/agents.md#running-workbench) explains how Workbench checks declared paths for overlap, queues tasks when all three direct slots are full, and recovers reports after a restart.
 

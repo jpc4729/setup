@@ -1,6 +1,6 @@
 # How I coordinate agents
 
-I develop the workflow in [Claude Code](../claude/README.md) first. [Codex](../codex/AGENTS.md) and the [Grok Build CLI](../grok/AGENTS.md) follow the same [plan](../claude/plan-build.md) and [review](../claude/review.md) guides. The last section of the review guide is specific to Claude Code. The Grok settings target the unified CLI 2.x.
+I develop the workflow in [Claude Code](../claude/README.md) first. [Codex](../codex/AGENTS.md) and the [Grok Build CLI](../grok/AGENTS.md) use the same [build-plan](../skills/my-skills/build-plan/SKILL.md), [finish](../skills/my-skills/finish/SKILL.md) and [review-work](../skills/my-skills/review-work/SKILL.md) skills. The Grok settings target the unified CLI 2.x.
 
 ## Choose the right kind of help
 
@@ -29,9 +29,13 @@ Each tool has a worker and a reviewer template. Workers default to the coordinat
 - Claude Code uses `~/.claude`, and Codex uses `~/.codex`, even when the coordinator runs under another account. A Herdr Core process with `CLAUDE_CONFIG_DIR` or `CODEX_HOME` set blocks workers for the corresponding tool.
 - Both Codex templates require `gpt-6.3-astra` and use `--no-daemon`. Changing the main Codex model leaves this requirement in place. Review the [template launch options](../herdr-core/templates/) when you [customize your guards](../guard/README.md).
 
+### Prompt history
+
+Except on `start --dry-run`, `herd.py` cleans recognized Workbench prompts from Claude Code and Codex history, even when Grok runs the command. This includes eligible linked accounts. It preserves other prompts and leaves transcripts and Grok history alone. A pasted copy of an exact notice can disappear too. See [account and message checks](../skills/my-skills/workbench/references/limits.md#prompt-history).
+
 ### Who owns what
 
-The coordinator creates a run folder with `scratch herd-<slug>` and records tasks, owners, decisions, and questions in `logs/run.md`. For each editing worker, the brief lists its goal, files, exclusions, and check. Concurrent workers get separate ports or build folders when needed.
+The coordinator creates a run folder with `scratch herd-<slug>` and records tasks, owners, decisions, and questions in `logs/run.md`. For each editing worker, the brief lists its goal, files, exclusions, claims and check. Concurrent workers get separate ports or build folders when needed.
 
 The coordinator launches each Workbench agent with [herd.py](../skills/my-skills/workbench/scripts/herd.py). A direct `hc run` bypasses coordination. The main session has three direct slots across its runs. Each direct worker or reviewer has one child slot. A child cannot start another Workbench session. Idle and blocked workers still occupy slots. Native subagents cannot use this skill and do not occupy Workbench slots.
 
@@ -58,9 +62,9 @@ Each worker writes a report in `logs/<name>.a<attempt>.r<round>.md`. A new attem
 The main session owns the final result. The [Claude guide](../claude/README.md#agents) describes the individual role prompts.
 
 - A `scout` locates relevant files. A `researcher` checks external sources. A `designer` compares user flows. A `browser` exercises the app in a real browser.
-- A `planner` writes one to five tickets when tasks depend on each other. A fresh `worker` handles each ready ticket. Claude Code also has a `clerk` for narrow reads, summaries, and counts.
+- A `planner` writes one to five tickets when tasks depend on each other. The main session records testable claims under `## Claims` in the plan and gives each ready ticket and its claims to one fresh `worker`. Claude Code also has a `clerk` for narrow reads, summaries, and counts.
 - A `reviewer` looks for defects. A `verifier` checks specific claims against evidence. I use both for a plan or changes involving stored data, schemas, money, login, permissions, concurrency, or a shared API.
-- For other changes, a typo or comment fix, or up to two files and 30 lines in total, gets the main session’s review. Larger changes get a separate reviewer. Agents that report problems check the fixes once.
+- For other changes, a typo or comment fix, or a change of at most 30 lines, gets the main session’s review. Larger changes get a separate reviewer. Agents that report problems check the fixes at most twice.
 
 ## Models and effort
 
@@ -79,17 +83,15 @@ browser     Sonnet 5.6 · high     GPT-6.3 Astra · high    grok-4.7 · high
 ```
 
 - Grok's subagents use its default model and set only the effort. A second verifier in a two-model check runs on `grok-4.6`.
-- Codex uses `gpt-6.3-astra` for all sessions, `/review` and subagents. Each new subagent gets a brief and starts at `high` by default. The main agent selects `xhigh` for planning, implementation, review, verification and other work that needs extra reasoning. The desktop app opens `/review` in a separate chat. Codex replies at low verbosity, has memories and analytics off, and its status line shows the folder, branch, model, effort, context left and usage limits.
+- Codex uses `gpt-6.3-astra` for all sessions, `/review` and subagents. Each new subagent gets a brief and starts at `high` by default. The main agent selects `xhigh` for planning, implementation, review and verification. The desktop app opens `/review` in a separate chat. Codex replies at low verbosity, has memories and analytics off, and its status line shows the folder, branch, model, effort, context left and usage limits.
 
 ## Working rules
 
-- Do exactly what you ask, at the quality a strict senior reviewer would approve.
-- Favor clear code. Share logic that must stay in sync. Check callers, configuration and public contracts before removing obsolete code or dependencies.
-- Check answers, analysis and reviews against their sources without editing. For code changes, run the full CI test suite. Limit lint, format and type checks to the affected files.
-- Follow the repo's test rule. When it has none, add a test for each bug fix and each new branch of logic, where the repo keeps tests of that kind, through the public interface.
-- Make routine, reversible choices and leave unrelated bugs alone. Ask only for a required approval, a step only you can take or an important decision without a safe default.
-- Reply in ASD-STE100 Simplified Technical English, with evidence and no bold.
-- Build simple changes directly. For complex work, start workers on open tickets once their dependencies pass. Resume with the remaining tickets. Check the whole diff before any requested commit. Report any remaining defect first.
+- Use the smallest clear change that meets the request. Protect data, security and accessibility.
+- Answer questions and report reviews or verification without edits. Give findings with evidence in ASD-STE100 Simplified Technical English.
+- Ask for approval before irreversible data loss, spending money or paid quota, changing production or shared systems, sending or publishing as the user, or changing credentials, keys or access. Move personal files to the Trash with `/usr/bin/trash`. Never empty it in the same session.
+- After edits, check the full diff before a completion report or a requested commit. Update affected docs. Run lint, formatting and type checks on affected files and the full CI test suite for code changes. Skip checks that passed on the same content.
+- Follow the repo's test rules, including for fixes after review. If it has none, test each bug fix and new branch through public behavior. Mock only external code.
 - Claude Code and Grok start a workflow only when the current request contains `ultracode`. They allow up to three retry rounds. They report a failed workflow and leave it stopped.
 - Codex creates a goal, scheduled task or cloud task only on request. It marks a goal blocked after three consecutive turns with the same blocker and waits for a request to resume.
 
@@ -102,6 +104,10 @@ browser     Sonnet 5.6 · high     GPT-6.3 Astra · high    grok-4.7 · high
 ## Skills and checks
 
 The [skill catalog](../skills/README.md) lists the skills shared by the three tools and their sources.
+
+Run `python3 -I tests/workflow.py` with Python 3.9 or later and `yq` to check the rules, skills, source settings and isolated account examples. Add `--accounts` to check installed settings in the primary Claude Code and Codex homes, Codex reserve and accounts linked by the installer. The check skips project settings, starts no agents and prints no settings. It checks the skill files in this repo. If the installer left a conflicting skill in place, inspect that installed copy separately. Claude Code blocks automatic use with `off` or `user-invocable-only`. In Codex, the last matching `[[skills.config]]` entry by name or `SKILL.md` path wins.
+
+Run [`agent-stats`](../claude/README.md#measure-a-change) to measure Claude Code only. Test the report with `python3 -I tests/agent-stats.py`.
 
 Use [Context Doctor](../skills/my-skills/context-doctor/SKILL.md) to review project `AGENTS.md` files. Its default `checkup` is read-only. Use `treat` to trim existing instructions or `scaffold` to add missing guidance. Run `bash tests/context-doctor.sh` to test the skill.
 

@@ -14,7 +14,7 @@ Claude checks answers against their sources, runs the full CI test suite for cod
 
 - [`CLAUDE.md`](CLAUDE.md) sets the main session rules for decisions, checks, subagents, replies and Git.
 - `settings.json`: merged into `~/.claude/settings.json` by `install.sh`. Repo keys win, and Claude Code keeps the keys it writes.
-- Claude Code, Codex and Grok read [`~/.claude/plan-build.md`](plan-build.md) only when building a plan and [`~/.claude/review.md`](review.md) only for independent review or verification. Only Claude Code uses the last section of the review guide.
+- Claude Code, Codex and Grok load [build-plan](../skills/my-skills/build-plan/SKILL.md), [finish](../skills/my-skills/finish/SKILL.md) and [review-work](../skills/my-skills/review-work/SKILL.md) as needed.
 - `agents/` contains `scout`, `verifier`, `worker`, `planner`, `clerk`, `researcher`, `designer`, `reviewer` and `browser`.
 - `statusline-command.sh`: the status line. Profile, folder, branch, model, running subagents by type and model, tokens, rate limits, prompt cache, diff and age in one line. Each part stays dim until it needs you.
 - [`../bin/scratch`](../bin/scratch), installed in `~/.local/bin`: `scratch <slug>` makes and prints a new task folder, `/tmp/agents/<owner>/<repo>/<slug>.XXXXXX`, for the scratch files of an agent.
@@ -22,24 +22,18 @@ Claude checks answers against their sources, runs the full CI test suite for cod
 
 ## The rules, in short
 
-- You decide product behavior, scope, priority and spend. Claude owns the implementation, checks callers before removing code and leaves unrelated bugs alone.
-- Claude and its workers make routine, reversible choices. Claude asks only for missing approval, a step only you can take or an important decision only you can make with no safe default. It groups related questions and keeps working on independent steps. Silence never counts as approval.
-- Claude does simple work itself, even across files, unless you ask for workers. It plans complex work when each part must pass before the next. If the planner returns `NO PLAN:`, Claude treats the single task as simple work. Otherwise it assigns one `worker` per ready, open ticket. It skips completed tickets on resume. Claude sends decisions and failed checks to the same worker and records each completed ticket's `Result:`. After compaction it rereads the build guide, the plan and the changed files.
-- The main session chooses native subagents for short tasks and specialists. It favors the [Workbench skill](../skills/my-skills/workbench/SKILL.md) for large independent tasks in separate Herdr terminals. Ask it to `trigger parallel workbench subagents` to start ready, independent tasks together and queue the rest until slots open. When Workbench is unavailable, Claude reports the fallback and uses native workers unless you require Workbench.
-- The main session can run up to 3 live Workbench workers or reviewers directly across all runs. Each can run 1 live Workbench child. The child cannot start another Workbench agent. The main session and both levels can use native subagents as needed under their tool rules. Native subagents do not count toward Workbench limits. The Workbench limits work only when agents cooperate, so agents start each Workbench worker or reviewer only with `herd.py start`, never with a direct `hc run`.
-- Claude investigates failures and continues while the evidence supports a safe next step. A worker needs new evidence to repeat a failed approach. A fresh `planner` revises open tickets if the approach must change.
-- Claude reads the diff and runs the smallest check for what it cannot prove by reading. It uses `quiet` for checks and limits lint, format and type checks to changed files unless the change could break other code.
-- Tests follow the repo's rule. When the repo has none, Claude adds a test for each bug fix and each new branch of logic, where the repo keeps tests of that kind.
-- Claude always reviews the whole task diff. If you request a commit, the review comes first. Planned changes and changes to schemas, stored data, money, login, permissions, concurrency or an API others use get a deep `reviewer` and a `verifier` at any size. Otherwise a typo or comment fix, or a change of at most 2 files and 30 lines total, needs only Claude's own review. Other changes get one `reviewer`.
-- Reviewers and verifiers inspect the commit, branch, patch or working tree you name. Claude reproduces bugs and checks design findings against the source before fixing them. Each agent that raised a concern checks the fixes once. If a defect or a `not ready` verdict remains, the report leads with it and leaves the work open.
-- Replies use ASD-STE100 Simplified Technical English. Claude asks one short question per decision. It puts its choice first, marks it `(recommended)` and gives the reason and effect in one sentence. Findings come in order of importance, each with evidence.
-- Claude stays in the checkout and on the branch where you started the session unless you explicitly ask to work elsewhere. On `main`, “commit all and push” targets `main` even if the repository recommends a pull request. Claude checks the target again before a write and reports a blocked push. Claude never switches a checkout to another branch.
+- Claude and its workers can run local commands, scripts and an isolated headless browser for the task. They must leave your personal browser profile alone.
+- Claude needs approval before irreversible data loss, spending money or paid quota, changing production or shared systems, sending or publishing as you, or changing credentials, keys or access. It moves personal files to the Trash with `/usr/bin/trash` and leaves the Trash intact.
+- Claude does simple work itself unless you ask for workers. For dependent steps it gives each ready ticket to one worker with the claims a verifier will check. It resumes open tickets and rereads the plan and changed files after compaction. See [how Workbench handles independent tasks](../docs/agents.md#running-workbench).
+- After edits, `finish` checks the whole diff, updates docs and runs checks with `quiet`. The [review rules](WORKFLOWS.md#who-reviews-a-change) depend on risk and size. Claude confirms reported defects and sends fixes back to the agents that found them at most twice.
+- Claude replies in ASD-STE100 Simplified Technical English and gives evidence for findings. It reports any remaining defect or `not ready` verdict first.
+- Claude stays on the starting branch in the starting checkout. Each Git write, new pull request or worktree change needs your explicit request. “Commit all and push” sends every change to the same remote branch, including on `main`. Claude reports a blocked push.
 
 ## Agents
 
 - `scout` (Opus 5.6, `medium`): maps what exists, and returns facts, checks, open decisions and risks, or `CLEAR:`. Read-only. It runs at `medium` because reading is cheap, so speed matters more.
 - `verifier` (Opus 5.6, `xhigh`): checks finished work claim by claim, such as code, an analysis, a plan or a number, with no bias to find problems. It reports scope gaps as `MISSING`, `EXTRA` or `WRONG` and leaves files unchanged. The default is Opus 5.6. The max rule in `CLAUDE.md` allows an override to `max` effort. With `two models`, one verifier runs at `xhigh` and the other at `max`, both on Opus 5.6. It follows a repo's `.claude/skills/verify/` recipe when one exists. Use `/verify-setup` to write one.
-- `worker` (Opus 5.6, `high`) handles a task or plan ticket. It fixes requested bugs and bugs it causes.
+- `worker` (Opus 5.6, `high`) handles a task or plan ticket. It fixes requested bugs and bugs it causes. Its brief must pass on any request for a Git write and confirm approval for protected actions such as a deployment.
 - `planner` (Opus 5.6, `max`): writes or revises one plan of tickets in `~/.local/state/plans/<repo>/`, when the work needs more than one ticket. A fresh `worker` builds each ticket. The file is outside the repo, so nothing commits it. Each ticket fits one fresh session, so the plan has no session owner. It always runs at `max`, because a bad plan multiplies work.
 - `clerk` (Haiku 5.5, `high`): does one narrow task that the parent checks, such as a summary, a list, a count or a change the brief spells out. Several run at once. It costs at least 20 times less than Opus 5.6 for a prompt up to 100K tokens, and at least 4 times less above that, and it is the fastest model. It is weaker at agentic coding, so it gets no judgment, design or review. At `low`, Haiku more often skips a search or stops early.
 - `researcher` (Opus 5.6, `high`): answers one question from the web and current docs, and gives each fact with its URL and the date of the source. Read-only, with no code in the repo.
@@ -72,5 +66,9 @@ How they work together:
 
 ## Change it
 
-1. Edit the files here. Run `./install.sh -n` to see what changes, then `./install.sh`.
+1. Edit the files here. Run [the workflow checks](../docs/agents.md#skills-and-checks), preview the changes with `./install.sh -n`, then run `./install.sh`.
 2. Installation clears the old permission lists and removes the managed command and review hooks from settings. It keeps other hook commands and leaves old scripts on disk.
+
+## Measure a change
+
+Run [`agent-stats`](../bin/agent-stats) with a number of days or a start date such as `2026-10-01`. The default is seven days. It measures Claude Code only, using local transcripts and Git history. It reports time, output tokens, estimated list-price costs, agent runs and verifier results. It counts shared work once, keeps work unique to each copy and reports the number of unreadable files. Workbench [prompt history cleanup](../skills/my-skills/workbench/references/limits.md#prompt-history) leaves transcripts intact.

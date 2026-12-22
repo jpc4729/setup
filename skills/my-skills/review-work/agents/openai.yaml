@@ -1,0 +1,5 @@
+interface:
+  display_name: "Review work"
+  short_description: "Independent review by fresh agents"
+policy:
+  allow_implicit_invocation: true

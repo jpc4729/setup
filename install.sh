@@ -824,11 +824,25 @@ known_skill() (
   for file in "${files[@]}"; do
     [[ ! -L "$file" ]] || return 1
   done
+  for file in references/*; do
+    [[ -f "$file" ]] || return 1
+  done
+  if [[ "$1" == workbench && ${#files[@]} == 11 ]]; then
+    # Workbench c78549a includes five references.
+    shasum -a 256 -c - > /dev/null 2>&1 << 'HASHES'
+22db4de8eb90bf1ba4fd804b9c935c0e07fc59e62c4c906a05e213d836652498  SKILL.md
+3ea119c1402a1e094ba209d689ddc075ba419ffc3d6f69ef082766c74d088909  agents/openai.yaml
+26ffd429ce55122c6a848e4faa3d0b24c756b3bc3418584beb7d5452d74972ac  references/depth-1.md
+5a32c87803ffccced72e8328cd12dcab3eebe4a0702e3568422e19bdc1253c14  references/handoff.md
+e98d3dc6b7069fa2fdeabbd7472059dc92a9ced83b895679cd3bfebe9b9dbd2c  references/limits.md
+37511150f951ae55bce269d812098a0e34ed442845fce1065588875d465985bc  references/recovery.md
+30bfa2d11eafd3b89707f12c1b0ada5ead601b1351533b9f71260d19718bd619  references/start-options.md
+f6a939342bd88d5b4d05a0540084c53fd51c8cff3644817040bbcd397fad59f0  scripts/herd.py
+HASHES
+    return
+  fi
   if [[ "$1" == workbench && ${#files[@]} == 12 ]]; then
     # Workbench c865ba2 and b951399 include six references.
-    for file in references/*; do
-      [[ -f "$file" ]] || return 1
-    done
     shasum -a 256 -c - > /dev/null 2>&1 << 'HASHES' && return 0
 ee9e643b58be414885713f94083cc0fe3dd9f57d080661ca41a8f98cc10c703d  SKILL.md
 3ea119c1402a1e094ba209d689ddc075ba419ffc3d6f69ef082766c74d088909  agents/openai.yaml
@@ -896,19 +910,19 @@ retire_herd() (
 )
 
 # Codex and Grok read ~/.agents/skills. Claude gets one symlink per skill into
-# it. A skill folder of the same name is replaced; other skills are left alone.
+# it. The workflow skills can collide with an existing personal skill.
 for dir in "$repo"/skills/vendored/*/ "$repo"/skills/my-skills/*/; do
   name="$(basename "$dir")"
   home="$HOME/.agents/skills"
   link="$HOME/.claude/skills/$name"
-  # Skip the current release and protect any local changes or extra files.
-  if [[ "$name" == workbench && (-e "$home/$name" || -L "$home/$name" || -e "$link" || -L "$link") ]]; then
+  if [[ "$name" =~ ^(workbench|build-plan|finish|review-work)$ &&
+    (-e "$home/$name" || -L "$home/$name" || -e "$link" || -L "$link") ]]; then
     if [[ -d "$home/$name" && ! -L "$home/$name" ]] && points_to "$link" "$home/$name" &&
       diff -qr "$dir" "$home/$name/" > /dev/null; then
-      retire_herd
+      [[ "$name" != workbench ]] || retire_herd
       continue
-    elif ! known_skill workbench; then
-      echo "install.sh: existing workbench skill or link left alone" >&2
+    elif [[ "$name" != workbench ]] || ! known_skill workbench; then
+      echo "install.sh: existing $name skill or link left alone" >&2
       continue
     fi
   fi

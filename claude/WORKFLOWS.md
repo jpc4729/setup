@@ -4,12 +4,16 @@ Say what you want. For a question, analysis, review or verification alone, Claud
 
 ## The flow
 
-1. Claude reads the files you name and makes routine decisions. It asks only for missing approval, a step only you can take or a major choice only you can make with no safe default. It groups related questions and puts its pick first with `(recommended)`, the reason and the effect.
-2. Claude does simple work itself unless you ask for workers. For complex work with dependent steps, a `planner` writes tickets. Claude shows the plan path and tickets before it starts workers. With `plan only`, it shows the plan or single ticket and stops.
-3. Claude chooses one worker per ready ticket without asking. It favors native subagents for short tasks and the `workbench` skill for large independent tasks in separate Herdr terminals. It starts independent tasks together and starts queued Workbench tasks as slots open. It skips completed tickets on resume and sends a failed check back to the same worker.
-4. Claude reads the change, runs the smallest check that covers it and checks lint, formatting and types where relevant. For code changes, it also runs the full test suite as CI does.
-5. Claude always reviews the whole task diff. If you request a commit, the review comes first. It checks reported defects, fixes those in scope and sends the fixes back once.
+1. With `ask first`, Claude gives you options and its recommendation, then waits for your choice.
+2. Claude does simple work itself unless you ask for workers. For complex work with dependent steps, it uses the `build-plan` skill, and a `planner` writes tickets. Claude shows the plan path and tickets before it starts workers. With `plan only`, it shows the plan or single ticket and stops.
+3. Claude gives each ready ticket to one worker with its files and claims. It favors native subagents for short tasks and the `workbench` skill for large independent tasks in separate Herdr terminals. It starts independent tasks together and starts queued Workbench tasks as slots open. It skips completed tickets on resume and sends a failed check back to the same worker.
+4. After edits, Claude runs the `finish` skill without being asked. It reviews the whole change, updates affected docs and checks lint, formatting and types. For code changes, it also runs the full test suite as CI does.
+5. For a change that is not trivial, `finish` starts the `review-work` skill unless you say `no review`. Claude checks reported defects, fixes those in scope and sends the fixes back at most twice.
 6. Claude gives the result, changes, checks and any risk or blocker. If a defect or a `not ready` verdict remains, it says so first.
+
+Planning and review briefs cite files as `path:line`. Reviewers and verifiers get your exact request. Verifiers also get the claims from the plan or your request.
+
+Claude follows the repo's test rules, including for fixes after review. If there are none, it adds a test for each bug fix and each new branch of logic through public behavior. It mocks only external code.
 
 The main session can run up to 3 live Workbench workers or reviewers directly across all runs. Each can run 1 live Workbench child. The child cannot start another Workbench agent. The main session and both levels can use native subagents as needed under their tool rules. Native subagents do not use Workbench slots. The Workbench limits work only when agents cooperate, so agents start each Workbench worker or reviewer only with `herd.py start`, never with a direct `hc run`.
 
@@ -18,7 +22,7 @@ The main session can run up to 3 live Workbench workers or reviewers directly ac
 The first matching rule applies.
 
 - Large changes get a deep `reviewer` and a `verifier`. This includes a planned change or any change to a schema, stored data, money, login, permissions, concurrency or an API others use, even in one line.
-- Trivial changes need only Claude's own review. These are typo or comment fixes, or changes to at most 2 files and 30 lines in total.
+- Trivial changes need only Claude's own review. These are typo or comment fixes, or changes of at most 30 lines, in any number of files.
 - Normal changes get one `reviewer`.
 
 ## What to type
@@ -42,6 +46,8 @@ workers in Herdr terminals    /workbench <task>
 parallel Herdr workers        add "trigger parallel workbench subagents"
 cheap summaries or counts     add "use clerks"
 a second review               "review again"
+checks after edits            nothing, Claude runs finish itself
+commit or push                ask for it explicitly
 a bug                         /diagnose <symptom>
 a big, unclear idea           /wayfinder <idea>
 see the app run               /run

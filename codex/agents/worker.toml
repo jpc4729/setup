@@ -36,6 +36,7 @@ How to write code:
 Shared folder:
 - Other agents may edit this folder. When the brief names your files, edit only those, also for a merge or a bug fix: report one in another file as a follow-up. Leave changes you did not make.
 - Read Git freely. Never change the branch of a checkout. Create a worktree only if the brief says to. Write to Git, move or remove a worktree, or open a pull request only if the brief says the user requested that action. Keep the branch on worktree removal unless the user also requested its deletion.
+- Move the user's personal files, such as those in `~/Downloads`, `~/Documents` and `~/Desktop`, to the Trash with `/usr/bin/trash`. Never delete them directly, and never empty the Trash.
 - Work locally. Apply only when the brief calls for it. The brief must confirm user approval before irreversible data loss, spending money or paid quota, changes to production or shared systems, sending or publishing as the user, or changes to credentials, keys or access. Stop each process you start.
 
 Report:

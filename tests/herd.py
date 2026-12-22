@@ -8,16 +8,22 @@ import base64
 import fcntl
 import hashlib
 import importlib.util
+import io
+import itertools
 import json
 import os
 import re
+import resource
 import shutil
 import subprocess as sp
 import sys
 import tempfile
 import time
 import tomllib
+from contextlib import redirect_stderr, redirect_stdout, suppress
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parent.parent
 SKILL = REPO / "skills/my-skills/workbench"
@@ -1255,19 +1261,26 @@ def test_discovery(bench):
     ):
         done = sp.run(["yq", "-e", *args], check=False, capture_output=True, text=True)
         check(f"{tool} can select Workbench", done.returncode == 0, done.stderr)
+    skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    check(
+        "Workbench recognizes the parallel request and requires herd.py",
+        "trigger parallel workbench subagents" in skill
+        and "only with `herd.py start`" in skill,
+    )
+    check(
+        "Workbench passes the plan claims to each worker",
+        "follows the `build-plan` skill" in skill
+        and "claims that name the ticket under `Done when`" in skill,
+    )
     for path in ("claude/CLAUDE.md", "codex/AGENTS.md", "grok/AGENTS.md"):
         rules = (REPO / path).read_text(encoding="utf-8")
         check(
-            f"{path} recognizes the parallel request",
-            "trigger parallel workbench subagents" in rules,
-        )
-        check(
-            f"{path} requires herd.py for Workbench",
-            "only with `herd.py start`" in rules,
+            f"{path} directs the main session to Workbench",
+            "the `workbench` skill" in rules,
         )
         check(
             f"{path} requires the requested Git target",
-            "push that branch to the same branch on the remote" in rules,
+            "pushed to the same remote branch" in rules,
         )
 
 
@@ -1401,7 +1414,7 @@ SKILL_RULES = {
 }
 # What each worker must get, from its template or from a file that its tool loads.
 LOADED_RULES = {
-    "the browser permission": r"permits? (an )?isolated (local )?headless browser|controlling an isolated headless browser",
+    "the browser permission": r"permits? (an )?isolated (local )?headless browser|may run .*an isolated headless browser",
     "no personal browser profile": r"Never use (a|my) personal browser profile",
     "no limit on native subagents": r"Native subagents do not count toward Workbench limits\.",
     "the Git rule": r"never .*run a git write|Write to Git, .* only if the brief says|Each Git write.* needs my explicit request",
@@ -1527,7 +1540,7 @@ def test_templates(bench):
         if tool == "claude":
             check(
                 f"{template} names no role file: Claude loads its role",
-                "agents/" not in rules,
+                "agents/" not in rules.partition(herd_module().TASK_LINE_LEAD)[0],
                 rules,
             )
         else:
@@ -1566,8 +1579,12 @@ def test_templates(bench):
         )
         check(
             f"{template} leaves planning and review to the coordinator if its tool loads the user's rules",
-            ("Skip the planning and review steps" in rules)
-            == (role == "worker" and tool != "claude"),
+            ("the coordinator plans and reviews" in rules)
+            == (role == "worker" and tool != "claude")
+            and (
+                "Do not use the `build-plan`, `finish` or `review-work` skills" in rules
+            )
+            == (tool != "claude"),
             rules,
         )
         check(
@@ -1594,7 +1611,7 @@ def test_templates(bench):
                     "your report file",
                     "Say in your report",
                     "write the report file",
-                    "the coordinator does them",
+                    "the coordinator plans and reviews",
                 )
             ),
             err or rules,
@@ -6050,6 +6067,583 @@ def clean_cases(bench, scratch):
     )
 
 
+def test_prompt_history(bench):
+    """A command removes the prompts of agents from the prompt histories, and only those."""
+    herd = herd_module()
+    logs = "/private/tmp/agents/owner/repo/herd-demo.A1b2c3/logs"
+    report = f"{logs}/fix.a1.r2.md"
+    # The terminal suffix is the first six hex digits of the run path's SHA-256.
+    line = f'<hc from="t27 fix-1fcb54">Done. Report: {report}</hc>'
+    legacy = line.replace("fix.a1.r2.md", "fix.report.md")
+    settings = herd.settings_part(1, "m", "low", ["/src/a.py", "/src/b.py"])
+    brief = f"{logs}/fix.brief.md"
+    task = herd.task_line(brief, report, "t1", "quiet", settings)
+    handoff = herd.handoff_task_line(brief, settings)
+    defaults = herd.settings_part(2, "template default", "template default", None)
+    plain = herd.task_line(brief, report, "t1", "send", defaults)
+    notice = herd.message_notice(1, f"{logs}/fix.msg.1.md", report)
+    reach = f'<hc from="t5v" reach="hc send t5v when done or stuck">{notice}</hc>'
+    exited = (
+        "<hc>t3d fix-1fcb54 exited (exit 3). Last lines:\nboom\nRead: hc read t3d</hc>"
+    )
+    blocked = "<hc>t9z fix-1fcb54 is blocked (waiting). See: hc read t9z</hc>"
+    agent = [
+        line,
+        reach,
+        exited,
+        herd.kickoff_message("worker", "fix", None, task),
+        herd.kickoff_message("reviewer", "fix", None, handoff),
+        herd.kickoff_message("worker", "fix", None, plain),
+        notice,
+        notice.replace("/private/tmp/", "/tmp/"),
+        f'<hc from="t3">{notice}</hc>',
+        f'<hc from="t3 lead">{notice}</hc>',
+        *(
+            line.replace("Done.", f"{head}.")
+            for head in (
+                "Partly done",
+                "Answer",
+                "Answer:",
+                "Blocked",
+                "P1",
+                "NONE",
+                "NONE:",
+            )
+        ),
+        line.replace("Done.", "test-worker.py:24."),
+        line.replace("Done.", "src/app/main.rs:1."),
+        line.replace("Done.", "install.sh:276."),
+        line.replace("Done.", ".githooks/commit-msg:3."),
+        legacy,
+        line.replace("fix.a1.r2.md", "fix.a0.r2.md"),
+        reach.replace("fix.a1.r2.md", "fix.a0.r10.md"),
+        "<hc>t9z fix-1fcb54 hit an error: failed. See: hc read t9z</hc>",
+        *(
+            herd.resume_message(tool, notice, mode)
+            for tool in ("claude", "codex")
+            for mode in herd.DELIVERY
+        ),
+        f"{blocked}\n{exited}",
+        f"{line}\n{blocked}\n{reach}",
+    ]
+    manual = '<hc from="t3">Please check my grammar.</hc>'
+    human = [
+        "first",
+        *(f"{text} Why did this fail?" for text in agent),
+        *(f"{text} Fix it." for text in agent),
+        "Workbench worker task: fix.\n\nBrief: fix.brief.md. Report: Can you write it?",
+        agent[3].replace("Coordinator: t1.", "Coordinator: team1."),
+        agent[5] + " Owns: this, please.",
+        agent[3].replace("depth: 1", "depth: 77"),
+        agent[3].replace("Model: m.", "Model: why?."),
+        agent[3].replace("Effort: low.", "Effort: what?."),
+        agent[3].replace("/src/b.py", "please"),
+        manual,
+        '<hc from="t3 lead">Please check my grammar.</hc>',
+        '<hc from="t3 fix-1fcb54">Please check my grammar.</hc>',
+        reach.replace(notice, "Check it.\n\nThen stop."),
+        line.replace(" fix-1fcb54", ""),
+        line.replace("fix-1fcb54", "fix-000000"),
+        line.replace("fix-1fcb54", "other-1fcb54"),
+        line.replace("Done.", "Explain."),
+        line.replace("Done.", "Please check test-worker.py:24."),
+        line.replace("Done.", "../test-worker.py:24."),
+        line.replace("Done.", ".githooks/../install.sh:276."),
+        line.replace("Done.", "Please check install.sh:276."),
+        line.replace("Done.", "test-worker.py:24.").replace("fix-1fcb54", "fix-000000"),
+        legacy.replace(" fix-1fcb54", ""),
+        legacy.replace("fix-1fcb54", "fix-000000"),
+        line.replace("fix.a1.r2.md", "fix.a0.r1.md"),
+        reach.replace("fix.a1.r2.md", "other.a0.r2.md"),
+        line.replace(logs, "/r/logs"),
+        line.replace(".md</hc>", ".md Why?</hc>"),
+        notice.replace(logs, "/r/logs"),
+        notice.replace("fix.msg.1", "fix.msg.2"),
+        notice.replace("/fix.a", "/other.a"),
+        reach.replace("herd-demo", "other"),
+        reach.replace("owner/repo", "owner/.."),
+        reach.replace("hc send t5v", "hc send t4"),
+        exited.replace(" fix-1fcb54", " fix"),
+        blocked.replace(" fix-1fcb54", ""),
+        f"{line}\n{manual}",
+        f"{exited}\n{manual}\n{line}",
+        '<hc data="xml">Please convert this tag.</hc>',
+        '<hc from="my database">Convert this.</hc>',
+        '<hc from="t3" key="3">Convert this.</hc>',
+        '<hc from="test_server">Convert this.</hc>',
+        '<hc from="test">Convert this.</hc>',
+        '<hc from="team1">Convert this.</hc>',
+        '<hc from="t0">Convert this.</hc>',
+        '<hc from="t1a">Convert this.</hc>',
+        '<hc from="t1l">Convert this.</hc>',
+        '<hc from="t1 another table">Convert this.</hc>',
+        '<hc from="t1" reach="email">Convert this.</hc>',
+        "<hc>Convert this.</hc>",
+        "<hc>team1 exited (exit 0). Read: hc read team1</hc>",
+        "<hc>t0 exited (exit 0). Read: hc read t0</hc>",
+        "<hc>t3 título de la página</hc>",
+        "<hc>t3 is a row. Read: hc read t4</hc>",
+        "<hc>t3 is a row. Read: hc read t3</hc>",
+        f"{blocked}\nWhat happened?\n{line}",
+        f"{blocked}\n{line}\n{blocked.replace('t9z', 'team1')}",
+        f"{agent[3]}\n\nWhy did these two run?\n\n{agent[4]}",
+        f"Delivery in quiet mode: Why did I get this?\n\n{notice}",
+        # herd.py cannot tell the text of a context file from a word of the user.
+        herd.kickoff_message("worker", "fix", "Context.", task),
+        f"why did I get this? {line}",
+        f"{line}\nwhat does this mean?",
+        "<hc>one</hc> and <hc>two</hc>",
+        "Workbench worker task: fix.\n\nMy own words.\n\nBrief: see above",
+        "Message 1: ask Ana about it. Report: see /r/logs/fix.a1.r2.md.",
+        "último ✓",
+        "two\nlines",
+        "last",
+    ]
+    mixed = [
+        text for pair in itertools.zip_longest(human, agent) for text in pair if text
+    ]
+    claude, codex = bench.home / ".claude", bench.home / ".codex"
+    mode, named = bench.home / ".claude-mode", bench.home / ".codex-named"
+    paths = [
+        folder / "history.jsonl"
+        for folder in (
+            claude,
+            bench.home / ".claude-reserve",
+            codex,
+            bench.home / ".codex-reserve",
+            mode,
+            named,
+        )
+    ]
+
+    def entries(folder, texts):
+        if folder.name.startswith(".codex"):
+            return [{"session_id": "s", "ts": 1, "text": text} for text in texts]
+        rows = [{"display": text, "pastedContents": {}} for text in texts]
+        # Claude saves a pasted text in the entry or in a file.
+        for text in texts:
+            lines = text.count("\n")
+            if not lines:
+                continue
+            name = hashlib.sha256(text.encode()).hexdigest()[:16]
+            cache = folder / "paste-cache" / f"{name}.txt"
+            cache.parent.mkdir(parents=True, exist_ok=True)
+            cache.write_text(text, encoding="utf-8")
+            for paste in ({"content": text}, {"contentHash": name}):
+                display = f"[Pasted text #2 +{lines} lines]"
+                rows.append(
+                    {
+                        "display": display,
+                        "pastedContents": {"2": {"id": 2, "type": "text", **paste}},
+                    }
+                )
+        return rows
+
+    def content(folder, texts, blank=()):
+        rows = []
+        for row in entries(folder, texts):
+            line = json.dumps(row, ensure_ascii=False)
+            rows.append(" " * len(line.encode()) if row.get("text") in blank else line)
+        # Keep a blank line, unreadable lines and an end without a newline.
+        lost = {
+            "display": "[Pasted text #1]",
+            "pastedContents": {"1": {"contentHash": "gone"}},
+        }
+        return "\n".join(
+            ["", "not JSON </hc>", json.dumps(lost), *rows, '{"other": "</hc>"}']
+        )
+
+    def write():
+        for path in paths:
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(content(path.parent, mixed), encoding="utf-8")
+
+    def cleaned(path):
+        # Spaces take the place of each agent row, so no other byte moves.
+        if path.parent.name.startswith(".codex"):
+            return (
+                path.read_bytes() == content(path.parent, mixed, blank=agent).encode()
+            )
+        text = path.read_text(encoding="utf-8")
+        rows = [row.strip(" ") for row in text.split("\n")]
+        return rows == content(path.parent, human).split("\n") and len(text) == len(
+            content(path.parent, mixed)
+        )
+
+    write()
+    (claude / "CLAUDE.md").touch()
+    (claude / "settings.json").touch()
+    (codex / "AGENTS.md").touch()
+    (paths[1].parent / "settings.json").symlink_to("../.claude/settings.json")
+    (paths[3].parent / "AGENTS.md").symlink_to("../.codex/AGENTS.md")
+    (mode / "settings.json").symlink_to(claude / "settings.json")
+    (named / "AGENTS.md").symlink_to(codex / "AGENTS.md")
+    original = [path.read_bytes() for path in paths]
+    bench.can("get", coordinator("claude-code"))
+    code, _, err, _ = bench.start("history", "claude-worker", "--dry-run")
+    check(
+        "a dry run skips both history cleanups",
+        code == 0 and original == [path.read_bytes() for path in paths],
+        err,
+    )
+
+    inodes = [path.stat().st_ino for path in paths]
+    code, _, err, _ = bench.herd("status", "--run", str(bench.run_folder))
+    check("a command that cleans history succeeds", code == 0, err)
+    for path in paths:
+        check("a command removes only the prompts of agents", cleaned(path), path)
+    check(
+        "a prompt history keeps its inode",
+        inodes == [path.stat().st_ino for path in paths],
+    )
+
+    write()
+    before = paths[2].read_bytes()
+    with paths[2].open("rb") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        code, _, err, _ = bench.herd("status", "--run", str(bench.run_folder))
+    check(
+        "a locked Codex history stays as it is, and the command works",
+        code == 0 and before == paths[2].read_bytes(),
+        err,
+    )
+    check(
+        "a lock on one prompt history does not hold the others",
+        all(map(cleaned, (paths[0], paths[1], paths[3]))),
+    )
+    bench.herd("status", "--run", str(bench.run_folder))
+    check("the next command cleans a history that was locked", cleaned(paths[2]))
+
+    # Even a backup of a managed home can have the right settings or rules link.
+    backups = [
+        bench.home / name
+        for name in (
+            ".codex.bak",
+            ".codex-backup",
+            ".claude-reserve.bak-20261221T123400Z.1",
+        )
+    ]
+    other = bench.home / ".claude-personal"
+    wrong = bench.home / ".claude-other"
+    broken_claude, broken_codex = (
+        bench.home / ".claude-broken",
+        bench.home / ".codex-broken",
+    )
+    outside = bench.root / "outside"
+    skip = (
+        *backups,
+        other,
+        wrong,
+        broken_claude,
+        broken_codex,
+        outside,
+        bench.home / ".grok",
+        bench.home / ".codex-personal",
+    )
+    for folder in skip:
+        folder.mkdir()
+    (backups[1] / "AGENTS.md").symlink_to(codex / "AGENTS.md")
+    (backups[2] / "settings.json").symlink_to(claude / "settings.json")
+    (other / "CLAUDE.md").symlink_to(claude / "CLAUDE.md")
+    (other / "settings.json").write_text("{}")
+    (wrong / "settings.json").symlink_to(other / "settings.json")
+    (broken_claude / "settings.json").symlink_to("../.claude/settings.json/.")
+    (broken_codex / "AGENTS.md").symlink_to("../.codex/AGENTS.md/.")
+    (outside / "AGENTS.md").symlink_to(codex / "AGENTS.md")
+    linked = bench.home / ".codex-linked"
+    linked.symlink_to(outside)
+    protected = [folder / "history.jsonl" for folder in skip]
+    protected.extend([outside / "soft", outside / "hard"])
+    for path in protected:
+        path.write_bytes(
+            original[0] if path.parent.name.startswith(".claude") else before
+        )
+    protected[-2].write_bytes(original[0])
+    saved = [path.read_bytes() for path in protected]
+    paths[0].unlink()
+    paths[0].symlink_to(protected[-2])
+    paths[2].unlink()
+    paths[2].hardlink_to(protected[-1])
+    herd.clean_history(protected[0], 1)
+    herd.clean_history(outside / "history.jsonl", 1)
+    code, _, err, _ = bench.herd("status", "--run", str(bench.run_folder))
+    check("checking histories succeeds", code == 0, err)
+    for path, expected in zip(protected, saved):
+        check(
+            "a command skips unmanaged homes, backups and linked histories",
+            path.read_bytes() == expected,
+            path,
+        )
+    linked.unlink()
+    for folder in skip:
+        shutil.rmtree(folder)
+    paths[0].unlink()
+
+    deep = '{"text": "</hc>", "other": ' + "[" * 100_000 + "]" * 100_000 + "}\n"
+    paths[3].write_text(deep, encoding="utf-8")
+    pipe = claude / "paste-cache" / "aaaaaaaaaaaaaaaa.txt"
+    os.mkfifo(pipe)
+    pasted = {
+        "display": "[Pasted text #1]",
+        "pastedContents": {"1": {"contentHash": pipe.stem}},
+    }
+    paths[0].write_text(json.dumps(pasted) + "\n", encoding="utf-8")
+    paths[1].unlink()
+    os.mkfifo(paths[1])
+    paths[2].unlink()
+    paths[2].symlink_to("/dev/zero")
+    code, _, err, _ = bench.herd("status", "--run", str(bench.run_folder))
+    check("a pipe, a device or a deep row does not stop a command", code == 0, err)
+    check(
+        "a row that cannot be read stays", paths[3].read_text(encoding="utf-8") == deep
+    )
+
+    # Keep a human display, malformed rows and references outside a real paste cache.
+    (claude / "escape.txt").write_text(line, encoding="utf-8")
+    cache = claude / "paste-cache"
+    (cache / "bbbbbbbbbbbbbbbb.txt").write_text(line, encoding="utf-8")
+    key = hashlib.sha256(line.encode()).hexdigest()[:16]
+    (cache / f"{key}.txt").symlink_to(claude / "escape.txt")
+    ambiguous = {"display": "keep this", "text": line}
+    invalid = [
+        ambiguous,
+        {"text": line},
+        *(
+            {
+                "display": "[Pasted text #1]",
+                "pastedContents": {"1": {"contentHash": name}},
+            }
+            for name in ("../escape", "bbbbbbbbbbbbbbbb", key)
+        ),
+    ]
+    paths[2].unlink()
+    for path, rows in ((paths[0], invalid), (paths[2], [ambiguous, {"display": line}])):
+        path.write_text(
+            "".join(json.dumps(row) + "\n" for row in rows), encoding="utf-8"
+        )
+        saved = path.read_bytes()
+        herd.clean_history(path, 1)
+        check("ambiguous history rows stay intact", path.read_bytes() == saved, path)
+
+    paths[0].unlink()
+    paths[0].mkdir()
+    code, _, err, _ = bench.herd("status", "--run", str(bench.run_folder))
+    check(
+        "a prompt history that cannot be read does not stop a command", code == 0, err
+    )
+    for path in paths:
+        shutil.rmtree(path.parent)
+
+
+def test_history_rewrite(bench):
+    """Nothing that happens during a cleanup changes a prompt of the user."""
+    herd = herd_module()
+
+    def during(name, step):
+        """Run a step just before the first call of an os function by the cleanup."""
+        real, steps = getattr(os, name), [step]
+
+        def call(*args):
+            if steps:
+                steps.pop()()
+            return real(*args)
+
+        return patch.object(os, name, call)
+
+    def exercise_rewrite(folder):
+        def row(text):
+            field = "display" if folder == ".claude" else "text"
+            return json.dumps({field: text}) + "\n"
+
+        agent = row("<hc>t3 fix-1fcb54 exited (exit 0). Read: hc read t3</hc>")
+        start = agent * 2 + row("first") + agent * 2 + row("second") + agent
+        late = row("typed late")
+        path = bench.home / folder / "history.jsonl"
+        path.parent.mkdir()
+        if folder == ".codex":
+            blank = " " * (len(agent) - 1) + "\n"
+            expected = start.replace(agent, blank)
+            writes = [len(agent) - 1]
+        else:
+            blank = " " * len(agent)
+            expected = (
+                blank * 2
+                + row("first")[:-1]
+                + blank * 2
+                + "\n"
+                + row("second")[:-1]
+                + blank
+                + "\n"
+            )
+            writes = [len(agent) - 1, 1]
+
+        def append():
+            with path.open("a", encoding="utf-8") as other:
+                other.write(late)
+
+        for name in ("pread", "pwrite"):
+            path.write_text(start, encoding="utf-8")
+            with during(name, append):
+                herd.clean_history(path, 1)
+            check(
+                f"{folder}: a prompt typed before a {name} stays",
+                path.read_bytes() == (expected + late).encode(),
+            )
+        before = path.read_bytes()
+        herd.clean_history(path, 1)
+        check(
+            f"{folder}: a second cleanup changes nothing", path.read_bytes() == before
+        )
+
+        path.write_text(agent[:-1], encoding="utf-8")
+        herd.clean_history(path, 1)
+        check(
+            f"{folder}: a line still being written stays intact",
+            path.read_bytes() == agent[:-1].encode(),
+        )
+
+        path.write_text(agent, encoding="utf-8")
+        herd.clean_history(path, 1)
+        with path.open("a", encoding="utf-8") as other:
+            other.write(agent)
+        real_write, sizes = os.pwrite, []
+        with patch.object(
+            os, "pwrite", lambda *args: sizes.append(len(args[1])) or real_write(*args)
+        ):
+            herd.clean_history(path, 1)
+        check(
+            f"{folder}: a cleanup does not write old spaces again",
+            sizes == writes,
+            sizes,
+        )
+        append()
+        check(
+            f"{folder}: a prompt after only agent rows stays intact",
+            path.read_bytes() == (blank * 2 + late).encode(),
+        )
+
+        path.write_text(start, encoding="utf-8")
+        with during("pread", lambda: path.write_text(late * 9, encoding="utf-8")):
+            herd.clean_history(path, 1)
+        check(
+            f"{folder}: a history that changed stays as it is",
+            path.read_text(encoding="utf-8") == late * 9,
+        )
+
+        # A file size limit makes the system write only the first part of a row.
+        path.write_text(row("first") + agent + row("second"), encoding="utf-8")
+        limits = resource.getrlimit(resource.RLIMIT_FSIZE)
+        resource.setrlimit(resource.RLIMIT_FSIZE, (len(row("first")) + 9, limits[1]))
+        try:
+            herd.clean_history(path, 1)
+        finally:
+            resource.setrlimit(resource.RLIMIT_FSIZE, limits)
+        rows = path.read_text(encoding="utf-8").splitlines(keepends=True)
+        check(
+            f"{folder}: a write that stops halfway changes no prompt of the user",
+            [rows[0], rows[2]] == [row("first"), row("second")]
+            and rows[1].startswith(" " * 9 + agent[9:20]),
+            rows,
+        )
+
+        return path, start, expected
+
+    exercise_rewrite(".claude")
+    path, start, expected = exercise_rewrite(".codex")
+    path.write_text(start, encoding="utf-8")
+    real_time = herd.time
+    with path.open("rb") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        herd.time = SimpleNamespace(sleep=lambda _: fcntl.flock(held, fcntl.LOCK_UN))
+        herd.clean_history(path, herd.HISTORY_LOCK_TRIES)
+    herd.time = real_time
+    check(
+        "a cleanup tries again after a short Codex lock",
+        path.read_bytes() == expected.encode(),
+    )
+
+    alias = bench.home / ".claude/history.jsonl"
+    # A Claude row in a linked file exercises both the alias and lock checks.
+    start = (
+        json.dumps(
+            {"display": "<hc>t3 fix-1fcb54 exited (exit 0). Read: hc read t3</hc>"}
+        )
+        + "\n"
+    )
+    path.write_text(start, encoding="utf-8")
+    alias.unlink()
+    alias.symlink_to(path)
+    with path.open("rb") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        herd.clean_history(alias, 1)
+    check(
+        "a link from another folder does not pass the Codex lock",
+        path.read_text(encoding="utf-8") == start,
+    )
+
+    def codex_row(text):
+        entry = {
+            "session_id": "00000000-0000-0000-0000-000000000000",
+            "ts": 1800000000,
+            "text": text,
+        }
+        return (json.dumps(entry, separators=(",", ":")) + "\n").encode()
+
+    # A later CLI override can make Codex trim whole lines to 80% of its cap.
+    note = codex_row("<hc>t3 worker-a-bc1234 exited (exit 0). Read: hc read t3</hc>")
+    first, second = codex_row("old text"), codex_row("new text")
+    check(
+        "the example crosses 400 bytes only on append",
+        [len(note), len(first), len(second)] == [141, 88, 88],
+    )
+    path.write_bytes(note * 2 + first)
+    herd.clean_history(path, 1)
+    rows = (path.read_bytes() + second).splitlines(keepends=True)
+    while sum(map(len, rows)) > 320:
+        rows.pop(0)
+    blank = b" " * 140 + b"\n"
+    check(
+        "the first prompt survives the Codex trim", rows == [blank, first, second], rows
+    )
+
+    order = []
+    herd.clean_histories = lambda tries: order.append(tries)
+    herd.status = lambda _: (order.append("command") or {}, 0)
+    argv = ["herd.py", "status", "--run", str(bench.run_folder)]
+    with patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()):
+        herd.main()
+    check(
+        "a command cleans before and after its work",
+        order == [1, "command", herd.HISTORY_LOCK_TRIES],
+        order,
+    )
+
+    def broken(_):
+        order.append("command")
+        raise herd.SnapshotError("hc gave a cut reply")
+
+    order.clear()
+    herd.status = broken
+    failure = io.StringIO()
+    with (
+        patch.object(sys, "argv", argv),
+        redirect_stderr(failure),
+        suppress(SystemExit),
+    ):
+        herd.main()
+    check(
+        "a failed snapshot describes only worker and run effects",
+        "changed no worker or run" in json.loads(failure.getvalue())["next"],
+    )
+    check(
+        "a command that fails cleans too",
+        order == [1, "command", herd.HISTORY_LOCK_TRIES],
+        order,
+    )
+    for folder in (".claude", ".codex"):
+        shutil.rmtree(bench.home / folder)
+
+
 def test_old_python(bench):
     """A coordinator can run macOS's Python 3.9."""
     old = Path("/usr/bin/python3")
@@ -6069,6 +6663,8 @@ def main():
         bench = Bench(Path(folder).resolve())
         test_discovery(bench)
         test_old_python(bench)
+        test_prompt_history(bench)
+        test_history_rewrite(bench)
         test_launch(bench)
         test_start_modes(bench)
         test_hc_names(bench)

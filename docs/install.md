@@ -70,6 +70,7 @@ For merged settings, a changed file gets a private `.bak` containing its previou
 ### Skills and helpers
 
 - Copies the skills into `~/.agents/skills`, and links them into `~/.claude/skills`.
+- Installs `build-plan`, `finish` and `review-work` for Claude Code, Codex and Grok. If a skill or its Claude link differs, the installer warns and keeps your copy. Compare it with [the shared skills](../skills/my-skills/) before you replace it. The agents no longer use the old `~/.claude/plan-build.md` and `~/.claude/review.md` guides. The installer leaves existing copies in place.
 - Updates an unchanged Workbench skill from a known release. It preserves local edits, extra files and custom links. After installing Workbench or finding a matching copy and link, the installer moves the unchanged `herd` skill to `~/.agents/herd.bak` and removes its Claude link only when both match this setup and the backup path is free. It leaves custom Herd copies and links in place.
 - Builds [`workbench`](../herdr-app/workbench-cli/src/bin/workbench/), [`workbench-render`](../herdr-app/workbench-cli/src/bin/workbench-render/) and [`workbench-search`](../herdr-app/workbench-cli/src/bin/workbench-search/) with Cargo and the locked dependencies before replacing any installed file. Copies the three binaries, the [Zsh and Python helpers](../herdr-app/workbench-cli/helpers/), `bin/quiet`, `bin/scratch`, `bin/agent-stats`, `bin/codex-reserve` and `bin/agent-browser` into `~/.local/bin`. The CLI source stays out of `~/.config/herdr-app`. On macOS it installs `herdr-app/workbench-cli/assets/HerdrTools.ttf` in `~/Library/Fonts` and adds the three logo characters from [ghostty/config](../ghostty/config) to the macOS Ghostty settings.
 - On upgrade, copies pins, refresh times and cached account data once. It keeps the originals, skips existing data and leaves cleared data alone on later installs. If an install reports an interrupted migration, check the originals in the folder it names before restoring missing files. The installer removes only unchanged copies of the previous `cs-*` helpers. Update picker settings in `~/.zshrc` to use the `WORKBENCH_` prefix and replace any old [Herdr startup hook](../herdr-app/workbench-cli/README.md#herdr-startup).
@@ -141,9 +142,14 @@ To turn on the commit hook in a clone, run `git config core.hooksPath .githooks`
 
 ## Check the installer
 
-These checks exercise installation in temporary homes and the optional Codex rules.
+These checks exercise installation in temporary homes, the optional Codex rules, the workflow skills, Workbench and the Claude Code report.
 
 ```sh
 bash tests/install-settings.sh
 bash tests/guard-codex-rules.sh
+python3 -I tests/workflow.py
+python3 -I tests/herd.py
+python3 -I tests/agent-stats.py
 ```
+
+After installation, run `python3 -I tests/workflow.py --accounts` to check for settings that block skills in managed Claude Code and Codex accounts. The check reads local settings without printing their contents.

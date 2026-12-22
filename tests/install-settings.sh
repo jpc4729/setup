@@ -368,7 +368,7 @@ cmp "$tmp/logs/custom-cs" "$installed_bin/cs" || fail 'installer replaced a cust
 [[ "$(state "$reserve/config.toml")" == "$initial_reserve" && -z "$(find "$reserve" -name '*.bak*')" ]] ||
   fail 'first rerun changed reserve settings or backed up a correct link'
 
-for revision in b951399 5ca347f8d84e48fd1971402b1b201816dd78587a 59c9cf29c83fff3fbc2ead18b91a1f79bc0bb9b0 63e23eb779213542102a5c68ca6f2aeb6491b2f9 c865ba23ddee3f9219534884eaf50c678ff7c1f9; do
+for revision in b951399 5ca347f8d84e48fd1971402b1b201816dd78587a 59c9cf29c83fff3fbc2ead18b91a1f79bc0bb9b0 63e23eb779213542102a5c68ca6f2aeb6491b2f9 c865ba23ddee3f9219534884eaf50c678ff7c1f9 c78549ae33cb5af2f3401779f468fce5f4f8e45f; do
   legacy="$revision:skills/my-skills/workbench"
   git -C "$repo" cat-file -e "$legacy" 2> /dev/null || continue
   rm -r "$skills/workbench"
@@ -983,7 +983,9 @@ printf '%s\n' '[ui]' 'local = true' 'tab_bar_right = [{type = "hostname"}]' > "$
 for tool in claude codex grok; do
   cp -R "$repo/$tool/agents" "$fixture/$tool/"
 done
-cp -R "$repo/skills/my-skills/context-doctor" "$fixture/skills/my-skills/"
+for name in context-doctor build-plan finish review-work; do
+  cp -R "$repo/skills/my-skills/$name" "$fixture/skills/my-skills/"
+done
 skill="$fixture_home/.agents/skills/context-doctor"
 mkdir -p "$skill/references"
 touch "$skill/references/tool-matrix.md"
@@ -1034,7 +1036,19 @@ yq -p toml -o json '.' "$reserve/config.toml" | jq -e '
 before_codex="$(state "$live")"
 before_reserve="$(state "$reserve/config.toml")"
 before_herdr="$(state "$herdr/config.toml")"
+for name in build-plan finish review-work; do
+  diff -r "$repo/skills/my-skills/$name" "$skills/$name" || fail "missing workflow skill $name"
+  [[ "$(readlink "$links/$name")" == "../../.agents/skills/$name" ]] || fail "missing Claude link for $name"
+done
+before_plan="$(state "$skills/build-plan/SKILL.md")"
+echo personal > "$skills/finish/notes.md"
+rm "$links/review-work"
+ln -s ../custom "$links/review-work"
 apply normal || fail 'rerun with shipped settings failed'
+[[ "$(state "$skills/build-plan/SKILL.md")" == "$before_plan" ]] || fail 'rerun replaced build-plan'
+[[ "$(< "$skills/finish/notes.md")" == personal ]] || fail 'rerun deleted personal skill files'
+[[ "$(readlink "$links/review-work")" == ../custom ]] || fail 'rerun replaced a private skill link'
+grep -Fq 'existing finish skill or link left alone' "$log" || fail 'no warning for a conflicting skill'
 [[ "$(state "$live")" == "$before_codex" && "$(state "$reserve/config.toml")" == "$before_reserve" &&
   "$(state "$herdr/config.toml")" == "$before_herdr" ]] ||
   fail 'rerun replaced shipped Codex or Herdr settings'

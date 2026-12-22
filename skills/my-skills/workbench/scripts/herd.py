@@ -23,6 +23,7 @@ message of a send that hc did not confirm and the worker's turn before it.
 `logs/<name>.a<attempt>.brief-told` holds the hash of the brief at the last
 message to an attempt. A worker with the label `handoff` or `keep` belongs to
 the user. The lock of `herd.py wait` is in `~/.local/state/herd/locks`. Each
+command except a dry run also cleans the user's prompt history. Each
 hc call has a time limit. Standard library only. Prints one JSON line, or
 `{"error": ...}` on stderr with exit code 1. Each result and error gives
 `next`, the next step, and `effects`: `none`, `unknown` or `applied`. A step
@@ -72,7 +73,7 @@ import sys
 import threading
 import time
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from functools import partial
 from pathlib import Path
 
@@ -145,6 +146,13 @@ RESUME_ARGS = {
     "codex": ("{}",),
     "grok": ("-r", "{}"),
 }
+# install_agent_homes in install.sh discovers named accounts through these links.
+HISTORY_HOMES = {".claude": "settings.json", ".codex": "AGENTS.md"}
+# A backup of a managed home can keep its links.
+BACKUP_HOME = re.compile(r"[._-](?:bak|backup)(?:[._-]|$)", re.IGNORECASE)
+# What Claude saves in place of a long or multi-line text that hc types.
+PASTED = re.compile(r"\[Pasted text #(\d+)(?: \+\d+ lines)?\]")
+HISTORY_LOCK_TRIES = 5
 SESSION_ID = re.compile(r"[0-9A-Fa-f][0-9A-Fa-f-]{7,63}")
 # A resumed worker keeps these labels of the old one.
 RESUME_LABELS = (
@@ -316,6 +324,39 @@ DELIVERY = {
         " type `check worker reports` in the coordinator's terminal."
     ),
 }
+# hc 0.1.23 terminals.rs and addr.rs. An arbitrary XML attribute is not a terminal.
+HC_ID = r"t[1-9][0-9bcdfghjkmnpqrstvwxyz]*"
+# A run may already be gone. Match the scratch path and the same task across files.
+HISTORY_RUN = rf"(?:{'|'.join(map(str, RUN_ROOTS))})/(?:(?!\.\.?/){RUN_ID.pattern}/){{2}}{RUN_NAME.pattern}"
+HISTORY_TASK = rf"[a-z0-9_-]{{1,{NAME_LENGTH}}}"
+HISTORY_REPORT = r"\.a[1-9][0-9]*\.r[1-9][0-9]*\.md"
+# In report_path, attempt zero uses .report.md for round one, then .a0.r2.md and up.
+ROUND_REPORT = rf"(?:{HISTORY_REPORT}|\.a0\.r(?:[2-9]|[1-9][0-9]+)\.md)"
+# A Codex reviewer can start a finding with a file and line instead of a severity.
+REVIEW_PATH_PART = r"\.?[A-Za-z0-9_][A-Za-z0-9._-]*"
+REVIEW_LOCATION = rf"{REVIEW_PATH_PART}(?:/{REVIEW_PATH_PART})*:[1-9][0-9]*"
+MESSAGE_NOTICE = (
+    rf"Message (?P<number>[1-9][0-9]*): (?P<base>{HISTORY_RUN}/logs/{HISTORY_TASK})\.msg\.(?P=number)\.md"
+    rf"\. Report: (?P=base){ROUND_REPORT}\."
+)
+HC_NOTE = re.compile(
+    rf"(?:<hc>(?P<ended>{HC_ID}) {HISTORY_TASK}-[0-9a-f]{{{RUN_HASH_LENGTH}}} "
+    r"(?:(?:exited|is blocked) \([^()<>\n]+\)|hit an error(?:: [^<>\n]+)?)\. "
+    r"(?:Last lines:\n(?:(?!</hc>).)*\n)?(?:See|Read): hc read (?P=ended)"
+    rf'|<hc from="(?P<sender>{HC_ID})(?: (?P<terminal>[a-z0-9][a-z0-9._-]{{0,31}}))?"'
+    rf'(?: reach="hc send (?P=sender) when done or stuck")?>(?:{MESSAGE_NOTICE}'
+    rf"|(?:Done|Partly done|Blocked|Answer:?|P1|P2|SUSPECT|FLOW|FIXED|OPEN|NONE:?|{REVIEW_LOCATION})\. Report: "
+    rf"(?P<run>{HISTORY_RUN})/logs/(?P<task>{HISTORY_TASK})(?:{ROUND_REPORT}|\.report\.md)))</hc>(?:\n|\Z)",
+    re.DOTALL,
+)
+AGENT_PROMPT = re.compile(
+    rf"Workbench (?:worker|reviewer) task: (?P<task>{HISTORY_TASK})\.\n\n"
+    rf"Brief: (?P<brief>{HISTORY_RUN}/logs/(?P=task))\.brief\.md\. "
+    rf"(?:Report: (?P=brief){HISTORY_REPORT}\. Coordinator: {HC_ID}\. Mode: (?:quiet|send)\. )?"
+    rf"Workbench depth: [12]\. Model: (?:template default|{CHOICE.pattern})\. Effort: (?:template default|{CHOICE.pattern})\."
+    r"(?: Owns: /\S*(?:, /\S*)*\.)?"
+    rf"|(?:(?:{'|'.join(map(re.escape, DELIVERY.values()))})\n\n)?{MESSAGE_NOTICE}(?: Mode: (?:quiet|send)\.)?",
+)
 # A compaction replaces the first message, so the rules of a session end with the task line.
 TASK_LINE_LEAD = "Your task line, also after a compaction:"
 CLAUDE_AGENT_VIEW = (
@@ -324,7 +365,7 @@ CLAUDE_AGENT_VIEW = (
 USAGE_LIMIT = "If it shows a usage limit, do not send: follow references/recovery.md."
 FIX_AND_RETRY = "Correct the cause that the error gives, then run the command again."
 TELL_BAD_RECORD = "Tell the user that hc gave an unexpected record, with this error."
-BAD_RECORD = f"{TELL_BAD_RECORD} The command changed nothing. Run it again only when hc works again."
+BAD_RECORD = f"{TELL_BAD_RECORD} The command changed no worker or run. Run it again only when hc works again."
 UNCERTAIN = (
     "Do not retry. Read the worker's screen with hc read and run herd.py status"
     " before a new request."
@@ -1305,6 +1346,145 @@ def resume_message(tool, notice, mode):
     another tool now, and so have another mode than the rules that the session keeps."""
     line = f"{notice} Mode: {mode}."
     return f"{DELIVERY[mode]}\n\n{line}" if tool in KEEPS_START_RULES else line
+
+
+def prompt_text(entry, folder):
+    """The full text of one entry of a prompt history in an account's folder."""
+    if "text" in entry and "display" in entry:
+        return ""
+    if folder.name.partition("-")[0] == ".codex":
+        return entry["text"].strip()
+    text = entry["display"].strip()
+    pasted = PASTED.fullmatch(text)
+    if not pasted:
+        return text
+    paste = entry["pastedContents"][pasted[1]]
+    if "content" in paste:
+        return paste["content"].strip()
+    key = paste["contentHash"]
+    if not re.fullmatch(r"[0-9a-f]{16}", key):
+        return ""
+    file = folder / "paste-cache" / f"{key}.txt"
+    # Opening a pipe would wait for its writer.
+    if file.parent.is_symlink() or file.is_symlink() or not file.is_file():
+        return ""
+    data = file.read_bytes()
+    if hashlib.sha256(data).hexdigest()[:16] != key:
+        return ""
+    return data.decode("utf-8").strip()
+
+
+def workbench_prompt(text):
+    """Keep a whole group of hc notes if any part might be a user message."""
+    if not text.startswith("<hc"):
+        return bool(AGENT_PROMPT.fullmatch(text))
+    start = 0
+    while start < len(text):
+        note = HC_NOTE.match(text, start)
+        if not note:
+            return False
+        if note["run"] and note["terminal"] != hc_name(note["run"], note["task"]):
+            return False
+        start = note.end()
+    return True
+
+
+def agent_prompt(line, folder):
+    """True if a line of a prompt history holds a prompt that an agent wrote."""
+    # Most lines are the user's. Do not parse them.
+    if not any(
+        part in line for part in (b"</hc>", b"Brief: ", b"Report: ", b'"[Pasted text #')
+    ):
+        return False
+    try:
+        return workbench_prompt(prompt_text(json.loads(line), folder))
+    # Claude deletes old pastes. Keep each line that herd.py cannot read.
+    except (OSError, ValueError, KeyError, TypeError, AttributeError, RecursionError):
+        return False
+
+
+def history_locked(file, tries):
+    """Take the lock that Codex takes before it writes or trims its history."""
+    for _ in range(tries):
+        try:
+            fcntl.flock(file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            return True
+        except BlockingIOError:
+            time.sleep(0.02)
+    return False
+
+
+def erase_agent_rows(file, folder, tries, *, join_rows):
+    """Overwrite the prompts of agents in one prompt history with spaces.
+
+    No other byte moves and the file keeps its length, so an append at the same
+    time, a failed write or a stop cannot change a prompt of the user. Claude
+    accepts spaces around a row. Codex can trim whole lines on a later append,
+    so joining a blank line to a user prompt can make that prompt expire sooner."""
+    fd = file.fileno()
+    rows, start, join_previous = [], 0, False
+    for line in file:
+        # A last line without its end can be an append that still runs.
+        if line.endswith(b"\n") and agent_prompt(line, folder):
+            rows.append((start - 1, b"\n" + line) if join_previous else (start, line))
+        else:
+            join_previous = join_rows
+        start += len(line)
+    if not rows or not history_locked(file, tries) or os.fstat(fd).st_nlink != 1:
+        return
+    for start, row in rows:
+        if os.pread(fd, len(row), start) != row:
+            continue
+        text = row.strip()
+        blank = os.pwrite(fd, b" " * len(text), start + row.index(text))
+        # Join the rows last: the row of the user must not get half an agent row.
+        if join_rows and blank == len(text):
+            os.pwrite(
+                fd, b" ", start if row.startswith(b"\n") else start + len(row) - 1
+            )
+
+
+def managed_history_home(folder, directory, primary):
+    """Match the same settings or instructions link as install_agent_homes."""
+    marker = HISTORY_HOMES[primary]
+    link = os.readlink(marker, dir_fd=directory)
+    # Path would discard a trailing slash or /. and accept a broken link.
+    return os.path.basename(link) == marker and (folder / link).parent.samefile(
+        folder.parent / primary
+    )
+
+
+def clean_history(path, tries):
+    """Open a real account folder and its history without following either link."""
+    folder = path.parent
+    primary, separator, profile = folder.name.partition("-")
+    if path.name != "history.jsonl" or primary not in HISTORY_HOMES:
+        return
+    if separator and (not profile or BACKUP_HOME.search(folder.name)):
+        return
+    # A missing file or a failed cleanup must not stop a command. The next one retries.
+    with suppress(OSError):
+        directory = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            if profile and not managed_history_home(folder, directory, primary):
+                return
+
+            flags = os.O_RDWR | os.O_NOFOLLOW | os.O_NONBLOCK
+            with os.fdopen(os.open(path.name, flags, dir_fd=directory), "r+b") as file:
+                info = os.fstat(file.fileno())
+                if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                    return
+                erase_agent_rows(file, folder, tries, join_rows=primary == ".claude")
+        finally:
+            os.close(directory)
+
+
+def clean_histories(tries):
+    """Keep the prompts of agents out of the user's Up arrow and Ctrl+R."""
+    home = Path.home()
+    for primary in HISTORY_HOMES:
+        for folder in (home / primary, *home.glob(f"{primary}-?*")):
+            clean_history(folder / "history.jsonl", tries)
 
 
 def record_after_hc(record):
@@ -2661,8 +2841,8 @@ def idle_folders(terminals, now):
 
 def runs(args):
     """The runs of the caller's Workbench children that hc still shows, live
-    and finished, and the run folders that no live worker uses. Takes no lock
-    and changes nothing."""
+    and finished, and the run folders that no live worker uses. Changes no
+    worker or run."""
     address = coordinator()
     terminals = events_snapshot()
     found = {}
@@ -3102,6 +3282,10 @@ def main():
     for command in (stop_cmd, clean_cmd):
         command.set_defaults(error_effects="unknown")
     args = parser.parse_args()
+    # A wait can take long, so do not leave the lines there until its end.
+    clean_prompts = not getattr(args, "dry_run", False)
+    if clean_prompts:
+        clean_histories(1)
     try:
         result, code = args.run_command(args)
     except SnapshotError as error:
@@ -3111,6 +3295,9 @@ def main():
         effects = getattr(args, "error_effects", "none")
         uncertain = effects == "unknown" or isinstance(error, HcTimeout)
         fail(str(error), UNCERTAIN if uncertain else FIX_AND_RETRY, effects)
+    finally:
+        if clean_prompts:
+            clean_histories(HISTORY_LOCK_TRIES)
     print(json.dumps(result))
     return code
 

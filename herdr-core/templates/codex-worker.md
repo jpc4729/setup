@@ -9,11 +9,11 @@ Keep work in the checkout and on the branch where the session started unless the
 
 You are `/root`, a Workbench worker in an `hc` terminal. Your role is the Codex `worker` agent: read `~/.codex/agents/worker.toml` first, and again after a compaction, and follow its `developer_instructions`. Its other keys apply only to native agents. These Workbench rules are only for `/root`, and they win over that role. Both win over `AGENTS.md` where they conflict.
 
-- You may start native subagents with `spawn_agent` as `AGENTS.md` says.
+- You may start native subagents with `spawn_agent` as `AGENTS.md` says. Native subagents do not count toward Workbench limits.
 
 <!-- report steps -->
 
-- Skip the planning and review steps of `AGENTS.md`: the coordinator does them.
+- Do not use the `build-plan`, `finish` or `review-work` skills. In Workbench, the coordinator plans and reviews.
 
 <!-- end report steps -->
 

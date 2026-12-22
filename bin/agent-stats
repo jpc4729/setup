@@ -9,6 +9,7 @@ Usage: agent-stats [DAYS | YYYY-MM-DD]
 """
 
 import glob
+import hashlib
 import json
 import math
 import os
@@ -17,7 +18,7 @@ import statistics
 import subprocess
 import sys
 import time
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque, namedtuple
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timedelta, timezone
 
@@ -26,9 +27,27 @@ CORRECTION = re.compile(
     r"\b(wrong|revert|undo|not what i asked|you didn'?t|you didn’t|why did you|that is not)\b",
     re.IGNORECASE,
 )
+# A longer prompt is a brief, where words such as "wrong" describe the task.
+CORRECTION_LENGTH = 600
 VERDICT = re.compile(r"VERDICT:\s*(not ready|ready)", re.IGNORECASE)
 FIX = re.compile(r"fix(e[sd])?\b", re.IGNORECASE)
 FEAT = re.compile(r"feat(ure)?\b", re.IGNORECASE)
+INTERRUPTED = "[Request interrupted by user"
+# Claude can repeat the paste id in the closing tag.
+PROMPT_PREFIX = re.compile(
+    r"(?:<hc\b[^>]*>.*?</hc>|"
+    r"<(?P<tag>pasted_content(?:-[\w-]+)?)(?P<attrs>\s[^>]*)?>.*?</(?P=tag)(?P=attrs)?>)\s*",
+    re.DOTALL,
+)
+# herd.py puts the role first and the task line last, with optional rules and context between.
+# Older launches end at Mode. A handoff starts its settings directly after the brief.
+WORKBENCH_HEADER = re.compile(r"Workbench (?:worker|reviewer) task: [a-z0-9_-]+\.\n\n")
+WORKBENCH_TASK = re.compile(
+    rf"(?P<tag><hc\b[^>]*>(?:.*\n)*)?{WORKBENCH_HEADER.pattern}"
+    r"(?:.*\n)*Brief: .+\. (?:Report: .+\. Coordinator: t[a-z0-9]+\. Mode: (?:quiet|send)\. ?|(?=Workbench depth: ))"
+    r"(?:Workbench depth: \d+\.(?: Model: (?:template default|\S+)\. Effort: (?:template default|\S+)\.)?)?"
+    r"(?: Owns: (?P<owns>/.*)\.)?(?(tag)</hc>)\s*"
+)
 AGENT_ROWS = 12
 REPO_ROWS = 8
 # Anthropic API list prices in $ per million tokens: (input, output, cache read),
@@ -61,31 +80,56 @@ def seconds(first, last):
     return (parse_ts(last) - parse_ts(first)).total_seconds()
 
 
-def human_text(msg):
-    """The prompt text of a user message typed by a person, else None."""
-    content = msg.get("content")
+def is_correction(text):
+    return len(text) <= CORRECTION_LENGTH and bool(CORRECTION.search(text))
+
+
+def prompt_digest(text):
+    """Compare repeated records without keeping the text of the prompt."""
+    return hashlib.sha256(text.encode("utf-8", errors="surrogatepass")).digest()
+
+
+def message_text(content):
+    """The text of a user message, else None if it holds the result of a tool."""
     if isinstance(content, str):
-        text = content
-    elif isinstance(content, list) and content:
-        # A prompt with a pasted image counts by its text.
-        if any(
-            not isinstance(b, dict) or b.get("type") not in ("text", "image")
-            for b in content
-        ):
-            return None
-        text = "\n".join(
-            b["text"]
-            for b in content
-            if b["type"] == "text" and isinstance(b.get("text"), str)
-        )
-    else:
+        return content.lstrip()
+    if not isinstance(content, list):
         return None
-    text = text.lstrip()
-    # A line that starts with `<` is a notice from Claude Code, and Esc writes
-    # `[Request interrupted by user]`.
-    if not text or text.startswith(("<", "[Request interrupted by user")):
+    # A prompt with an image or a skill counts by its text.
+    blocks = [b for b in content if isinstance(b, dict)]
+    if any(b.get("type") == "tool_result" for b in blocks):
         return None
-    return text
+    texts = (b.get("text") for b in blocks if b.get("type") in ("text", "input_text"))
+    return "\n".join(text for text in texts if isinstance(text, str)).lstrip()
+
+
+def human_text(text):
+    """The user's words after notices and pasted context, without Esc markers."""
+    if not text:
+        return None
+    pos = 0
+    while prefix := PROMPT_PREFIX.match(text, pos):
+        pos = prefix.end()
+    tail = text[pos:]
+    return tail if tail and not tail.startswith(("<", INTERRUPTED)) else None
+
+
+def is_workbench_task(text):
+    """A worker gets one launch. A person can quote several in one prompt."""
+    task = WORKBENCH_TASK.fullmatch(text)
+    if not task or len(WORKBENCH_HEADER.findall(text)) != 1:
+        return False
+    if not task["owns"] or task["tag"]:
+        return True
+    # Owned paths are absolute. A comma in the user's sentence does not
+    # start a new path. An untagged list has no explicit end marker.
+    last = task["owns"].rsplit(", /", 1)[-1]
+    head, period, tail = last.rpartition(". ")
+    # Prefer the human prompt unless the period is part of a numbered
+    # title or the next word completes a filename such as "Dr. Smith.md".
+    if not period or os.path.basename(head).isdigit():
+        return True
+    return len(tail.split()) == 1 and bool(os.path.splitext(tail)[1])
 
 
 def list_cost(model, usage):
@@ -115,41 +159,118 @@ def list_cost(model, usage):
     ) / 1e6
 
 
-def scan(path, main, start):
-    """Summarise one transcript, counting only lines at or after start."""
-    first = None
-    # A run works in spans: each one ends when the assistant ends its turn,
-    # and the next starts at the next message, such as a SendMessage. The
-    # wait between two spans is not run time.
-    span_first = span_last = None
-    active = 0.0
+ClaudeJob = namedtuple("ClaudeJob", "path main session agent copies")
+
+
+def transcript_record(line):
+    """Ignore damaged rows and unfinished appends in a transcript."""
+    try:
+        record = json.loads(line)
+    except ValueError:
+        return None
+    return record if isinstance(record, dict) else None
+
+
+def claude_records(path, unread):
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if record := transcript_record(line):
+                    yield record
+    except OSError:
+        # A profile move can remove a copy after the scan was scheduled.
+        unread.append(path)
+
+
+def active_seconds(spans):
+    """Count overlapping copies of a run once, including partial turns."""
+    elapsed = 0.0
+    until = ""
+    for first, last in sorted(spans):
+        if last > until:
+            elapsed += seconds(max(first, until), last)
+            until = last
+    return elapsed
+
+
+def scan(path, main, start, copies=()):
+    """Summarise one Claude transcript across the homes and forks that continued it."""
+    unread = []
+    first = origin = None
+    spans = set()
     requests = {}
     prompts = {}
+    deliveries = set()
     cwds = set()
-    spawned_verifier = False
+    spawned_verifier = workbench = asked = False
     verdict = last_verdict = None
-    with open(path, encoding="utf-8", errors="replace") as f:
-        for line in f:
-            try:
-                o = json.loads(line)
-            except ValueError:
-                continue
+    verdict_at = last_verdict_at = None
+    for copy in (path, *copies):
+        # Find spans in each copy separately. An assistant stop or user interruption
+        # ends a span, and waiting for the next message is not run time.
+        span_first = span_last = None
+        pending = defaultdict(deque)
+        for o in claude_records(copy, unread):
+            # A fork can continue a subagent in a longer copy of its transcript.
+            if not main and not origin and isinstance(o.get("sessionId"), str):
+                origin = o["sessionId"]
+            kind = o.get("type")
+            msg = o.get("message")
+            queued = o.get("attachment")
+            if main and kind == "attachment" and isinstance(queued, dict):
+                # A prompt that the user typed while the agent worked.
+                sender = queued.get("origin")
+                if isinstance(sender, dict) and sender.get("kind") == "human":
+                    msg = {"content": queued.get("prompt")}
+            text = None
+            if kind in ("user", "attachment") and isinstance(msg, dict):
+                text = message_text(msg.get("content"))
+            ended = kind == "user" and text and text.startswith(INTERRUPTED)
+            if kind == "assistant" and isinstance(msg, dict):
+                ended = msg.get("stop_reason") not in (None, "tool_use", "pause_turn")
+            if not main or o.get("isMeta") or o.get("isCompactSummary"):
+                text = None
+            human = human_text(text)
             ts = o.get("timestamp")
-            if not isinstance(ts, str) or ts < start:
+            if human:
+                digest = prompt_digest(text)
+                key = o.get("uuid") or (ts, digest)
+            # Claude can queue several messages before it delivers the batch
+            # with new UUIDs. Each delivery consumes one matching queue entry.
+            if kind == "assistant" or ended:
+                pending.clear()
+            elif kind == "attachment" and human:
+                pending[digest].append(key)
+            elif kind == "user" and human and pending:
+                if pending.get(digest):
+                    if pending[digest].popleft() != key:
+                        deliveries.add(key)
+                    human = None
+                else:
+                    pending.clear()
+            # The first message of a worker can be older than the window. A
+            # later one can only quote a task line.
+            if text and not asked:
+                workbench = workbench or is_workbench_task(text)
+                asked = bool(human)
+            if not isinstance(ts, str):
+                continue
+            if ts < start:
+                # A span can start before the window. Count only its part in it.
+                if kind in ("user", "assistant"):
+                    span_first = span_last = None if ended else start
                 continue
             if first is None or ts < first:
                 first = ts
-            kind = o.get("type")
             if span_first is not None or kind in ("user", "assistant"):
                 span_first = min(span_first or ts, ts)
                 span_last = max(span_last or ts, ts)
-            msg = o.get("message")
+            if ended:
+                spans.add((span_first, span_last))
+                span_first = span_last = None
             if not isinstance(msg, dict):
                 continue
             if kind == "assistant":
-                if msg.get("stop_reason") not in (None, "tool_use", "pause_turn"):
-                    active += seconds(span_first, span_last)
-                    span_first = span_last = None
                 model = msg.get("model")
                 rid = o.get("requestId") or msg.get("id")
                 if rid and model and model != "<synthetic>":
@@ -179,23 +300,28 @@ def scan(path, main, start):
                     elif block.get("type") == "text":
                         m = VERDICT.search(block.get("text") or "")
                         if m:
-                            last_verdict = m.group(1).lower()
-                            verdict = verdict or last_verdict
-            elif main and kind == "user":
+                            if verdict_at is None or ts < verdict_at:
+                                verdict_at, verdict = ts, m.group(1).lower()
+                            if last_verdict_at is None or ts >= last_verdict_at:
+                                last_verdict_at, last_verdict = ts, m.group(1).lower()
+            elif main:
                 if isinstance(o.get("cwd"), str):
                     cwds.add(o["cwd"])
-                if o.get("isMeta") or o.get("isCompactSummary"):
-                    continue
-                text = human_text(msg)
-                if text is not None:
-                    prompts[o.get("uuid") or ts] = bool(CORRECTION.search(text))
-    if span_first is not None:
-        active += seconds(span_first, span_last)
+                if human:
+                    prompts[key] = is_correction(human)
+        if span_first is not None:
+            spans.add((span_first, span_last))
+    # Another copy can start at the delivery, without its queue entry.
+    for key in deliveries:
+        prompts.pop(key, None)
     return {
+        "unread": len(unread),
         "first": first,
-        "active": active,
+        "origin": origin,
+        "active": active_seconds(spans),
         "requests": requests,
-        "prompts": prompts,
+        "prompts": {} if workbench else prompts,
+        "workbench": workbench,
         "cwds": cwds,
         "spawned_verifier": spawned_verifier,
         "verdict": verdict,
@@ -203,8 +329,26 @@ def scan(path, main, start):
     }
 
 
+def file_stat(path):
+    """The change time, size and identity of a file. Keep missing paths distinct."""
+    try:
+        found = os.stat(path)
+    except OSError:
+        return 0, 0, path
+    return found.st_mtime, found.st_size, (found.st_dev, found.st_ino)
+
+
+def agent_kind(path):
+    """The type of a Claude subagent, or None if the file beside its transcript does not say."""
+    try:
+        with open(path[: -len(".jsonl")] + ".meta.json", encoding="utf-8") as f:
+            return json.load(f)["agentType"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+
+
 def collect(start_dt):
-    """Transcript paths touched since start: (path, is_main, session key, agent type)."""
+    """One job per Claude transcript, including copies in other homes or forks."""
     cutoff = start_dt.timestamp()
     homes = [os.path.expanduser("~/.claude")] + sorted(
         glob.glob(os.path.expanduser("~/.claude-*"))
@@ -214,24 +358,22 @@ def collect(start_dt):
     env_home = os.environ.get("CLAUDE_CONFIG_DIR")
     if env_home and os.path.realpath(env_home) not in map(os.path.realpath, homes):
         homes.append(env_home)
-    jobs = []
+    copies = defaultdict(dict)
     for home in homes:
         projects = os.path.join(home, "projects")
-        for path in glob.iglob(os.path.join(projects, "*", "*.jsonl")):
-            if os.path.getmtime(path) >= cutoff:
-                jobs.append((path, True, path[: -len(".jsonl")], None))
-        pattern = os.path.join(projects, "*", "*", "subagents", "**", "agent-*.jsonl")
-        for path in glob.iglob(pattern, recursive=True):
-            if os.path.getmtime(path) < cutoff:
-                continue
-            session = path.split(os.sep + "subagents" + os.sep)[0]
-            agent_type = "unknown"
-            try:
-                with open(path[: -len(".jsonl")] + ".meta.json", encoding="utf-8") as f:
-                    agent_type = json.load(f).get("agentType") or "unknown"
-            except (OSError, ValueError):
-                pass
-            jobs.append((path, False, session, agent_type))
+        for pattern in (("*", "*.jsonl"), ("*", "*", "subagents", "**", "agent-*.jsonl")):
+            for path in glob.iglob(os.path.join(projects, *pattern), recursive=True):
+                changed, size, identity = file_stat(path)
+                if changed >= cutoff:
+                    copies[os.path.basename(path)][identity] = (size, path)
+    jobs = []
+    for found in copies.values():
+        # Both copies can continue after they split.
+        path, *others = [copy for _, copy in sorted(found.values(), reverse=True)]
+        session, _, agent = path.removesuffix(".jsonl").partition(os.sep + "subagents" + os.sep)
+        kinds = (agent_kind(copy) for copy in (path, *others))
+        kind = next(filter(None, kinds), "unknown") if agent else None
+        jobs.append(ClaudeJob(path, not agent, os.path.basename(session), kind, others))
     return jobs
 
 
@@ -354,14 +496,15 @@ def main():
     start = iso(start_dt)
     jobs = collect(start_dt)
     # Largest first, so one big file does not finish last on an idle pool.
-    jobs.sort(key=lambda j: os.path.getsize(j[0]), reverse=True)
+    jobs.sort(key=lambda job: file_stat(job.path)[1], reverse=True)
     with ProcessPoolExecutor() as pool:
         results = list(
             pool.map(
                 scan,
-                [j[0] for j in jobs],
-                [j[1] for j in jobs],
+                [job.path for job in jobs],
+                [job.main for job in jobs],
                 [start] * len(jobs),
+                [job.copies for job in jobs],
                 chunksize=4,
             )
         )
@@ -377,18 +520,23 @@ def main():
     session_verifier_runs = Counter()
     verdicts = Counter()
     last_verdicts = Counter()
-    for (path, is_main, session, agent_type), r in zip(jobs, results):
+    for job, r in zip(jobs, results):
         if r["first"] is None:
             continue
+        session = r["origin"] or job.session
+        agent_type = "workbench" if r["workbench"] else job.agent
         for rid, req in r["requests"].items():
             if rid not in requests or req[2] > requests[rid][2]:
                 requests[rid] = (*req, agent_type)
         if r["spawned_verifier"]:
             verifier_sessions.add(session)
-        if is_main:
+        cwds |= r["cwds"]
+        if r["workbench"]:
+            runs[agent_type].append(r["active"] / 60)
+            continue
+        if job.main:
             sessions.add(session)
             prompts.update(r["prompts"])
-            cwds |= r["cwds"]
             continue
         runs[agent_type].append(r["active"] / 60)
         session_runs[session] += 1
@@ -417,10 +565,11 @@ def main():
 
     now = datetime.now().astimezone()
     days = (now - start_dt).total_seconds() / 86400
+    files = sum(1 + len(job.copies) for job in jobs)
     out = [
         (
             f"Window {start_dt.astimezone():%Y-%m-%d %H:%M} to {now:%Y-%m-%d %H:%M} ({days:.1f} days), "
-            f"{len(jobs)} files in {time.monotonic() - began:.0f}s"
+            f"{files} files in {time.monotonic() - began:.0f}s"
         )
     ]
     n_prompts = len(prompts)
@@ -429,6 +578,8 @@ def main():
         f"1. Sessions {len(sessions)}, human prompts {n_prompts} ({per} per session), "
         f"${total_cost:,.0f} at API list price"
     )
+    if missing := sum(r["unread"] for r in results):
+        out.append(f"   Could not read {missing} Claude file{'s' if missing != 1 else ''}")
     if unpriced:
         out.append(
             "   no list price, left out of cost: "

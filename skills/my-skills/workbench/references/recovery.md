@@ -10,6 +10,7 @@
 - An unknown worker state blocks `herd.py clean`. Keep the run folder and report its `blockers`.
 - hc has only the states `live` and `finished`. `unknown` is the word of `herd.py` and this guide for a worker when hc gives no answer: an hc error, no terminal snapshot, a timeout, or `not_found` for a worker that you did not remove. A snapshot in which a terminal lacks a field that `herd.py` reads is also no answer: the error names the field, and each command stops before it changes a terminal. Tell the user. `references/limits.md` lists the fields.
 - When hc gives no answer, `herd.py` gives no worker row. It gives an error with `next` and `effects`. With `effects: unknown`, the request can have reached the worker.
+- `effects` describes the requested operation. Even with `effects: none` or a failed command, `herd.py` can write to Claude Code and Codex [prompt history](limits.md#prompt-history) before and after the operation. A locked or unreadable history can wait until the next command. Only `start --dry-run` skips both cleanups.
 
 ## An hc call times out
 
@@ -83,7 +84,7 @@
 
 ## Find your runs again
 
-- After a restart or `/clear`, run `herd.py runs`. It lists the runs of your Workbench children that hc still shows, live and finished. It changes nothing.
+- After a restart or `/clear`, run `herd.py runs`. It lists the runs of your Workbench children that hc still shows, live and finished. It changes no worker or run.
 - For each run, the result gives the run folder, `folder_exists`, `ledger`, `live` and its `workers` with their state, status and `released`. The `live` count includes workers that hold a slot. The `ledger` field is true only if the folder has its own `logs/run.md`. Neither `logs` nor `run.md` can be a link.
 - A stop removes its workers from hc, so `runs` does not show a run whose workers you stopped. For such a run, read `idle_folders`: each run folder under `/tmp/agents` that no live worker of any coordinator uses, with `ledger`, `age_s`, the seconds since its `logs` folder last changed, and a `next` step that cleans it.
 - An idle folder can belong to another session that still reads its reports. Clean it only when it is a run of this session, which your `logs/run.md` shows, or when the user tells you to. `herd.py clean` refuses a folder without `logs/run.md`: tell the user that folder.

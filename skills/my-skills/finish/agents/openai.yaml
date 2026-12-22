@@ -1,0 +1,5 @@
+interface:
+  display_name: "Finish"
+  short_description: "Check a change before you call it done"
+policy:
+  allow_implicit_invocation: true

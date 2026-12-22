@@ -1,0 +1,5 @@
+interface:
+  display_name: "Build plan"
+  short_description: "Plan and build work in tickets"
+policy:
+  allow_implicit_invocation: true

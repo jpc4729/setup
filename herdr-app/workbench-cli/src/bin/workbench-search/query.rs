@@ -7,8 +7,10 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-// Even six-byte JSON escapes stay well below Herdr's 8 MiB exec limit.
 const PAGE_BYTES: usize = 64 * 1024;
+// Even six-byte JSON escapes leave room for metadata under Herdr's 8 MiB exec limit.
+const COPY_CHUNK: usize = 1024 * 1024;
+const COPY_LIMIT: usize = 8 * 1024 * 1024;
 const EXCERPT: usize = 220;
 
 #[derive(Default, Hash, Serialize)]
@@ -70,17 +72,30 @@ fn session_summaries(db: &Connection) -> Result<Vec<Session>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn sessions(db: &Connection, req: &Value, filter: &Filter) -> Result<Vec<Session>> {
-    let mut stmt = db.prepare(SELECT_SESSIONS)?;
-    let saved = stmt.query_map([], session)?;
-    // Only live panes need a lookup by saved session key.
-    if req["live"].as_array().is_none_or(Vec::is_empty) {
-        return Ok(saved.collect::<rusqlite::Result<_>>()?);
-    }
-    let mut all = HashMap::new();
-    for row in saved {
-        let s = row?;
-        all.insert(s.key.clone(), s);
+fn sessions(
+    db: &Connection,
+    req: &Value,
+    filter: &mut Filter,
+    hits: &HashMap<String, Hit>,
+) -> Result<Vec<Session>> {
+    let mut all = filter.match_names(db, req)?;
+    let mut lookup = db.prepare(&format!("{SELECT_SESSIONS} WHERE key=?"))?;
+    if !filter.searches_messages() {
+        let mut stmt = db.prepare(SELECT_SESSIONS)?;
+        let saved = stmt.query_map([], session)?;
+        if req["live"].as_array().is_none_or(Vec::is_empty) {
+            return Ok(saved.collect::<rusqlite::Result<_>>()?);
+        }
+        for row in saved {
+            let s = row?;
+            all.insert(s.key.clone(), s);
+        }
+    } else {
+        for key in hits.keys() {
+            if !all.contains_key(key) {
+                all.insert(key.clone(), lookup.query_row([key], session)?);
+            }
+        }
     }
     for live in req["live"].as_array().into_iter().flatten() {
         let terminal = field(live, "terminal");
@@ -95,6 +110,13 @@ fn sessions(db: &Connection, req: &Value, filter: &Filter) -> Result<Vec<Session
             && (profile_tool(profile) == Some(tool)
                 || matches!(tool, "agy" | "grok") && profile == tool);
         let mut key = format!("{profile}:{id}");
+        // A live title can match even when neither the saved title nor a message does.
+        if valid
+            && !all.contains_key(&key)
+            && let Some(saved) = lookup.query_row([&key], session).optional()?
+        {
+            all.insert(key.clone(), saved);
+        }
         // A second terminal on the same session gets its own row.
         if !valid
             || all
@@ -222,6 +244,10 @@ impl Filter {
         Ok(f)
     }
 
+    fn searches_messages(&self) -> bool {
+        !self.fts.is_empty() || !self.role.is_empty()
+    }
+
     fn accepts(&self, s: &Session) -> bool {
         (self.tool.is_empty() || s.tool == self.tool)
             && s.time >= self.since
@@ -236,24 +262,40 @@ impl Filter {
     }
 
     // Match names with the same tokenizer as messages, so accents and case fold alike.
-    fn match_names(&mut self, db: &Connection, req: &Value) -> Result<()> {
+    fn match_names(&mut self, db: &Connection, req: &Value) -> Result<HashMap<String, Session>> {
+        let mut saved = HashMap::new();
         if self.fts.is_empty() || !self.role.is_empty() {
-            return Ok(());
+            return Ok(saved);
         }
-        // The temporary title index never ranks by document length.
-        db.execute_batch(
-            "CREATE VIRTUAL TABLE temp.names USING fts5(name,columnsize=0);
-             INSERT INTO names SELECT DISTINCT name FROM sessions;",
-        )?;
-        let mut insert = db.prepare("INSERT INTO names VALUES(?)")?;
-        for live in req["live"].as_array().into_iter().flatten() {
-            insert.execute([field(live, "name")])?;
+        if !db.table_exists(None, "titles")? {
+            // Keep a legacy cache readable until its first refresh.
+            db.execute_batch(
+                "CREATE VIRTUAL TABLE temp.titles USING fts5(name,columnsize=0);
+                 INSERT INTO titles(rowid,name) SELECT rowid,name FROM sessions;",
+            )?;
         }
-        self.names = db
-            .prepare("SELECT name FROM names WHERE names MATCH ?")?
-            .query_map([&self.fts], |r| r.get(0))?
-            .collect::<rusqlite::Result<_>>()?;
-        Ok(())
+        let mut stmt = db.prepare(&format!(
+            "{SELECT_SESSIONS} WHERE rowid IN (SELECT rowid FROM titles WHERE titles MATCH ?)"
+        ))?;
+        for row in stmt.query_map([&self.fts], session)? {
+            let s = row?;
+            self.names.insert(s.name.clone());
+            saved.insert(s.key.clone(), s);
+        }
+        if let Some(live) = req["live"].as_array().filter(|rows| !rows.is_empty()) {
+            db.execute_batch("CREATE VIRTUAL TABLE temp.names USING fts5(name,columnsize=0)")?;
+            let mut insert = db.prepare("INSERT INTO names VALUES(?)")?;
+            for pane in live {
+                insert.execute([field(pane, "name")])?;
+            }
+            for name in db
+                .prepare("SELECT name FROM names WHERE names MATCH ?")?
+                .query_map([&self.fts], |r| r.get::<_, String>(0))?
+            {
+                self.names.insert(name?);
+            }
+        }
+        Ok(saved)
     }
 
     fn name(&self, name: &str) -> bool {
@@ -270,7 +312,7 @@ struct Hit {
 
 fn matches(db: &Connection, filter: &Filter) -> Result<HashMap<String, Hit>> {
     let mut hits = HashMap::<String, Hit>::new();
-    if filter.fts.is_empty() && filter.role.is_empty() {
+    if !filter.searches_messages() {
         return Ok(hits);
     }
     let mut stmt = db.prepare(if filter.fts.is_empty() {
@@ -437,17 +479,17 @@ fn identify_hits(db: &Connection, rows: &mut [Value]) -> Result<()> {
 
 pub fn search(db: &Connection, req: &Value) -> Result<Value> {
     let mut filter = Filter::parse(field(req, "q"), Syntax::Search)?;
-    filter.match_names(db, req)?;
     let hits = matches(db, &filter)?;
-    // Without live panes or tool/folder filters, key, name and time suffice
-    // for ranking. Only fetch the remaining strings for the visible page.
-    let summaries = filter.tool.is_empty()
+    // When listing all sessions, key, name and time suffice for ranking.
+    // Only fetch the remaining strings for the visible page.
+    let summaries = !filter.searches_messages()
+        && filter.tool.is_empty()
         && filter.repo.is_empty()
         && req["live"].as_array().is_none_or(Vec::is_empty);
     let mut rows = if summaries {
         session_summaries(db)?
     } else {
-        sessions(db, req, &filter)?
+        sessions(db, req, &mut filter, &hits)?
     };
     let (mut all, mut blocked, mut running, mut completed) = (0usize, 0usize, 0usize, 0usize);
     let state = field(req, "state");
@@ -551,13 +593,18 @@ fn cursor(offset: usize, byte: usize, direction: Direction) -> Value {
 
 // A cursor names the first or last message to include. Byte zero starts
 // at that message's leading edge for Later and trailing edge for Earlier.
-fn fragment(text: &str, byte: usize, direction: Direction) -> Result<std::ops::Range<usize>> {
+fn fragment(
+    text: &str,
+    byte: usize,
+    direction: Direction,
+    size: usize,
+) -> Result<std::ops::Range<usize>> {
     ensure!(byte < text.len());
     let (mut start, mut end) = if direction == Direction::Earlier {
         let end = if byte == 0 { text.len() } else { byte };
-        (end.saturating_sub(PAGE_BYTES), end)
+        (end.saturating_sub(size), end)
     } else {
-        (byte, (byte + PAGE_BYTES).min(text.len()))
+        (byte, (byte + size).min(text.len()))
     };
     while !text.is_char_boundary(start) {
         start += 1;
@@ -570,6 +617,10 @@ fn fragment(text: &str, byte: usize, direction: Direction) -> Result<std::ops::R
 
 fn binding(req: &Value, cursor: &Value) -> String {
     let mut hash = DefaultHasher::new();
+    // Preserve bindings issued to ordinary readers by older helpers.
+    if req["copy"] == true {
+        "copy".hash(&mut hash);
+    }
     for name in [
         "key",
         "sessionRevision",
@@ -613,7 +664,7 @@ pub(super) fn turn_anchor(
 fn valid_target(db: &Connection, req: &Value) -> Result<bool> {
     let role = field(req, "role");
     if matches!(role, "" | "name") {
-        return Ok(req["turn"].is_null() && req["anchor"].is_null() && req["single"] != true);
+        return Ok(req["turn"].is_null() && req["anchor"].is_null());
     }
     let Some(at) = req["at"].as_u64() else {
         return Ok(false);
@@ -655,7 +706,8 @@ fn verified_read(db: &Connection, req: &Value) -> Result<Value> {
     let Some((messages, prompts, stale, ordered)) = session else {
         return Ok(json!({"error":"The saved session changed. Open it again."}));
     };
-    if !valid_target(db, req)? {
+    let single = req["single"] == true;
+    if !single && !valid_target(db, req)? {
         return Ok(json!({"error":"The matching message changed. Search again."}));
     }
     let cursor = &req["cursor"];
@@ -664,9 +716,9 @@ fn verified_read(db: &Connection, req: &Value) -> Result<Value> {
     } else {
         messages
     };
-    if !cursor.is_null() && cursor["binding"] != binding(req, cursor)
-        || !req["offset"].is_null()
-            && (req["single"] == true || offset(req).is_none_or(|pos| pos >= count.max(1)))
+    if req["copy"] == true && (!single || req["role"] != "user")
+        || !cursor.is_null() && cursor["binding"] != binding(req, cursor)
+        || !req["offset"].is_null() && (single || offset(req).is_none_or(|pos| pos >= count.max(1)))
         || !req["at"].is_null()
             && req["at"]
                 .as_u64()
@@ -677,6 +729,15 @@ fn verified_read(db: &Connection, req: &Value) -> Result<Value> {
         return Ok(json!({"error":"Invalid message position. Open the session again."}));
     }
     let mut page = read_page(db, req)?;
+    // Single-turn reads always include the target. Verify its returned identity
+    // here so we fetch and hash the full message just once per request.
+    if single
+        && ["at", "role", "turn", "anchor"]
+            .iter()
+            .any(|&name| req[name] != page["messages"][0][name])
+    {
+        return Ok(json!({"error":"The matching message changed. Search again."}));
+    }
     for name in ["prev", "next"] {
         if !page[name].is_null() {
             page[name]["binding"] = json!(binding(req, &page[name]));
@@ -695,6 +756,7 @@ pub fn read(db: &Connection, req: &Value) -> Result<Value> {
     if req.get("sessionRevision").is_some()
         || !req["turn"].is_null()
         || req["single"] == true
+        || req["copy"] == true
         || !req["cursor"]["binding"].is_null()
     {
         return verified_read(db, req);
@@ -772,13 +834,19 @@ fn read_page(db: &Connection, req: &Value) -> Result<Value> {
     let mut first = (anchor - start).min(sizes.len() - 1);
     let mut last = first;
     let mut bytes = sizes[first].1;
-    while first > 0 && bytes + sizes[first - 1].1 <= PAGE_BYTES {
+    let page_bytes = if req["copy"] == true {
+        ensure!(bytes <= COPY_LIMIT);
+        COPY_CHUNK
+    } else {
+        PAGE_BYTES
+    };
+    while first > 0 && bytes + sizes[first - 1].1 <= page_bytes {
         first -= 1;
         bytes += sizes[first].1;
     }
     while direction == Later
         && last + 1 < limit.min(sizes.len())
-        && bytes + sizes[last + 1].1 <= PAGE_BYTES
+        && bytes + sizes[last + 1].1 <= page_bytes
     {
         last += 1;
         bytes += sizes[last].1;
@@ -800,13 +868,13 @@ fn read_page(db: &Connection, req: &Value) -> Result<Value> {
         ensure!(!single || index == usize::try_from(at)?);
         let role = row.get_ref(1)?.as_str()?;
         let text = row.get_ref(2)?.as_str()?;
-        let range = if text.len() > PAGE_BYTES {
+        let range = if text.len() > page_bytes {
             let byte = if requested.is_none() && index == usize::try_from(at)? {
                 req["byte"].as_u64().unwrap_or_default().saturating_sub(128)
             } else {
                 req["cursor"]["byte"].as_u64().unwrap_or_default()
             };
-            let range = fragment(text, usize::try_from(byte)?, direction)?;
+            let range = fragment(text, usize::try_from(byte)?, direction, page_bytes)?;
             if range.start > 0 {
                 prev = Some(cursor(position, range.start, Earlier));
             }

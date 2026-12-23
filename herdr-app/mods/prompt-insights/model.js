@@ -13,13 +13,15 @@ import { canAnalyze, request } from "./search.js";
 /** @typedef {{stale: number, unordered: number, withoutReplies: number, titleOnly: number}} Coverage */
 /** @typedef {{model: string, rubric: string, rated: number, median: number}} Rating */
 /** @typedef {{counts: Totals & {projects: number, patterns?: number}, tools: Record<string, Totals>, coverage: Coverage, ratings?: Rating[]}} Summary */
-/** @typedef {{machine: string, layout: string, refreshing?: boolean, warnings: string[], summary?: Summary, error?: string}} Host */
+/** @typedef {{machine: string, layout: string, refreshing?: boolean, warnings: string[], summary?: Summary, error?: string, first?: ReturnType<typeof begin>}} Host */
 /** @typedef {{revision: string, scope: string, offset: number}} Cursor */
-/** @typedef {{machine: string, cursor?: Cursor, skip: number, revision?: string, rows?: (Row | Pattern)[], next?: Cursor}} Stream */
+/** @typedef {{rows: (Row | Pattern)[], next?: Cursor}} Continuation */
+/** @typedef {{machine: string, cursor?: Cursor, skip: number, revision?: string, rows?: (Row | Pattern)[], next?: Cursor, pages?: Map<number, Continuation>}} Stream */
 /** @typedef {{op: string, view: View | "examples", limit: number} & Record<string, unknown>} Query */
 
 export const PAGE_SIZE = 30;
 const BOOKMARKS = 16;
+const CACHED_CONTINUATIONS = 8;
 const defaults = () => ({ machine: "*", tool: "", project: "", q: "", days: 30 });
 /** @returns {Summary} */
 const empty = () => ({
@@ -90,7 +92,7 @@ async function read(stream, query) {
 /** @param {Host} host @param {Query} query */
 async function begin(host, query) {
   /** @type {Stream} */
-  const stream = { machine: host.machine, skip: 0 };
+  const stream = { machine: host.machine, skip: 0, pages: new Map() };
   try {
     const summary = await read(stream, query);
     return { host, stream, summary, error: "" };
@@ -114,8 +116,26 @@ function first(a, b) {
   return (left === right ? a.machine < b.machine : left > right) ? a : b;
 }
 
-/** @param {Stream[]} streams @param {Query} query @param {() => boolean} current */
-async function merge(streams, query, current) {
+// Each first page owns a bounded prefix of its revision. Reuse it on a
+// background replay, but keep explicit page turns and retries on fresh reads.
+/** @param {Stream} stream @param {Query} query @param {boolean} replay */
+async function resumeStream(stream, query, replay) {
+  const { cursor, pages } = stream;
+  const saved = replay && cursor && pages?.get(cursor.offset);
+  if (saved) {
+    stream.rows = saved.rows;
+    stream.next = saved.next;
+    return;
+  }
+  await read(stream, query);
+  if (!stream.rows.length) throw { code: "invalid" };
+  if (cursor && pages && pages.size < CACHED_CONTINUATIONS) {
+    pages.set(cursor.offset, { rows: stream.rows, next: stream.next });
+  }
+}
+
+/** @param {Stream[]} streams @param {Query} query @param {() => boolean} current @param {boolean} replay */
+async function merge(streams, query, current, replay) {
   const rows = [];
   let blocked = "";
   while (streams.length && rows.length < query.limit) {
@@ -123,8 +143,7 @@ async function merge(streams, query, current) {
     if (missing.length) {
       await Promise.all(missing.map(async (s) => {
         try {
-          await read(s, query);
-          if (!s.rows.length) throw { code: "invalid" };
+          await resumeStream(s, query, replay);
         } catch (error) {
           if (rows.length && code(error) === "oversized") {
             blocked = `${s.machine || "Local"} · ${problem(error)}`;
@@ -192,6 +211,7 @@ export class Insights {
     /** @type {Stream[][]} */
     this.bookmarks = [];
     for (const host of this.hosts.values()) {
+      host.first = undefined;
       host.summary = undefined;
       host.error = "";
     }
@@ -481,7 +501,8 @@ export class Insights {
           host.warnings.push(...(data.warnings ?? []));
           // Another search may already have committed a change after the first read.
           this.onHistoryChange?.(cx, host.machine);
-          this.load(cx);
+          host.first = undefined;
+          this.mergePages(cx);
           if (!data.more) break;
           cx.notify();
         } catch {
@@ -518,10 +539,17 @@ export class Insights {
     this.load(cx);
   }
 
-  // A page is speculative until the merge succeeds. Bookmarks contain
-  // only positions, so going back beyond the buffer replays the merge.
   /** @param {Context} cx @param {number} [target] @param {boolean} [step] @param {boolean} [restarted] */
   load(cx, target = this.target, step = false, restarted = false) {
+    const start = step && (target > this.pageIndex ? this.streams : this.bookmarks.at(-2));
+    if (!start) for (const host of this.hosts.values()) host.first = undefined;
+    this.mergePages(cx, target, start, restarted);
+  }
+
+  // A page is speculative until the merge succeeds. Bookmarks contain
+  // only positions, so going back beyond the buffer replays the merge.
+  /** @param {Context} cx @param {number} [target] @param {Stream[] | false} [start] @param {boolean} [restarted] */
+  mergePages(cx, target = this.target, start, restarted = false) {
     const generation = ++this.generation;
     const current = () => this.generation === generation;
     const sort = grouped(this.view) ? "independent" : "recent";
@@ -534,18 +562,19 @@ export class Insights {
     cx.spawn(async (cx) => {
       if (!current()) return;
       const forward = target > this.pageIndex;
-      const start = step && (forward ? this.streams : this.bookmarks.at(-2));
       const bookmarks = start ? this.bookmarks.slice(0, forward ? undefined : -2) : [];
       const streams = start ? start.map((s) => ({ ...s })) : [];
       let index = start ? target : 0;
       try {
-        const results = start ? [] : await Promise.all(hosts.map((host) => begin(host, query)));
+        // Share both pending and completed first pages across refresh stages.
+        // The merge advances each stream, so give it a private cursor and skip.
+        const results = start ? [] : await Promise.all(hosts.map((host) => host.first ??= begin(host, query)));
         if (!current()) return;
-        for (const { stream, summary } of results) if (summary && stream.rows.length) streams.push(stream);
+        for (const { stream, summary } of results) if (summary && stream.rows.length) streams.push({ ...stream });
         for (;;) {
           bookmarks.push(streams.map(({ machine, cursor, revision, skip }) => ({ machine, cursor, revision, skip })));
           if (bookmarks.length > BOOKMARKS) bookmarks.shift();
-          const { rows, blocked } = await merge(streams, query, current);
+          const { rows, blocked } = await merge(streams, query, current, !start);
           if (!current()) return;
           if (!blocked && index < target && streams.length) {
             index++;

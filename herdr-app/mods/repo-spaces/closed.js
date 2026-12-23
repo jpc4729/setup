@@ -1,14 +1,14 @@
 // The recently closed sessions of the repo-spaces sidebar, with no UI and no
 // herdr import, so that node can test it.
 
-import { savedSessions, sessionId, ownerHint } from "./model.js";
+import { sessionId, ownerHint } from "./model.js";
 import { HISTORY_ICON } from "./menus.js";
 
 /** @import { Item, Saved, Terminal } from "./model.js" */
 /** @import { MenuItem, MenuLine } from "./menus.js" */
 /** @typedef {{terminal: string, tool: string, title: string, cwd: string, path: string, repo: string, checkout: string, activeAt: number}} Live */
 /** @typedef {{id: string, folder: string, home: string}} Identity */
-/** @typedef {Live & Identity & {tried: boolean, idAt: number, generation: symbol}} Tracked */
+/** @typedef {Live & Identity & {profile: string, verification: "unknown" | "verified" | "withdrawn", pid: number, created: number, tried: boolean, idAt: number, generation: symbol}} Tracked */
 /** @typedef {ReturnType<typeof closedRecord> & {reopened?: {by: string, at: number}}} Closed */
 
 // Recently closed sessions: Claude, Codex and agy ones that resume as a saved
@@ -58,22 +58,41 @@ export function liveSessions(items, since = new Map()) {
 // starts another session, is looked up again (`tried` false). A session that
 // moves to another space keeps its terminal, so it stays. `before` is null on
 // the first render, which closes none.
-/** @param {Map<string, Tracked>} before @param {Map<string, Live>} live */
-export function trackSessions(before, live) {
+/** @param {Map<string, Tracked>} before @param {Map<string, Live>} live @param {Map<string, Terminal>} [raw] */
+export function trackSessions(before, live, raw = new Map()) {
   const gone = before ? [...before.values()].filter((s) => !live.has(s.terminal)) : [];
   /** @type {Map<string, Tracked>} */
   const tracked = new Map();
   for (const [terminal, s] of live) {
     const last = before?.get(terminal);
-    const was = last?.tool === s.tool ? last : null;
+    const t = raw.get(terminal);
+    const pid = t?.foreground?.pid ?? null, created = t?.created_ms ?? null;
+    const was = last?.tool === s.tool && last.pid === pid && last.created === created ? last : null;
     // A lookup may finish after the terminal changed tool, changed state
     // or disappeared and came back with the same address and no timestamp.
     const generation = was && was.activeAt === s.activeAt ? was.generation : Symbol();
-    const { id = null, home = null, folder = null, tried = false, idAt = null } = was ?? {};
-    tracked.set(terminal, { ...s, id, home, folder, idAt, generation, tried: tried && (s.tool !== "claude" || was.activeAt === s.activeAt) });
+    // A status change alone cannot move a Codex process to another account.
+    // Claude can start a new conversation with /clear at the same PID.
+    const prior = s.tool === "claude" && was?.verification === "verified" && was.generation !== generation ? null : was;
+    const { id = null, home = null, folder = null, profile = null, verification = "unknown", tried = false, idAt = null } = prior ?? {};
+    tracked.set(terminal, { ...s, id, home, folder, profile, verification, pid, created, idAt, generation, tried: tried && (s.tool !== "claude" || was.activeAt === s.activeAt) });
   }
   return { tracked, gone };
 }
+
+// Match the profile names of workbench --list sessions. An argv alone
+// cannot distinguish a resumed Codex thread in two different homes.
+/** @param {string} tool @param {string} home */
+export function lookupProfile(tool, home) {
+  if (tool === "agy") return "agy";
+  if (tool !== "claude" || !home) return null;
+  const name = home.split("/").pop();
+  if (name === ".claude") return "default";
+  return name === ".claude-default" ? home : name.replace(/^\.claude-/, "");
+}
+
+/** @param {{tool: string, profile: string, id: string}} s */
+export const sessionKey = (s) => `${s.tool}:${s.profile}:${s.id}`;
 
 // The ID a resumed Codex (`codex … resume <id>`) or agy (`agy …
 // --conversation <id>`) runs, from its arguments `argv`, else null.
@@ -118,6 +137,7 @@ export function sessionLookups(asked, ts) {
 /** @param {Terminal[]} ts @param {Map<string, Tracked>} tracked */
 export function toolTerminals(ts, tracked) {
   return ts.filter((t) => t.state === "live" && !t.machine && TOOLS[t.program?.key]).map((t) => ({
+    ...(t.parent ? { child: true } : {}),
     terminal: t.address, tool: TOOLS[t.program.key], cwd: t.cwd ?? null, id: tracked.get(t.address)?.id ?? null,
   }));
 }
@@ -130,6 +150,7 @@ export function toolTerminals(ts, tracked) {
 export function sessionIds(out) {
   /** @type {Map<string, Identity>} */
   const ids = new Map();
+  const ambiguous = new Set();
   for (const line of out.split("\n")) {
     const [terminal, kind, ...rest] = line.split("\t");
     if (!terminal) continue;
@@ -140,8 +161,10 @@ export function sessionIds(out) {
     }
     const [home, id, cwd, extra] = rest;
     if (kind !== "claude" || extra !== undefined || !id || !home?.startsWith("/") || !cwd?.startsWith("/")) continue;
+    if (ids.has(terminal)) ambiguous.add(terminal);
     ids.set(terminal, { id, home, folder: cwd });
   }
+  for (const terminal of ambiguous) ids.delete(terminal);
   return ids;
 }
 
@@ -179,32 +202,34 @@ function activeAt(s, now, at) {
   return m !== null && at >= now - (m + 1) * 60_000 - ACTIVITY_SLACK && at <= now - m * 60_000 + ACTIVITY_SLACK;
 }
 
-// The saved session of `workbench --list sessions` output `out`, listed at
-// `now`, that the closed session `snap` resumes as, or null for none or when
-// it is not sure. With a known ID, it is the listed session of that ID and
-// tool, of its own Claude home; workbench lists no running Claude, nor one
-// without a prompt. A Claude's ID counts only when it was read after the
-// Claude's last state change (`snap.idAt`, `snap.activeAt`), as a /clear
-// starts another session. Without an ID, it is the one session of its tool
-// listed as active when `snap` last changed state (see activeAt) that is not
-// in `known`, the IDs of the recorded and live sessions; none while another
-// terminal of its tool runs at or below its folder with no known ID among
-// `others` (see toolTerminals and trackSessions), as workbench lists a
-// running Codex or agy too. Two that fit are not told apart.
-/** @param {string} out @param {Tracked} snap @param {Set<string>} [known] @param {ReturnType<typeof toolTerminals>} [others] @param {number} [now] */
-export function closedRow(out, snap, known = new Set(), others = [], now = Date.now()) {
-  const rows = savedSessions(out, Infinity).filter((s) => s.tool === snap.tool && (snap.tool !== "claude" || s.kind === "r"));
+// A Claude ID is only valid after its last state change because /clear
+// starts a new conversation. A fresh Codex or agy can match by activity,
+// but time cannot disambiguate two accounts holding the same thread.
+/** @param {Saved[]} list @param {Tracked} snap @param {Set<string>} [known] @param {ReturnType<typeof toolTerminals>} [others] @param {number} [now] */
+export function closedRow(list, snap, known = new Set(), others = [], now = Date.now()) {
+  if (snap.verification === "withdrawn") return null;
+  // Another home can own the only visible copy while the resumed one is
+  // still locked or outside its account’s listing limit.
+  if (snap.tool === "codex" && snap.id && !snap.profile) return null;
+  const rows = list.filter((s) => s.tool === snap.tool && (!snap.profile || s.profile === snap.profile) && (snap.tool !== "claude" || s.kind === "r"));
+  /** @type {Saved[]} */
   let found;
   if (snap.id) {
     if (snap.tool === "claude" && Number.isFinite(snap.activeAt) && !(snap.idAt >= snap.activeAt)) return null;
     found = rows.filter((s) => sessionId(s) === snap.id && (!snap.home || s.target.startsWith(`${snap.home}/`)));
-    if (found.length > 1 && found[1].age === found[0].age) return null;
   } else {
-    if (snap.tool === "claude" || !Number.isFinite(snap.activeAt) || others.some((s) => s.tool === snap.tool && within(s.cwd, snap.cwd) && !s.id)) return null;
-    found = rows.filter((s) => activeAt(s, now, snap.activeAt) && !known.has(sessionId(s)));
-    if (found.length > 1) return null;
+    if (snap.tool === "claude" || !Number.isFinite(snap.activeAt)) return null;
+    found = rows.filter((s) => activeAt(s, now, snap.activeAt) && !known.has(sessionKey({ ...s, id: sessionId(s) })));
+    if (found.length === 1 && rows.some((s) => s !== found[0] && sessionId(s) === sessionId(found[0]))) return null;
   }
-  return found[0] ?? null;
+  if (found.length !== 1) return null;
+  // Workbench can also list a running Codex or agy. A terminal still
+  // resolving its ID could be the session that has just reopened.
+  // Claude lists only inactive transcripts. An untracked child cannot
+  // displace a verified transcript in its parent's folder.
+  const exactClaude = snap.tool === "claude" && snap.verification === "verified";
+  if (others.some((s) => s.tool === snap.tool && !s.id && !(exactClaude && s.child) && within(s.cwd, snap.cwd))) return null;
+  return found[0];
 }
 
 // What the sidebar keeps of the closed session `snap` with its saved session
@@ -224,7 +249,7 @@ export function closedRecord(row, snap, now) {
 export function keptClosed(list, now) {
   if (!Array.isArray(list)) return [];
   return list
-    .filter((r) => typeof r?.id === "string" && typeof r.target === "string" && typeof r.folder === "string" && typeof r.path === "string" && Number.isFinite(r.at) && now - r.at < CLOSED_FOR)
+    .filter((r) => typeof r?.id === "string" && typeof r.tool === "string" && typeof r.profile === "string" && typeof r.target === "string" && typeof r.folder === "string" && typeof r.path === "string" && Number.isFinite(r.at) && now - r.at < CLOSED_FOR)
     .sort((a, b) => b.at - a.at);
 }
 
@@ -234,16 +259,17 @@ export function keptClosed(list, now) {
 export function addClosed(list, record, now) {
   /** @type {Map<string, number>} */
   const count = new Map();
-  return keptClosed([record, ...keptClosed(list, now).filter((r) => r.id !== record.id)], now).filter((r) => {
+  const key = sessionKey(record);
+  return keptClosed([record, ...keptClosed(list, now).filter((r) => sessionKey(r) !== key)], now).filter((r) => {
     const bucket = r.repo ?? r.path;
     count.set(bucket, (count.get(bucket) ?? 0) + 1);
     return count.get(bucket) <= CLOSED_PER_REPO;
   });
 }
 
-// `list` without the records of the sessions in `ids`, which are live again.
-/** @param {Closed[]} list @param {Set<string>} ids */
-export const dropLive = (list, ids) => list.filter((r) => !ids.has(r.id));
+// `list` without the records of the sessions in `keys`, which are live again.
+/** @param {Closed[]} list @param {Set<string>} keys */
+export const dropLive = (list, keys) => list.filter((r) => !keys.has(sessionKey(r)));
 
 // The newest records of `list` that a menu shows: those of the folder `path`, or of the repo `repo`.
 /** @param {Closed[]} list @param {{path?: string, repo?: string}} scope */
@@ -277,7 +303,7 @@ export function closedItems(records, { now, missing = new Set(), repo = false })
     const owner = ownerHint(r.profile, r.tool);
     const removed = missing.has(r.folder);
     const tip = removed ? `${r.folder} was removed` : `Resume “${r.title}”${owner ? ` in ${owner}` : ""} in a new space`;
-    return [`closed:${r.id}`, r.title, HISTORY_ICON, { enabled: !removed, busy: false, tip, hint: removed ? "folder removed" : repo ? `${r.checkout} · ${age}` : age }];
+    return [`closed:${sessionKey(r)}`, r.title, HISTORY_ICON, { enabled: !removed, busy: false, tip, hint: removed ? "folder removed" : repo ? `${r.checkout} · ${age}` : age }];
   });
 }
 

@@ -126,7 +126,7 @@ function sidebar(sp, pins) {
     const visible = view.order.values();
     view.order = sp.map((s) => view.byId.has(s.id) ? visible.next().value : s.id);
   }
-  return { ...view, offline: ready.offline, terminals: ready.terminals };
+  return { ...view, offline: ready.offline, terminals: ready.terminals, reports: ready.agents };
 }
 
 export default class RepoSpaces extends View {
@@ -195,8 +195,11 @@ export default class RepoSpaces extends View {
     cx.timer.every(IDS_EVERY, (cx) => this.sessions.resolveIds(cx, true));
     // A batch that lost a sync race is tried again once the app settles.
     cx.timer.every(SETTLE, (cx) => { if (this.asked && this.asked.tries < TRIES && Date.now() - this.asked.at >= SETTLE) cx.notify(); });
-    // A render loads the shown lists of saved sessions and the git reads that are due.
-    cx.timer.every(SETTLE, (cx) => { if (Date.now() >= Math.min(this.sessions.staleAt, this.engine.staleAt)) cx.notify(); });
+    // Git refreshes run on the timer even when no result needs a redraw.
+    cx.timer.every(SETTLE, (cx) => {
+      this.engine.refreshDue(cx);
+      if (Date.now() >= this.sessions.staleAt) cx.notify();
+    });
     cx.timer.every(AUTOFETCH_TICK, (cx) => {
       this.engine.expireCommands();
       this.engine.autoFetch(cx);
@@ -694,12 +697,11 @@ export default class RepoSpaces extends View {
   }
 
   // Runs the git item `id` of the checkout `path`, after closing the menu.
-  /** @param {string} id @param {string} path @param {Context} cx */
-  chooseItem(id, path, cx) {
+  /** @param {string} id @param {string} path @param {Context} cx @param {{git: Git, stashSha?: string}} selected */
+  chooseItem(id, path, cx, selected) {
     this.closeMenu(cx);
     if (id === "remove") return cx.spawn(() => this.engine.openActions(path));
     if (id === "output" || id === "settings") return this.engine.openGitFor(id, path);
-    const selected = { git: this.engine.git.get(path), stashSha: this.facts?.stashSha };
     cx.spawn((cx) => this.engine.request(id, path, cx, selected));
   }
 
@@ -707,8 +709,8 @@ export default class RepoSpaces extends View {
   // are `starts` (see placeActions). A folder outside git copies its own
   // path and name; a checkout copies its worktree's.
 
-  /** @param {string} id @param {Place} x @param {Buttons} starts @param {Context} cx @param {Pr} pr @param {Git} git */
-  choosePlace(id, x, starts, cx, pr, git) {
+  /** @param {string} id @param {Place} x @param {Buttons} starts @param {Context} cx @param {Pr} pr @param {Git} git @param {string} [stashSha] */
+  choosePlace(id, x, starts, cx, pr, git, stashSha) {
     if (id === "new" || id === "terminal") return starts[id].start(cx);
     if (id === "saved") return this.toggleSaved(x.key, cx);
     if (id === "copy-path") return this.copyPath(x, cx);
@@ -716,7 +718,7 @@ export default class RepoSpaces extends View {
     if (id === "finish") return cx.spawn(() => this.engine.openFinish({ folder: x.path, branch: x.branch ?? git?.branch, git }));
     if (id === "code") return cx.spawn(() => this.engine.openInCode(x.path));
     if (id === "pr") return cx.spawn(() => this.engine.viewPr(x.path, pr));
-    this.chooseItem(id, x.path, cx);
+    this.chooseItem(id, x.path, cx, { git, stashSha });
   }
 
   // Copies the path of the checkout or folder `x`, as a held press on its
@@ -982,7 +984,9 @@ export default class RepoSpaces extends View {
     const kind = placeKind(x, git);
     const label = placeName(x);
     const actions = visible ? this.placeActions(x, repo) : {};
-    const acts = visible && git ? this.engine.actionsOf(x.path, git, null) : null;
+    // Only a conflict tip or an active network operation needs menu details.
+    const acts = visible && git && (git.conflict || this.engine.net.has(git.common))
+      ? this.engine.actionsOf(x.path, git, null) : null;
     /** @type {Menu} */
     let menu = null;
     if (kind === "remote") {
@@ -993,20 +997,22 @@ export default class RepoSpaces extends View {
       };
     } else if (kind !== "space") {
       const closed = this.sessions.history?.records ?? [];
+      // Both Git and the stash can refresh between drawing the menu and a click.
+      const stashSha = this.facts?.stashSha;
       menu = {
         tip: `Actions for ${label}`, label,
         caption: git ? () => menuHeader(git, this.engine.fetchedAgo(git.common)) : null,
         items: () => withClosed(this.menuItems(x, git ?? null, pr), closedItems(closed, { now: Date.now(), missing: this.sessions.missing })),
-        choose: (id, cx) => this.sessions.chooseClosed(id, closed, cx) || this.choosePlace(id, x, actions, cx, pr, git),
+        choose: (id, cx) => this.sessions.chooseClosed(id, closed, cx) || this.choosePlace(id, x, actions, cx, pr, git, stashSha),
         history: { path: x.path },
         facts: factsPath(x, git),
-        spin: Boolean(acts) && (["pull", "push", "fetch", "sync"].some((op) => acts[op].busy) || this.engine.busy.has(git.gitDir)),
+        spin: Boolean(visible && git && (this.engine.busy.has(git.gitDir) || (acts && ["pull", "push", "fetch", "sync"].some((op) => acts[op].busy)))),
       };
     }
     return this.foldRow(x, {
       kind, tip: placeTip(x, local, pr), depth, inline, label, pr, actions, menu,
       hold: local ? (cx) => this.copyPath(x, cx) : null,
-      status: acts ? this.gitStatus(x, git, acts, t) : {},
+      status: visible && git ? this.gitStatus(x, git, acts, t) : {},
       a11y: local ? placeLabel(x.label, x.branch, git ?? null, pr) : null,
     }, t, visible);
   }
@@ -1290,11 +1296,10 @@ export default class RepoSpaces extends View {
     for (const other of [this.viewport, this.sessionViewport, this.searchViewport]) if (other !== viewport) other.pause();
     const sp = spaces();
     this.refreshPins(cx);
-    const { items, siblings, order, open, active, shown, waiting, byId, rows, offline, terminals } = sidebar(sp, this.pins);
+    const { items, siblings, order, open, active, shown, waiting, byId, rows, offline, terminals, reports } = sidebar(sp, this.pins);
     this.follow(sp.map((s) => s.id), order);
-    this.sessions.refresh(items, cx, terminals);
-    this.engine.refreshDue(collapsed ? [] : open, cx);
-    this.engine.followConfigChange(cx);
+    this.sessions.refresh(items, cx, terminals, reports);
+    this.engine.show(collapsed ? [] : open, cx);
     if (collapsed) this.closeMenu(null, false);
     const target = revealTarget(shown, this.jump, rows);
     this.keepShut = keepShutAfter(this.keepShut, target);

@@ -6,7 +6,7 @@ export { clean };
 
 /** @import { PaneInfo, Program, SpaceInfo, Status } from "herdr" */
 /** @import { Helper, Summary } from "./live.js" */
-/** @typedef {import("./live.js").Terminal} Terminal */
+/** @typedef {import("./live.js").Terminal & {created_ms?: number}} Terminal */
 /** @typedef {{path: string, machine: string}} Location */
 /** @typedef {{state: "blocked" | "running" | "completed", checkout: string, tool: string, since: number | null, ageText: string | null, reason: string | null}} SessionReport */
 /** @typedef {{terminal: string, pane: string, tab: string, space: string, title: string, cwd: string, program: Program, status: Status | null, selected: boolean, detail?: string, session?: SessionReport}} LiveRow */
@@ -480,7 +480,7 @@ export function freshProfiles(cache, now) {
 }
 
 // A place shows at most this many saved sessions, the newest.
-const SAVED_MAX = 10;
+export const SAVED_MAX = 10;
 // A shown list of saved sessions loads again this long after its last load.
 const SAVED_EVERY = 30_000;
 
@@ -588,10 +588,21 @@ export function shownPlace(items, shown) {
 // moves an id to its 1-based place, as the app does it.
 /** @param {string[]} order @param {string[]} target */
 export function moves(order, target) {
+  // A downward drag shifts its neighbours up by one. Move the dragged
+  // space once instead of sending a command for each neighbour.
+  const first = order.findIndex((id, i) => id !== target[i]);
+  if (first < 0) return [];
+  let last = order.length - 1;
+  while (last > first && order[last] === target[last]) last--;
+  if (last > first + 1 && order[first] === target[last] &&
+      order.slice(first + 1, last + 1).every((id, i) => id === target[first + i])) {
+    return [{ id: order[first], index: last + 1 }];
+  }
   const now = [...order], out = [];
-  for (let i = 0; i < target.length; i++) {
+  for (let i = first; i < target.length; i++) {
+    if (now[i] === target[i]) continue;
     const from = now.indexOf(target[i]);
-    if (from === i || from < 0) continue;
+    if (from < 0) continue;
     out.push({ id: target[i], index: i + 1 });
     now.splice(i, 0, now.splice(from, 1)[0]);
   }

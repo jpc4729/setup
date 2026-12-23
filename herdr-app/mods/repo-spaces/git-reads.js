@@ -6,7 +6,8 @@ import { dirtyOf } from "./git-io.js";
 /** @typedef {"scan" | "explicit" | "config"} ReadKind */
 /** @typedef {{next: number, statusAfter: number}} Scan */
 
-const AT_ONCE = 6; // Each checkout opens several Git processes.
+const BACKGROUND = 2; // Each checkout starts up to four commands together.
+const AT_ONCE = 6; // Leave room for explicit reads after operations.
 const FALLBACK = 60_000; // Recheck refs even if the folder watch missed a change.
 const WATCH_DELAY = 200;
 const SLOW_STATUS = 1_000;
@@ -28,7 +29,7 @@ export async function readStatus(path, scan, previous, explicit) {
 }
 
 export class GitReads {
-  /** @param {(path: string, scan: Scan, kind: ReadKind, cx: Context) => Promise<void>} read */
+  /** @param {(path: string, scan: Scan, kind: ReadKind, cx: Context) => Promise<boolean>} read */
   constructor(read) {
     this.read = read;
     /** @type {Map<string, Scan>} */
@@ -39,6 +40,7 @@ export class GitReads {
     this.active = new Set();
     /** @type {Set<string>} */
     this.changed = new Set();
+    this.redraw = false;
     this.closed = false;
   }
 
@@ -51,26 +53,33 @@ export class GitReads {
 
   // A new entry also distinguishes a reopened checkout from an old read
   // that finished after the row was closed, even in the same millisecond.
-  /** @param {Set<string>} shown @param {boolean} front @param {Context} cx */
-  due(shown, front, cx) {
+  /** @param {Set<string>} shown */
+  retain(shown) {
     for (const path of this.scans.keys()) if (!shown.has(path)) {
       this.scans.delete(path);
       this.pending.delete(path);
       this.changed.delete(path);
     }
+  }
+
+  /** @param {Set<string>} shown @param {boolean} front @param {Context} cx */
+  due(shown, front, cx) {
+    // A busy queue may never empty. Publish completed rows on the next tick.
+    this.flush(cx);
     const now = Date.now();
-    let next = Infinity;
     const due = [];
     for (const path of shown) {
       const scan = this.scans.get(path);
-      if (!scan) due.push(path);
-      else if (front && !this.active.has(path)) {
-        if (scan.next <= now) due.push(path);
-        else next = Math.min(next, scan.next);
-      }
+      if (!scan || (front && !this.active.has(path) && scan.next <= now)) due.push(path);
     }
-    this.queue(due, "scan", cx); // Also resume hidden reads on the first visible render.
-    return next;
+    this.queue(due, "scan", cx); // Also resume pending reads when visible again.
+  }
+
+  /** @param {Context} cx */
+  flush(cx) {
+    if (!this.redraw || this.closed) return;
+    this.redraw = false;
+    cx.notify();
   }
 
   // One short window combines changes across watches. A full read that
@@ -112,7 +121,7 @@ export class GitReads {
     const visible = window()?.visible;
     for (const [path, kind] of this.pending) {
       if (this.active.size >= AT_ONCE) return;
-      if (this.active.has(path) || (!visible && kind !== "explicit")) continue;
+      if (this.active.has(path) || (kind !== "explicit" && (!visible || this.active.size >= BACKGROUND))) continue;
       this.active.add(path);
       cx.spawn(async (cx) => {
         try {
@@ -124,11 +133,12 @@ export class GitReads {
             this.changed.delete(path);
             scan.next = Date.now() + FALLBACK;
           }
-          await this.read(path, scan, kind, cx);
+          const changed = await this.read(path, scan, kind, cx);
+          if (changed && this.scans.get(path) === scan) this.redraw = true;
         } finally {
           this.active.delete(path);
           this.start(cx);
-          if (!this.active.size && !this.closed) cx.notify();
+          if (!this.active.size) this.flush(cx);
         }
       });
     }

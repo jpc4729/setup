@@ -199,7 +199,10 @@ def recent_threads(folders, exact):
     checkouts = set() if exact else given
     codex_home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex")
     locks = codex_home / "thread-writer-locks"
-    rows = {}
+    # An exact batch has the same budget as a separate listing of each folder.
+    # A checkout picker has one budget across all its folders, as before.
+    groups = {Path(folder): [] for folder in folders} if exact else {None: []}
+    seen = set()
     with sp.Popen(
         ["codex", "app-server"], stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.DEVNULL
     ) as server:
@@ -214,11 +217,17 @@ def recent_threads(folders, exact):
                     row = record(thread, checkouts, roots)
                     if (
                         row is not None
-                        and row[1] not in rows
+                        and row[1] not in seen
                         and not has_writer(locks / f"{row[1]}.lock")
                     ):
-                        rows[row[1]] = (*row, thread)
-                if len(rows) >= LIMIT:
+                        seen.add(row[1])
+                        groups[Path(row[2]) if exact else None].append((*row, thread))
+                if exact:
+                    # Stop checking rollouts and locks for folders filled on earlier pages.
+                    roots = {root for root in roots if len(groups[root]) < LIMIT}
+                    if not roots:
+                        break
+                elif len(groups[None]) >= LIMIT:
                     break
         except (DeadlineReached, OSError, ValueError):
             # A failed later page still leaves usable threads from earlier pages.
@@ -235,9 +244,10 @@ def recent_threads(folders, exact):
     # Read the rollouts of only the rows to print, after the deadline of the exchange.
     return [
         (*row, f"worker: {title}" if is_worker(thread) else title)
-        for *row, title, thread in sorted(
-            rows.values(), key=lambda row: row[0], reverse=True
-        )[:LIMIT]
+        for rows in groups.values()
+        for *row, title, thread in sorted(rows, key=lambda row: row[0], reverse=True)[
+            :LIMIT
+        ]
     ]
 
 

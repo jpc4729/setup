@@ -847,6 +847,7 @@ const host = `
 function context() {
   const tasks = [];
   const cx = {
+    async sleep() {},
     notify() {},
     stop_propagation() {},
     timer: { after() {} },

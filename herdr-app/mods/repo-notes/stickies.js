@@ -1,10 +1,12 @@
 import { div, svg } from "gpui-kit";
 import { Button, Input, InputState, ScrollHandle, Textarea, TextareaState, h_flex, v_flex } from "gpui-base";
 import { notify } from "herdr";
+import { FlushQueue } from "./notes.js";
 
 /** @import { Color, Context, Element } from "gpui-kit" */
 /** @import { ScopeMenu } from "./scope.js" */
 /** @typedef {{ id: string, title: string, body: string, folded: boolean, color: number, copy?: boolean }} Sticky */
+/** @typedef {{ revision: string | null, items: Map<string, Sticky> }} Stack */
 /** @typedef {"edit" | "fold" | "delete"} Change */
 /** @typedef {{ change: Change, written: boolean, error: string }} Pending */
 
@@ -17,21 +19,44 @@ export const stickyIcon = () => svg("mods/repo-notes/sticky-note.svg").size(14).
 const newId = () => Date.now().toString(36) + "-" + Math.random().toString(36).slice(2);
 /** @param {string} path */
 const key = (path) => `stickies:${path}`;
+/** @param {string} path @param {string} id */
+const cardKey = (path, id) => `sticky:${JSON.stringify([path, id])}`;
+/** @param {string} path */
+const revisionKey = (path) => `sticky-list:${path}`;
 
-/** @param {string} path @returns {Sticky[]} */
-function read(path) {
-  const items = JSON.parse(localStorage.getItem(key(path)) ?? "[]");
-  const ids = new Set();
-  if (!Array.isArray(items)) throw Error("Invalid sticky list");
-  for (const item of items) {
-    if (!item || typeof item.id !== "string" || !item.id || ids.has(item.id) ||
-      typeof item.title !== "string" || typeof item.body !== "string" || typeof item.folded !== "boolean" ||
-      !Number.isInteger(item.color) || !colors[item.color] || ("copy" in item && typeof item.copy !== "boolean")) {
-      throw Error("Invalid sticky data");
-    }
-    ids.add(item.id);
+/** @param {Sticky} item */
+function validate(item) {
+  if (!item || typeof item.id !== "string" || !item.id ||
+    typeof item.title !== "string" || typeof item.body !== "string" || typeof item.folded !== "boolean" ||
+    !Number.isInteger(item.color) || !colors[item.color] || ("copy" in item && typeof item.copy !== "boolean")) {
+    throw Error("Invalid sticky data");
   }
-  return items;
+}
+
+// The original array still defines membership, order and unedited cards.
+// Save edits separately so opening or typing never rewrites a legacy stack.
+/** @param {string} path @param {Sticky} item @returns {Sticky} */
+function readCard(path, item) {
+  const saved = localStorage.getItem(cardKey(path, item.id));
+  if (saved == null) return item;
+  const current = JSON.parse(saved);
+  validate(current);
+  if (current.id !== item.id) throw Error("Invalid sticky ID");
+  return current;
+}
+
+/** @param {string} path @returns {Stack} */
+function read(path) {
+  const revision = localStorage.getItem(revisionKey(path));
+  const entries = JSON.parse(localStorage.getItem(key(path)) ?? "[]");
+  const items = new Map();
+  if (!Array.isArray(entries)) throw Error("Invalid sticky list");
+  for (const item of entries) {
+    validate(item);
+    if (items.has(item.id)) throw Error("Duplicate sticky ID");
+    items.set(item.id, readCard(path, item));
+  }
+  return { revision, items };
 }
 
 /** @param {Sticky} a @param {Sticky} b */
@@ -42,32 +67,45 @@ const sameText = (a, b) => a.title === b.title && a.body === b.body;
 // to recover and must never bring a removed item back.
 /** @param {Card} card @param {Change} change */
 function write(card, change) {
-  const { path, base } = card;
-  const items = read(path);
+  const { path, base, stack } = card;
+  // Typing checks only membership and this card's current text.
   let next = card.item;
-  const index = items.findIndex((item) => item.id === next.id);
-  const current = items[index];
+  const listed = change === "edit" && base && stack.path === path && stack.list
+    && stack.list.revision === localStorage.getItem(revisionKey(path)) && stack.list.items.get(next.id);
+  let list = listed ? null : read(path);
+  const current = list ? list.items.get(next.id) : readCard(path, listed);
   if (change === "delete") {
-    if (!current) return items;
+    if (!current) {
+      localStorage.removeItem(cardKey(path, next.id));
+      return list;
+    }
     if (!base || !sameText(current, base)) {
       notify({ level: "warning", title: "Sticky kept", body: "Another window changed this sticky. Review it before deleting." });
-      return items;
+      return list;
     }
-    items.splice(index, 1);
-  } else if (change === "fold") {
-    if (!current) return items;
-    items[index] = { ...current, folded: next.folded };
-  } else if (!base || !current || (!sameText(current, base) && !sameText(current, next))) {
+    list.items.delete(next.id);
+  } else if (change === "edit" && (!base || !current || (!sameText(current, base) && !sameText(current, next)))) {
+    list ??= read(path);
     if (base || current) next = { ...next, id: newId(), copy: true };
-    items.unshift(next);
+    list.items = new Map([[next.id, next], ...list.items]);
   } else {
+    if (!current) return list;
     // Preserve the latest fold unless this draft also changed it locally.
-    if (next.folded === base.folded) next = { ...next, folded: current.folded };
-    items[index] = next;
+    if (change === "edit" && next.folded === base.folded) next = { ...next, folded: current.folded };
+    const saved = change === "fold" ? { ...current, folded: next.folded } : next;
+    localStorage.setItem(cardKey(path, saved.id), JSON.stringify(saved));
+    if (list) list.items.set(saved.id, saved);
+    card.accept(next);
+    return list;
   }
-  localStorage.setItem(key(path), JSON.stringify(items));
-  if (change !== "delete") card.accept(next);
-  return items;
+  // Invalidate other windows first. If the list write fails, the only
+  // effect of this token is a fresh read of the unchanged list.
+  list.revision = newId();
+  localStorage.setItem(revisionKey(path), list.revision);
+  localStorage.setItem(key(path), JSON.stringify([...list.items.values()]));
+  if (change === "delete") localStorage.removeItem(cardKey(path, next.id));
+  else card.accept(next);
+  return list;
 }
 
 class Card {
@@ -76,6 +114,7 @@ class Card {
     this.stack = stack;
     this.path = path;
     this.item = item;
+    this.renderedTitle = item.title;
     this.base = saved ? item : null;
     this.recovered = false;
     this.createInputs();
@@ -96,9 +135,10 @@ class Card {
           if (this.current() && input.value() !== saved) input.set_value(saved);
           return;
         }
+        const hideSaved = this.recovered;
         this.item = { ...this.item, title: this.title.value(), body: this.body.value() };
         this.recovered = false;
-        this.stack.save(this, "edit", cx);
+        this.stack.save(this, "edit", cx, hideSaved);
       });
     }
   }
@@ -139,6 +179,9 @@ function button(id, label) {
 export class Stickies {
   path = "";
   error = "";
+  /** @type {Stack | null} */
+  list = null;
+  flushes = new FlushQueue();
   scroll = ScrollHandle.new();
   /** @type {Card[]} */
   cards = [];
@@ -158,10 +201,10 @@ export class Stickies {
   open(path) {
     this.dismiss();
     try {
-      const items = read(path);
+      const list = read(path);
       if (this.cards[0]?.path !== path) this.scroll.scroll_to_item(0);
       this.path = path;
-      this.sync(items);
+      this.sync(list);
       // A late native edit can change a hidden buffer even when its callback
       // was ignored. Keep the pending save on the card and reset only its inputs.
       for (const card of this.cards) {
@@ -177,11 +220,11 @@ export class Stickies {
 
   // Keep each editor's undo history while its text is current. Pending cards
   // belong to their original checkout, including additions that never landed.
-  /** @param {Sticky[]} items */
-  sync(items) {
+  /** @param {Stack} list */
+  sync(list) {
     const drafts = [...this.pending.keys()].filter((card) => card.path === this.path);
     const existing = new Map([...this.cards, ...drafts].filter((card) => card.path === this.path).map((card) => [card.item.id, card]));
-    const cards = items.map((item) => {
+    const cards = [...list.items.values()].map((item) => {
       const card = existing.get(item.id);
       if (!card) return new Card(this, this.path, item, true);
       if (this.pending.has(card)) return card;
@@ -196,21 +239,25 @@ export class Stickies {
     }
     if (this.confirm && !cards.includes(this.confirm)) this.confirm = null;
     this.cards = cards;
+    this.list = list;
   }
 
-  /** @param {Card} card @param {Change} change @param {Context} cx */
-  save(card, change, cx) {
+  /** @param {Card} card @param {Change} change @param {Context} cx @param {boolean} [redraw] */
+  save(card, change, cx, redraw = true) {
     if (!card.current()) return;
+    const previous = this.pending.get(card);
+    const folded = card.item.folded;
+    if (this.confirm) redraw = true;
     this.confirm = null;
     const draft = { change, written: false, error: "" };
     this.pending.set(card, draft);
     try {
-      const items = write(card, change);
+      const list = write(card, change);
       draft.written = true;
-      const current = items.find((item) => item.id === card.item.id);
+      const current = list?.items.get(card.item.id);
       if ((change === "delete" && current) || (change === "fold" && !current)) {
         this.pending.delete(card);
-        this.sync(items);
+        this.sync(list);
         cx.notify();
         return;
       }
@@ -221,11 +268,15 @@ export class Stickies {
         card = new Card(this, this.path, current, true);
         this.pending.set(card, draft);
       }
-      this.sync(items);
+      if (list) this.sync(list);
       this.flush(card, draft, cx);
+      if (redraw || list || previous?.error || folded !== card.item.folded) cx.notify();
     } catch (e) {
       draft.error = String(e);
-      cx.notify();
+      // Keep the current Retry action only while its operation is unchanged.
+      if (!redraw && card.renderedTitle === card.item.title && previous?.error === draft.error && !previous.written && previous.change === change) {
+        this.pending.set(card, previous);
+      } else cx.notify();
     }
   }
 
@@ -234,11 +285,15 @@ export class Stickies {
   /** @param {Card} card @param {Pending} draft @param {Context} cx */
   flush(card, draft, cx) {
     draft.error = "";
-    cx.spawn(async (cx) => {
+    this.flushes.schedule(card, (error) => {
+      if (this.pending.get(card) !== draft) return false;
+      const visible = card.current();
+      if (error) {
+        draft.error = error;
+        return visible;
+      }
       try {
-        await localStorage.flush();
-        if (this.pending.get(card) !== draft) return;
-        const latest = card.recovered && card.path === this.path ? read(card.path) : null;
+        const latest = card.recovered && visible ? read(card.path) : null;
         this.pending.delete(card);
         if (latest) this.sync(latest);
         else if (draft.change === "delete" || !this.cards.includes(card)) {
@@ -248,9 +303,8 @@ export class Stickies {
       } catch (e) {
         draft.error = String(e);
       }
-      cx.notify();
-    });
-    cx.notify();
+      return visible && (card.recovered || Boolean(draft.error) || card.renderedTitle !== card.item.title);
+    }, cx);
   }
 
   retryPending() {
@@ -279,6 +333,9 @@ export class Stickies {
   /** @param {Card} card */
   row(card) {
     const { id, title, folded, color, copy } = card.item;
+    // The native title field repaints itself. Refresh the action labels
+    // once after typing settles if the displayed title has changed.
+    card.renderedTitle = title;
     const name = title.trim() || "Untitled";
     const [surface, stripe] = colors[color];
     const draft = this.pending.get(card);
@@ -319,8 +376,10 @@ export class Stickies {
           .on_click((_e, cx) => {
             if (!card.current() || this.pending.get(card) !== draft || !draft.error) return;
             card.recovered = true;
-            if (draft.written) this.flush(card, draft, cx);
-            else this.save(card, draft.change, cx);
+            if (draft.written) {
+              this.flush(card, draft, cx);
+              cx.notify();
+            } else this.save(card, draft.change, cx);
           }).child("Retry")));
     } else if (!draft && card.recovered) {
       row.child(h_flex().pl(19).gap(5).items_center().h(21).text_size(12)

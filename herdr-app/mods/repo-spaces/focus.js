@@ -53,7 +53,8 @@ export class RowFocus {
     this.menuFocus = menuFocus;
     /** @type {boolean | null} */
     this.menuKeys = null; // whether a row had the keyboard when the open menu opened, null with none open
-    this.making = false;
+    /** @type {Set<string> | null} */
+    this.pending = null;
     /** @type {string | null} */
     this.detail = null;
     this.watching = false;
@@ -89,19 +90,32 @@ export class RowFocus {
     this.drawn = new Set();
     this.listed = [...drawn];
     if (this.detail && (!this.keyboard || !drawn.has(this.detail))) this.detail = null;
-    if (!checking()) this.watchDetail(cx);
-    const stale = [...this.handles.keys()].filter((id) => !drawn.has(id));
-    const missing = [...drawn].filter((id) => !this.handles.has(id));
-    if (checking() || this.making || (!stale.length && !missing.length)) return;
-    this.making = true;
+    if (checking()) return;
+    this.watchDetail(cx);
+    // Several renders can finish before the timer runs. Only the last one
+    // decides which handles to release, including the one with the keyboard.
+    if (this.pending) {
+      this.pending = drawn;
+      return;
+    }
+    if (drawn.size === this.handles.size && this.listed.every(id => this.handles.has(id))) return;
+    this.pending = drawn;
     cx.timer.after(0, (cx) => {
-      this.making = false;
-      for (const id of stale) {
-        this.handles.get(id)?.release();
+      const latest = this.pending;
+      this.pending = null;
+      let changed = false;
+      for (const [id, handle] of this.handles) {
+        if (latest.has(id)) continue;
+        handle.release();
         this.handles.delete(id);
+        changed = true;
       }
-      for (const id of missing) if (!this.handles.has(id)) this.handles.set(id, cx.focus_handle());
-      cx.notify();
+      for (const id of latest) {
+        if (this.handles.has(id)) continue;
+        this.handles.set(id, cx.focus_handle());
+        changed = true;
+      }
+      if (changed) cx.notify();
     });
   }
 

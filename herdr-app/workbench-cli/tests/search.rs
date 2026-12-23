@@ -526,9 +526,100 @@ fn an_index_from_another_version_is_empty_until_a_refresh_rebuilds_it() {
 }
 
 #[test]
+fn title_index_upgrades_in_place_and_tracks_renames_and_deletions() {
+    let home = Home::new();
+    let file = home.claude("claude", ID, "Café notes");
+    home.claude("claude", SECOND, "Café notes");
+    home.run(json!({"op":"refresh"}));
+    let db = rusqlite::Connection::open(home.root().join(".cache/workbench-search/index.sqlite3"))
+        .unwrap();
+    assert!(db.table_exists(None, "titles").unwrap());
+    db.execute_batch(
+        "DROP TRIGGER title_replace;
+         DROP TRIGGER title_insert;
+         DROP TRIGGER title_update;
+         DROP TRIGGER title_delete;
+         DROP TABLE titles;
+         INSERT INTO insight_feedback SELECT 'test',key,revision,'useful' FROM insight_sessions;",
+    )
+    .unwrap();
+    let page =
+        |offset| home.run(json!({"op":"query","q":"\"cafe notes\"","limit":1,"offset":offset}));
+    let before = page(0);
+    assert_eq!(before["counts"]["all"], 2);
+    assert!(!db.table_exists(None, "titles").unwrap());
+    assert_eq!(home.run(json!({"op":"refresh"}))["changed"], false);
+    let matches: usize = db
+        .query_row(
+            "SELECT count(*) FROM titles WHERE titles MATCH 'cafe'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(matches, 2);
+    let feedback: usize = db
+        .query_row("SELECT count(*) FROM insight_feedback", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(feedback, 2);
+    assert_eq!(page(0), before);
+    assert_eq!(page(1)["revision"], before["revision"]);
+    assert_ne!(page(1)["rows"][0]["key"], before["rows"][0]["key"]);
+
+    home.claude("claude", ID, "Edited");
+    home.run(json!({"op":"refresh"}));
+    assert_eq!(home.query("cafe").len(), 1);
+    assert_eq!(home.query("edi")[0]["id"], ID);
+    db.execute("UPDATE sessions SET name='Renamed' WHERE id=?", [ID])
+        .unwrap();
+    assert!(home.query("edited").is_empty());
+    assert_eq!(home.query("renamed")[0]["id"], ID);
+    db.execute(
+        "INSERT OR REPLACE INTO sessions
+         SELECT key,tool,profile,id,cwd,'Legacy',time,path FROM sessions WHERE id=?",
+        [ID],
+    )
+    .unwrap();
+    assert!(home.query("renamed").is_empty());
+    assert_eq!(home.query("legacy")[0]["id"], ID);
+    fs::remove_file(file).unwrap();
+    home.run(json!({"op":"refresh"}));
+    assert!(home.query("legacy").is_empty());
+    db.execute(
+        "INSERT INTO titles(titles,rank) VALUES('integrity-check',1)",
+        [],
+    )
+    .unwrap();
+}
+
+#[test]
+fn text_search_does_not_decode_unrelated_saved_sessions() {
+    let home = Home::new();
+    let file = home.claude("claude", ID, "Rare title");
+    append(&file, json!({"type":"user","message":{"content":"needle"}}));
+    home.claude("claude", SECOND, "Common");
+    home.run(json!({"op":"refresh"}));
+    let db = rusqlite::Connection::open(home.root().join(".cache/workbench-search/index.sqlite3"))
+        .unwrap();
+    // Both the summary decoder and the full session decoder require an integer time.
+    db.execute("UPDATE sessions SET time='invalid' WHERE id=?", [SECOND])
+        .unwrap();
+    for q in ["absent", "ai:", "rare", "needle", "you:needle"] {
+        for live in [json!([]), json!([{"terminal":"t1","name":"Rare live"}])] {
+            let page = home.run(json!({"op":"query","q":q,"live":live}));
+            let count = match q {
+                "absent" | "ai:" => 0,
+                "rare" if live[0].is_object() => 2,
+                _ => 1,
+            };
+            assert_eq!(page["counts"]["all"], count, "{page}");
+        }
+    }
+}
+
+#[test]
 fn a_deleted_transcript_leaves_no_text_in_the_index_files() {
     let home = Home::new();
-    let file = home.claude("claude", ID, "Chat");
+    let file = home.claude("claude", ID, "zebratoken99 Chat");
     home.claude("claude", SECOND, "Other");
     append(
         &file,

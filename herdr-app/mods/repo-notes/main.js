@@ -171,7 +171,7 @@ export default class Notes extends View {
     if (!this.content?.pending.size) return;
     const failures = this.content.retryPending();
     try {
-      await localStorage.flush();
+      await this.content.flushes.finish();
     } catch (e) {
       failures.push(errorMessage(e));
     }

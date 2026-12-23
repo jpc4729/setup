@@ -2,7 +2,9 @@
 
 In Spaces, `↑1 ↓3` means one commit to push and three to pull, based on local refs. A pencil means tracked files have changed. Open the checkout menu to fetch, pull, push, sync or stash. Sync pulls first and checks the upstream again before pushing.
 
-Spaces checks up to six checkouts at a time. It combines changes that arrive together and resumes automatic scans when the window becomes visible. If a scan of tracked files takes at least one second, Spaces pauses automatic checks of the pencil indicator for two minutes. Branch counts continue to update. Git actions check the checkout again.
+Spaces checks Git and pull requests outside the sidebar redraw. It scans up to two checkouts at a time in the background and gives Git actions priority. Unchanged results do not cause a redraw. It combines changes that arrive together and resumes automatic scans when the window becomes visible. If a scan of tracked files takes at least one second, Spaces pauses automatic checks of the pencil indicator for two minutes. Branch counts continue to update. Up to three automatic fetches can run at once. The local scans after each fetch use the same two-checkout limit and delay. Up to three pull request checks can run at once, including checks for repositories you just hid.
+
+Spaces checks the checkout again before a Git action. If the push target or the newest stash changed after the menu appeared, Spaces cancels Push or Pop. Open the menu again to review the new target.
 
 ## Commit changes
 

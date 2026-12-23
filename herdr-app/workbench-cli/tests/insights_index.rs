@@ -158,6 +158,69 @@ fn split_membership_repeated_text_and_fork_lineage() {
 }
 
 #[test]
+fn fork_resolution_follows_moved_and_deleted_parents_only_in_the_changed_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let sessions = home.join(".codex/sessions");
+    let other = "01942906-c44c-7501-90cb-a471bc665c91";
+    let leaf = "01942906-c44c-7501-90cb-a471bc665c92";
+    let sibling = "01942906-c44c-7501-90cb-a471bc665c93";
+    let root = |id: &str| {
+        write(
+            sessions.join(format!("{id}.jsonl")),
+            &[meta(id), prompt("a")],
+        )
+    };
+    let fork = |id: &str, parent: &str| {
+        write(
+            sessions.join(format!("{id}.jsonl")),
+            &[meta(id), meta(parent), prompt("a")],
+        );
+    };
+    root(ROOT);
+    let destination = root(other);
+    fork(FORK, ROOT);
+    fork(leaf, FORK);
+    fork(sibling, ROOT);
+    refresh(home);
+    let cache = db(home);
+    let origin = |id: &str| {
+        cache
+            .query_row(
+                "SELECT origin FROM insight_turns WHERE key=?",
+                [format!("codex:{id}")],
+                |row| row.get::<_, Option<String>>(0),
+            )
+            .unwrap()
+    };
+    assert_eq!(origin(leaf), Some(format!("codex:{ROOT}")));
+    // A full pass would restore this marker on the untouched sibling.
+    cache
+        .execute(
+            "UPDATE insight_turns SET origin=NULL WHERE key=?",
+            [format!("codex:{sibling}")],
+        )
+        .unwrap();
+    fork(FORK, other);
+    refresh(home);
+    assert_eq!(origin(leaf), Some(format!("codex:{other}")));
+    assert_eq!(origin(sibling), None);
+    let before = revision(&cache, &format!("codex:{leaf}"));
+    fs::remove_file(destination).unwrap();
+    refresh(home);
+    assert_eq!(origin(FORK), None);
+    assert_eq!(origin(leaf), None);
+    assert_ne!(revision(&cache, &format!("codex:{leaf}")), before);
+    root(other);
+    refresh(home);
+    assert_eq!(origin(leaf), Some(format!("codex:{other}")));
+    fork(FORK, leaf);
+    refresh(home);
+    assert_eq!(origin(FORK), None);
+    assert_eq!(origin(leaf), None);
+}
+
+#[test]
 fn refresh_rechecks_a_stale_log_even_when_size_and_mtime_match() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();

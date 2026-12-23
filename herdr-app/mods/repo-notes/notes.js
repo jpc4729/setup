@@ -11,6 +11,51 @@ import { notify } from "herdr";
 /** @param {unknown} error */
 export const errorMessage = (error) => error instanceof Error ? error.message : String(error);
 
+async function flush() {
+  try {
+    await localStorage.flush();
+    return "";
+  } catch (e) {
+    return errorMessage(e) || "Save failed";
+  }
+}
+
+// setItem publishes each edit to other windows immediately. Only the wait
+// for disk and the result for each editor can be shared across edits.
+export class FlushQueue {
+  /** @type {Map<object, (error: string) => boolean>} */
+  waiting = new Map();
+  /** @type {Promise<string> | null} */
+  active = null;
+
+  /** @param {object} editor @param {(error: string) => boolean} complete @param {Context} cx */
+  schedule(editor, complete, cx) {
+    const idle = !this.active && !this.waiting.size;
+    this.waiting.set(editor, complete);
+    if (!idle) return;
+    cx.spawn(async (cx) => {
+      while (this.waiting.size) {
+        const batch = this.waiting;
+        this.waiting = new Map();
+        this.active = flush();
+        const error = await this.active;
+        this.active = null;
+        let changed = false;
+        for (const done of batch.values()) if (done(error)) changed = true;
+        if (changed) cx.notify();
+      }
+    });
+  }
+
+  // Close has retried every outstanding write. Its final flush covers the
+  // waiting batch and retries any failure of the running flush.
+  async finish() {
+    this.waiting.clear();
+    if (this.active) await this.active;
+    await localStorage.flush();
+  }
+}
+
 const saveAlert = () => svg("mods/repo-spaces/icons/triangle-alert.svg").size(13);
 
 // Keep existing checkout and draft keys. Missing keys can be null or undefined.
@@ -53,6 +98,7 @@ function button(id, label, t) {
 export class NotesPanel {
   path = "";
   error = "";
+  flushes = new FlushQueue();
   scroll = ScrollHandle.new();
   /** @type {Map<string, Note>} */
   notes = new Map();
@@ -65,24 +111,30 @@ export class NotesPanel {
   // after it fails. An older flush must never mark a newer edit as saved.
   /** @param {Note} note @param {string} text @param {Context} cx */
   save(note, text, cx) {
-    const { path } = note;
+    const { path, index } = note;
+    const previous = this.pending.get(path);
+    const emptyChanged = Boolean(previous?.text) !== Boolean(text);
     const draft = { note, text, error: "" };
     this.pending.set(path, draft);
     try {
       write(draft);
-      cx.spawn(async (cx) => {
-        try {
-          await localStorage.flush();
-          if (this.pending.get(path) === draft) this.pending.delete(path);
-        } catch (e) {
-          draft.error = errorMessage(e);
-        }
-        cx.notify();
-      });
+      this.flushes.schedule(note, (error) => {
+        if (this.pending.get(path) !== draft) return false;
+        if (error) draft.error = error;
+        else this.pending.delete(path);
+        return this.current(note);
+      }, cx);
     } catch (e) {
-      draft.error = errorMessage(e);
+      draft.error = errorMessage(e) || "Save failed";
+      if (previous?.error === draft.error) {
+        // The same Retry button is still on screen.
+        previous.text = text;
+        this.pending.set(path, previous);
+      }
     }
-    cx.notify();
+    // The native editor repaints its text. Only the save status, draft
+    // number and empty-note hint or height can change outside it.
+    if (!previous || previous.error !== draft.error || index !== note.index || emptyChanged) cx.notify();
   }
 
   retryPending() {
@@ -121,7 +173,7 @@ export class NotesPanel {
 
   /** @param {Note} note */
   current(note) {
-    return this.path && this.notes.get(note.path) === note;
+    return Boolean(this.path) && this.notes.get(note.path) === note;
   }
 
   /** @param {Note} note */

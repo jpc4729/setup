@@ -258,10 +258,10 @@ test("copy allows 8 MiB, refuses one more byte before reading and keeps paging a
   const limit = 8 * 1024 * 1024;
   const block = "🐦".repeat(16384);
   for (const total of [limit, limit + 1]) {
-    const s = setup(({ cursor }) => {
-      const start = cursor?.byte ?? 0, end = start + 65536;
+    const s = setup(({ cursor, copy }) => {
+      const start = cursor?.byte ?? 0, end = start + (copy ? 1024 * 1024 : 65536);
       return {
-        ...page({ ...message(114, block), start, end, total }),
+        ...page({ ...message(114, copy ? block.repeat(16) : block), start, end, total }),
         next: end < total ? { ...nextPart, byte: end } : null,
         prev: start ? { ...nextPart, byte: start, reverse: true } : null,
       };
@@ -273,6 +273,9 @@ test("copy allows 8 MiB, refuses one more byte before reading and keeps paging a
       assert.match(status, /copied/i);
       assert.equal(s.cx.writes.length, 1);
       assert.equal(s.cx.clipboard, block.repeat(128));
+      assert.equal(s.requests.length, 10);
+      assert.ok(s.requests.slice(1, -1).every((r) => r.copy === true));
+      assert.equal(s.requests.at(-1).copy, undefined);
     } else {
       assert.match(status, /8 MiB/);
       assert.equal(s.requests.length, 1);
@@ -280,6 +283,22 @@ test("copy allows 8 MiB, refuses one more byte before reading and keeps paging a
       unchanged(s);
     }
   }
+});
+
+test("larger copy chunks keep separate limits from reader pages", async () => {
+  const large = page(message(114, "x".repeat(65537)));
+  const reader = setup(() => large);
+  reader.detail.open(reader.cx, hit, "prompts");
+  await reader.settle();
+  assert.equal(reader.reader(), undefined);
+
+  const total = 1024 * 1024 + 1;
+  const s = setup(({ copy }) => copy ? page(message(114, "x".repeat(total))) :
+    { ...opening, messages: [{ ...opening.messages[0], total }] });
+  s.detail.open(s.cx, hit, "prompts");
+  await s.settle();
+  assert.match(await s.click("copy-prompt"), /invalid/i);
+  unchanged(s);
 });
 
 test("copy reports allocation failure and leaves the full reader available", async () => {

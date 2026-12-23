@@ -45,6 +45,7 @@ def main(home):
         "hc",
         """
 test "$1" = get && test "$3" = --json
+if test -n "${COUNT-}"; then echo "$2" >> "$HOME/calls"; fi
 if test "$2" = tgone; then echo '{"error":{"kind":"not_found"}}' >&2; exit 3; fi
 cat "$HOME/$2"
 if test -e "$HOME/next"; then mv "$HOME/next" "$HOME/$2"; fi
@@ -53,6 +54,13 @@ if test -e "$HOME/next"; then mv "$HOME/next" "$HOME/$2"; fi
     fake(
         "lsof",
         """
+if test -n "${PAUSE-}"; then
+    echo ready > "$HOME/ready"
+    read -r release < "$HOME/release"
+fi
+if test -n "${LSOF_STDERR-}"; then echo PRIVATE >&2; fi
+if test -n "${LSOF_STDOUT-}"; then echo PRIVATE; fi
+if test -n "${LSOF_EXIT-}"; then exit "$LSOF_EXIT"; fi
 if test "$3" = -p; then cat "$HOME/files-$4"; exit; fi
 if test -n "${BUSY-}"; then echo 42; exit; fi
 exit 1
@@ -86,9 +94,28 @@ exit "${EXIT-0}"
         }
         put(home / address, json.dumps(current | fields))
 
-    def run(*args, fail=False, stdin=sp.DEVNULL, **settings):
+    def run(*args, fail=False, stdin=sp.DEVNULL, guard=False, **settings):
+        command = [sys.executable, "-I"]
+        if guard:
+            command.extend(
+                [
+                    "-c",
+                    """
+import os, runpy, sys
+directory = os.path.join(os.environ["XDG_STATE_HOME"], "workbench/recovery")
+def guard(event, args):
+    if event == "os.scandir" and args[0] == directory:
+        raise AssertionError("scanned all recovery records")
+    if event == "open" and args[0] == directory + "/t5.json":
+        raise AssertionError("read an unrelated recovery record")
+sys.addaudithook(guard)
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name="__main__")
+""",
+                ]
+            )
         result = sp.run(
-            [sys.executable, "-I", SCRIPT, *args],
+            [*command, SCRIPT, *args],
             env=env | settings,
             stdin=stdin,
             capture_output=True,
@@ -96,8 +123,11 @@ exit "${EXIT-0}"
             timeout=5,
             check=False,
         )
-        assert bool(result.returncode) == fail and not result.stdout, (args, result)
+        assert bool(result.returncode) == fail, (args, result)
         assert "Traceback" not in result.stderr and "PRIVATE" not in result.stderr
+        if "--report" in args:
+            return json.loads(result.stdout)
+        assert not result.stdout
         return result.stderr
 
     def rollout(key, source="cli", owner=".codex-reserve"):
@@ -156,10 +186,74 @@ exit "${EXIT-0}"
     assert records.stat().st_mode & 0o777 == 0o700
     assert CHILD not in two.read_text()
     log = home / "log"
+    run("snapshot", "t2:codex", COUNT="1")
+    assert (home / "calls").read_text().splitlines() == ["t2"]
+
+    # Only the private report exposes verified identities, even in a batch
+    # with an unavailable terminal. No command line or transcript is included.
+    report = run(
+        "snapshot",
+        "--report",
+        "t1:claude",
+        "tmissing:none",
+        "t2:codex",
+        "t3:agy",
+        fail=True,
+    )
+    assert report == {
+        "failed": ["tmissing"],
+        "verified": {
+            "t1": {
+                "tool": "claude",
+                "profile": "work",
+                "id": CLAUDE,
+                "created_ms": 123,
+                "pid": 111111,
+            },
+            "t2": {
+                "tool": "codex",
+                "profile": "codex-reserve",
+                "id": CODEX,
+                "created_ms": 123,
+                "pid": 222222,
+            },
+            "t3": {
+                "tool": "agy",
+                "profile": "agy",
+                "id": AGY,
+                "created_ms": 123,
+                "pid": 333333,
+            },
+        },
+    }
+
+    # Codex can exit between hc get and lsof. Core may still report the
+    # old process, show the shell again, or have closed the terminal.
+    saved = two.read_bytes()
+    with sp.Popen(["true"]) as child:
+        terminal("t2", "codex", child.pid)
+    run("snapshot", "t2:codex", LSOF_EXIT="1")
+    assert "recovery records" in run("snapshot", "t2:codex", LSOF_EXIT="2", fail=True)
+    run("snapshot", "t2:codex", LSOF_EXIT="1", LSOF_STDERR="1", fail=True)
+    run("snapshot", "t2:codex", LSOF_EXIT="1", LSOF_STDOUT="1", fail=True)
+
+    # Use a live PID to check that only a confirmed change stops the warning.
+    def recheck(warn, **change):
+        terminal("t2", root=os.getppid(), **change)
+        (home / "t2").rename(home / "next")
+        terminal("t2", "codex", os.getpid(), root=os.getppid())
+        run("snapshot", "t2:codex", LSOF_EXIT="1", fail=warn)
+        assert two.read_bytes() == saved
+
+    recheck(warn=False)  # back at the root shell
+    recheck(warn=False, state="finished", reason="exited")
+    recheck(warn=True, name="codex", pid=os.getpid())
+    recheck(warn=True, foreground=None)
+    recheck(warn=True, keep=False)
 
     # A disconnect, a delayed "gone" while an agent lives, and a new root
     # before its first prompt must all preserve the same record.
-    saved = two.read_bytes()
+    terminal("t2", "codex", 222222, root=12345)
     gone = put(records / "tgone.json", two.read_text().replace('"t2"', '"tgone"'))
     run("snapshot", "tgone:none", "t2:none")
     assert not gone.exists()
@@ -303,13 +397,58 @@ exit "${EXIT-0}"
     ]
     run("clear")
 
+    # Same ID in two verified homes. Two shells also race for the reserve copy.
+    for address, file in (("t2", primary), ("t6", main_thread), ("t7", main_thread)):
+        terminal(address, "codex", 222222, root=12345)
+        opened.write_text(f"n{file}\n")
+        run("snapshot", f"{address}:codex")
+        terminal(address)
+    log.unlink()
+    run("restore")
+    run("clear")
+    with sp.Popen(
+        [sys.executable, "-I", SCRIPT, "restore"],
+        stdin=sp.DEVNULL,
+        env=env | {"HC_TERMINAL_ID": "t6"},
+    ) as other:
+        run("restore", HC_TERMINAL_ID="t7")
+        assert other.wait(timeout=5) == 0
+    assert (
+        log.read_text().splitlines()
+        == ["codex", str(folder), "", "", "--no-daemon", "resume", CODEX] + expected
+    )
+    for address in ("t6", "t7"):
+        run("clear", HC_TERMINAL_ID=address)
+
     # Two records for one lost conversation must start just one process.
     terminal("t3")
     terminal("t4")
     broken = put(records / "t5.json", "{")
     put(records / "t4.json", three.read_text().replace('"t3"', '"t4"')).chmod(0o600)
     log.unlink()
-    run("restore", HC_TERMINAL_ID="t3")
+    # An unrelated stalled snapshot cannot hold up a restore. A restore must
+    # not even enumerate the other recovery records to suppress duplicates.
+    terminal("t2", "codex", 222222)
+    for fifo in ("ready", "release"):
+        os.mkfifo(home / fifo)
+    with (
+        (home / "ready").open("r+b", buffering=0) as ready,
+        (home / "release").open("r+b", buffering=0) as release,
+        sp.Popen(
+            [sys.executable, "-I", SCRIPT, "snapshot", "t2:codex"],
+            stdin=sp.DEVNULL,
+            env=env | {"PAUSE": "1"},
+        ) as stalled,
+    ):
+        assert select.select([ready], [], [], 3)[0]
+        try:
+            run("restore", HC_TERMINAL_ID="t3", guard=True)
+        finally:
+            release.write(b"go\n")
+        assert stalled.wait(timeout=5) == 0
+    terminal("t2")
+    run("clear")
+    run("clear", HC_TERMINAL_ID="t3")
     run("restore", HC_TERMINAL_ID="t4")
     assert log.read_text().splitlines() == [
         "agy",
@@ -319,7 +458,6 @@ exit "${EXIT-0}"
         "--conversation",
         AGY,
     ]
-    run("clear", HC_TERMINAL_ID="t3")
     assert not three.exists()
     broken.unlink()
 
@@ -328,13 +466,18 @@ exit "${EXIT-0}"
     terminal("t1", "claude", 111111)
     duplicate = put(home / ".claude/sessions/111111.json", session.read_text())
     terminal("t2", "codex", 222222)
+    opened.write_text(f"n{main_thread}\nn{primary}\n")
+    assert run("snapshot", "--report", "t2:codex") == {"failed": [], "verified": {}}
     opened.write_text(f"n{main_thread}\nn{rollout(CHILD, owner='.codex')}\n")
     terminal("t3", "agy", 333333)
     put(home / "files-333333", f"n{db}\n")
     with closing(sqlite3.connect(agy / "conversation_summaries.db")) as index:
         index.execute("UPDATE conversation_summaries SET nesting_depth=1")
         index.commit()
-    run("snapshot", "t1:claude", "t2:codex", "t3:agy", "../t5:claude")
+    report = run(
+        "snapshot", "--report", "t1:claude", "t2:codex", "t3:agy", "../t5:claude"
+    )
+    assert report == {"failed": [], "verified": {}}
     assert not list(records.glob("*.json"))
     duplicate.unlink()
     opened.write_text(f"n{main_thread}\n")

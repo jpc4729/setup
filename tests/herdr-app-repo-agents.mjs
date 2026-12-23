@@ -238,7 +238,13 @@ const host = `
   export const Popup = { new: (id, trigger) => div().id(id).child(trigger) };
 `;
 const storage = new Map();
-globalThis.localStorage = { getItem: (key) => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, String(value)) };
+globalThis.localStorage = {
+  get length() { return storage.size; },
+  key: (i) => [...storage.keys()][i] ?? null,
+  getItem: (key) => storage.get(key) ?? null,
+  setItem: (key, value) => storage.set(key, String(value)),
+  removeItem: (key) => storage.delete(key),
+};
 registerHooks({
   resolve: (name, ctx, next) => ["gpui-kit", "gpui-base", "herdr"].includes(name)
     ? { url: `data:text/javascript,${encodeURIComponent(host)}`, shortCircuit: true } : next(name, ctx),
@@ -406,6 +412,43 @@ test("only Tab or an arrow shows the ring, and pane.go gives the keyboard to the
   assert.equal(focus.handles.get("agent-a").moved, 1);
 });
 
+test("a delayed focus update keeps every handle when the list returns to the same rows", () => {
+  app.checking = false;
+  try {
+    for (const size of [1, 200]) {
+      const focus = new RowFocus();
+      const tasks = [];
+      let made = 0, released = 0, redraws = 0;
+      const ui = {
+        timer: { after: (_ms, fn) => tasks.push(fn) },
+        focus_handle() { made++; return { ...handleStandIn(false), release() { released++; } }; },
+        notify() { redraws++; },
+      };
+      const render = (prefix) => {
+        for (let i = 0; i < size; i++) focus.handle(prefix + i);
+        focus.sync(ui);
+      };
+      render("a");
+      tasks.shift()(ui);
+      const first = focus.handles.get("a0");
+      first.focused = true;
+      render("b");
+      render("a");
+      assert.equal(tasks.length, 1);
+      tasks.shift()(ui);
+      assert.deepEqual([made, released, redraws], [size, 0, 1]);
+      assert.equal(focus.handles.get("a0"), first);
+      assert.ok(focus.hasKeyboard());
+
+      render("b");
+      render("c");
+      tasks.shift()(ui);
+      assert.deepEqual([made, released, redraws], [2 * size, size, 2]);
+      assert.deepEqual([...focus.handles.keys()], Array.from({ length: size }, (_, i) => "c" + i));
+    }
+  } finally { app.checking = true; }
+});
+
 test("moving between sidebars or back to a terminal removes stale details without a live data change", () => {
   const path = `${src}/demo/atlas/main`;
   app.sessions = [session("a", "main", path), session("b", "main", path)];
@@ -518,6 +561,102 @@ function keptWorker() {
   app.sort = "grouped";
 }
 
+const persistentList = () => new AgentList({ timer: { every() {} } }, true);
+
+test("an older working report cannot replace a later done report that kept the idle priority", () => {
+  storage.clear();
+  const active = persistentList(), stale = persistentList(), { agent } = dotfiles();
+  try {
+    active.track([{ ...agent, status: "idle", since: 100 }], 100);
+    active.track([{ ...agent, status: "done", since: 300 }], 300);
+    stale.track([{ ...agent, status: "working", since: 200 }], 400);
+    assert.deepEqual(stale.changed.get(agent.address), { s: "idle", since: 300, at: 100 });
+  } finally { storage.clear(); }
+});
+
+test("a returning agent with the same state uses the change time seen by the active window", () => {
+  const stale = persistentList(), active = persistentList();
+  const a = dotfiles(), b = paper();
+  const now = Date.now();
+  app.sort = "priority";
+  app.sessions = [a, b];
+  a.agent.status = b.agent.status = "working";
+  a.agent.since = now - 400;
+  b.agent.since = now - 300;
+  try {
+    stale.track([a.agent], now - 400);
+    stale.track([a.agent, b.agent], now - 300);
+    active.track([{ ...a.agent, status: "idle", since: now - 150 }, b.agent], now - 150);
+    a.agent.since = now - 100;
+    active.track([a.agent, b.agent], now - 100);
+    for (const view of [active, stale]) {
+      view.rows({}, false);
+      assert.deepEqual(app.order, ["d1-t", "p1-t"]);
+    }
+  } finally { storage.clear(); }
+});
+
+test("a stale window preserves another window's new agent, its first change time and its fold", () => {
+  const first = persistentList(), stale = persistentList();
+  const a = dotfiles(), b = paper();
+  a.agent.status = b.agent.status = "working";
+  a.agent.seq = 1;
+  const now = Date.now();
+  a.agent.since = now - 400;
+  app.sort = "priority";
+  app.sessions = [a];
+  app.terminals = [{ address: "one", parent: "d1-t", state: "live", status: "working" }];
+  try {
+    first.track([a.agent], now - 300);
+    const row = first.rows({}, false).find((r) => r.id === "agent-d1-t");
+    row.parts.find((part) => part.id === "helper-fold-d1-t").click(null, cx);
+    stale.track([b.agent], now - 200);
+    stale.track([{ ...a.agent, status: "idle", since: now - 500 }], now - 100);
+    app.sessions = [a, b];
+    for (const view of [stale, persistentList()]) {
+      const rows = view.rows({}, false);
+      assert.deepEqual(app.order, ["p1-t", "d1-t"]);
+      assert.ok(!rows.some((r) => r.id.startsWith("helper-")));
+    }
+  } finally {
+    app.terminals = [];
+    storage.clear();
+  }
+});
+
+test("a transition writes only the changed age and keeps legacy priority, folds and the 30-day boundary", () => {
+  const now = Date.now(), cutoff = now - 30 * 86400000;
+  const history = Object.fromEntries(Array.from({ length: 1000 }, (_, i) => [`past-${i}`, { s: "idle", at: now - i }]));
+  storage.set("agents.changed", JSON.stringify({ ...history, expired: { s: "working", at: cutoff - 1 },
+    boundary: { s: "idle", at: cutoff }, "d1-t": { status: "idle", at: cutoff - 2 }, "p1-t": { s: "idle", at: now - 1 } }));
+  storage.set("helpers.folded", JSON.stringify({ expired: true, boundary: false, "d1-t": true }));
+  const { setItem } = localStorage;
+  try {
+    const view = persistentList();
+    const a = dotfiles(), b = paper();
+    app.sort = "priority";
+    app.sessions = [a, b];
+    a.agent.seq = 1;
+    view.track([a.agent, b.agent, { address: "other", status: "working" }], now);
+    assert.deepEqual(JSON.parse(storage.get("helpers.folded")), { boundary: false, "d1-t": true });
+    view.rows({}, false);
+    assert.deepEqual(app.order, ["p1-t", "d1-t"]);
+    const writes = [];
+    localStorage.setItem = (key, value) => { writes.push(value.length); setItem(key, value); };
+    a.agent.status = "done";
+    view.track([a.agent, b.agent], now + 1);
+    assert.deepEqual(writes, [], "reading an unread completion does not reset its age");
+    a.agent.status = "working";
+    view.track([a.agent, b.agent], now + 2);
+    const bytes = writes.reduce((sum, size) => sum + size, 0);
+    assert.ok(bytes > 0 && bytes < 200, `write sizes: ${writes}`);
+    assert.deepEqual(JSON.parse(storage.get("helpers.folded")), { "d1-t": true });
+  } finally {
+    localStorage.setItem = setItem;
+    storage.clear();
+  }
+});
+
 test("helper folds read the choices and layout once per list and keep another window's click", () => {
   app.sort = "grouped";
   app.sessions = [dotfiles(), paper()];
@@ -525,7 +664,7 @@ test("helper folds read the choices and layout once per list and keep another wi
     { address: "one", parent: "d1-t", state: "live", status: "working" },
     { address: "two", parent: "p1-t", state: "live", status: "working" },
   ];
-  const list = new AgentList({ timer: { every() {} } }, true);
+  const list = persistentList();
   const { getItem } = localStorage;
   let choices = 0, layouts = 0, helpers = "folded";
   localStorage.getItem = (key) => { if (key === "helpers.folded") choices++; return getItem(key); };

@@ -9,13 +9,14 @@ import { readerState } from "./ui.js";
 /** @import { UI } from "./ui.js" */
 /** @typedef {{at: number, role: string, turn: string, anchor: string, start: number, end: number, total: number, text: string, origin?: string | null}} Message */
 /** @typedef {{offset: number, byte: number, reverse: boolean, binding: string}} Cursor */
-/** @typedef {{at: number, cursor?: Cursor, stale?: boolean}} Position */
+/** @typedef {{at: number, cursor?: Cursor, stale?: boolean, copy?: boolean}} Position */
 /** @typedef {{messageCount: number, promptCount: number, ordered: boolean, stale: boolean, prev?: Cursor, next?: Cursor}} Coverage */
 /** @typedef {Coverage & {key: string, sessionRevision: string, offset: number, messages: Message[], more?: boolean}} Reply */
 /** @typedef {Coverage & {message?: Message, index?: number, editor?: EditorState}} Page */
 
 // A UTF-8 turn can take twice its byte count in JS before the native clipboard copy.
 const COPY_MIB = 8;
+const COPY_CHUNK = 1024 * 1024;
 class InvalidRead extends Error {}
 
 /** @param {InputState | EditorState} state */
@@ -47,7 +48,7 @@ const boundary = (cursor, at, byte, reverse) => cursor?.offset === at && cursor.
   && cursor.reverse === reverse && typeof cursor.binding === "string" && cursor.binding.length > 0;
 
 /** @param {Selection} row @param {Position} position @returns {Promise<Reply>} */
-async function read(row, { at, cursor }) {
+async function read(row, { at, cursor, copy }) {
   const hit = row.turn != null;
   if (!row.sessionRevision || !row.sourceKey || (row.role && !hit)
     || (hit && (!row.turn || !row.role || !row.anchor || !Number.isSafeInteger(row.at)))) {
@@ -58,12 +59,12 @@ async function read(row, { at, cursor }) {
   const target = hit ? { at: row.at, role: row.role, turn: row.turn, anchor: row.anchor, byte: row.byte } : {};
   return request(row.machine, {
     op: "read", key: row.sourceKey, sessionRevision: row.sessionRevision, ...target, limit: 1,
-    single: hit && at === row.at, offset: cursor || at === (row.at ?? 0) ? undefined : at, cursor,
+    single: hit && at === row.at, offset: cursor || at === (row.at ?? 0) ? undefined : at, cursor, copy,
   });
 }
 
 /** @param {Reply} data @param {Selection} row @param {Position} position @param {Message} previous @returns {Page} */
-function verifiedPage(data, row, { at, cursor }, previous) {
+function verifiedPage(data, row, { at, cursor, copy }, previous) {
   const { key, sessionRevision, messageCount, promptCount, ordered, stale, messages, offset, prev, next } = data;
   if (key !== row.sourceKey || sessionRevision !== row.sessionRevision) throw new InvalidRead("The saved session changed.");
   if (!Array.isArray(messages)
@@ -77,7 +78,7 @@ function verifiedPage(data, row, { at, cursor }, previous) {
   if (!m || at >= messageCount || at !== m.at || !["user", "assistant"].includes(m.role)
     || typeof m.turn !== "string" || !m.turn || typeof m.anchor !== "string" || !m.anchor
     || typeof m.text !== "string" || ![m.start, m.end, m.total].every(Number.isSafeInteger)
-    || m.start < 0 || m.end <= m.start || m.end > m.total || m.end - m.start > 65536
+    || m.start < 0 || m.end <= m.start || m.end > m.total || m.end - m.start > (copy ? COPY_CHUNK : 65536)
     || (m.start && !boundary(prev, at, m.start, true)) || (m.end < m.total && !boundary(next, at, m.end, false))
     || (cursor && (!sameTurn(m, previous) || previous.total !== m.total
       || (cursor.reverse ? m.end !== previous.start : m.start !== previous.end)))) throw new InvalidRead("Invalid message or byte range.");
@@ -236,7 +237,7 @@ export class Detail {
     let cursor;
     do {
       if (this.copying !== copy) return;
-      const position = { at: target.at, cursor };
+      const position = { at: target.at, cursor, copy: true };
       const data = await read(target, position);
       if (this.copying !== copy) return;
       const { message, next } = verifiedPage(data, target, position, previous);

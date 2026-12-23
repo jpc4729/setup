@@ -1,33 +1,35 @@
 // Follow live sessions, resolve their IDs and resume saved or recently closed sessions.
 import { agents, appHome, checking, exec, home, machines, notify, run, terminals } from "herdr";
-import { liveSessionKey, resumeArgs, savedDeadline, savedDue, savedSessions } from "./model.js";
+import { liveSessionKey, resumeArgs, savedDeadline, savedDue, savedSessions, SAVED_MAX } from "./model.js";
 import {
   liveSessions, trackSessions, toolTerminals, sessionLookups, sessionIds, SESSION_IDS, closedRow, closedRecord, keptClosed,
-  addClosed, dropLive, closedIn,
+  addClosed, dropLive, closedIn, lookupProfile, sessionKey,
 } from "./closed.js";
 import { errorText, withWarningIcon } from "./menus.js";
 
 /** @import { Context } from "gpui-kit" */
 /** @import { Closed, Tracked } from "./closed.js" */
-/** @import { Item, Place, Resume, SavedState, Terminal } from "./model.js" */
+/** @import { Item, Place, Resume, Saved, SavedState, Terminal } from "./model.js" */
 /** @typedef {Parameters<typeof closedIn>[1]} HistoryScope */
+/** @typedef {{tool: string, profile: string, id: string, pid: number, created_ms: number}} Verification */
 
 // Herdr exposes core terminal records without declaring their hc fields.
 export const terminalList = () => /** @type {Terminal[]} */ (terminals());
 
-// The output of workbench --list sessions in `path`.
-// cd keeps the logical path in $PWD, which workbench matches the
-// sessions against: exec's cwd would give the physical one.
-/** @param {string} path */
-async function sessionsOf(path) {
-  const r = await exec("zsh", ["-c", 'cd -- "$1" && "$HOME/.local/bin/workbench" --list sessions', "zsh", path]);
+// The private batch uses the same rows as workbench --list sessions, in
+// newest-first order within each exact folder. A folder can have no rows.
+/** @param {Set<string>} paths */
+async function listSessions(paths) {
+  const r = await exec("zsh", ["-f", `${home()}/.local/bin/workbench-data.zsh`, "sessions-batch", ...paths]);
   if (r.code !== 0) throw new Error(r.stderr.trim().split("\n").pop() || `workbench exited with ${r.code}`);
-  return r.stdout;
+  /** @type {Map<string, Saved[]>} */
+  const lists = new Map();
+  for (const row of savedSessions(r.stdout, Infinity)) {
+    if (!lists.has(row.folder)) lists.set(row.folder, []);
+    lists.get(row.folder).push(row);
+  }
+  return lists;
 }
-
-// The saved sessions of `path` that its Saved sessions shows.
-/** @param {string} path */
-const savedOf = async (path) => savedSessions(await sessionsOf(path));
 
 // Resumes the saved session `s`, a row of workbench --list sessions or a
 // recently closed record, in `folder` in a new space.
@@ -44,13 +46,14 @@ function closedStore() {
 /** @param {Closed[]} list */
 const saveClosed = (list) => localStorage.setItem(CLOSED_KEY, JSON.stringify(list));
 
-// Marks the stored record of the session `id` as resumed by the copy `by`
+// Marks the stored `record` as resumed by the copy `by`
 // at `at`, or drops the mark when `at` is null. A new close of the session
 // writes a new record, with no mark.
-/** @param {string} id @param {string} by @param {number} at */
-function markReopened(id, by, at) {
+/** @param {Closed} record @param {string} by @param {number} at */
+function markReopened(record, by, at) {
+  const key = sessionKey(record);
   saveClosed(closedStore().map((r) => {
-    if (r?.id !== id) return r;
+    if (r?.at !== record.at || sessionKey(r) !== key) return r;
     const { reopened: _, ...rest } = r;
     return at === null ? rest : { ...rest, reopened: { by, at } };
   }));
@@ -74,6 +77,15 @@ const CLOSE_LOOKS = [2_000, 5_000, 10_000];
 export const IDS_EVERY = 60_000;
 const localReady = () => !checking() && machines().some((m) => m.name == null && m.layout === "ready");
 
+// Older terminal records can lack a PID or creation time. When available,
+// both must still match the process the helper identified.
+/** @param {Tracked} s @param {Verification} v */
+function verifiedFor(s, v) {
+  return v?.tool === s.tool && typeof v.profile === "string" && v.profile && typeof v.id === "string" && v.id
+    && Number.isSafeInteger(v.pid) && v.pid > 0 && (!s.pid || s.pid === v.pid)
+    && Number.isSafeInteger(v.created_ms) && v.created_ms > 0 && (!s.created || s.created === v.created_ms);
+}
+
 // The folders among `folders` that are gone.
 /** @param {string[]} folders */
 async function missingOf(folders) {
@@ -87,15 +99,18 @@ export class SessionHistory {
     this.copyId = copyId;
     /** @type {Map<string, SavedState>} */
     this.saved = new Map(); // each place key with Saved sessions on to its last load: savedDue's state, with `list` and `error`
+    /** @type {{paths: Set<string>, result: Promise<Map<string, Saved[]>>}} */
+    this.listing = null;
     this.staleAt = Infinity; // when a shown list of saved sessions is due again
     /** @type {Map<string, Tracked>} */
     this.tracked = null; // the live sessions by terminal, as trackSessions gives them, null before the first render
     this.resolving = false; // whether a lookup of their session IDs runs
     /** @type {Map<string, symbol>} */
     this.recoverable = new Map(); // last observed local root agents, even before they have an ID
-    /** @type {Map<string, string>} */
-    this.pending = new Map(); // latest recovery request per terminal
+    /** @type {Map<string, Tracked | null>} */
+    this.pending = new Map(); // latest recovery request per terminal, null for a close
     this.saving = false;
+    this.retried = false;
     this.warned = false;
     /** @type {{scope: HistoryScope, records: Closed[]}} */
     this.history = null; // only a repo or checkout menu shows recently closed sessions
@@ -103,11 +118,22 @@ export class SessionHistory {
     this.missing = new Set(); // the folders of the open menu's closed sessions that are gone
   }
 
-  /** @param {Item[]} items @param {Context} cx @param {Terminal[]} [ts] */
-  refresh(items, cx, ts) {
-    this.followClosed(items, cx, ts);
+  /** @param {Item[]} items @param {Context} cx @param {Terminal[]} [ts] @param {import("herdr").AgentInfo[]} [reports] */
+  refresh(items, cx, ts, reports) {
+    this.followClosed(items, cx, ts, reports);
     if (this.history) this.showHistory(this.history.scope, cx);
     this.staleAt = Infinity;
+  }
+
+  // A resume argument can omit the account. Hide possible
+  // matches while it runs. Only a known owner can retire a stored record.
+  /** @param {number} now */
+  availableClosed(now) {
+    const unknown = new Set();
+    for (const s of this.tracked?.values() ?? []) {
+      if (s.id && !s.profile) unknown.add(`${s.tool}:${s.id}`);
+    }
+    return keptClosed(closedStore(), now).filter((r) => !reopening(r, now) && !unknown.has(`${r.tool}:${r.id}`));
   }
 
   // Replace the records on each open or redraw so a click keeps the snapshot
@@ -119,7 +145,7 @@ export class SessionHistory {
       return;
     }
     const now = Date.now();
-    const records = closedIn(keptClosed(closedStore(), now).filter((r) => !reopening(r, now)), scope);
+    const records = closedIn(this.availableClosed(now), scope);
     const last = this.history;
     if (last?.scope === scope && last.records.length === records.length && records.every((r, i) => r.folder === last.records[i].folder)) {
       last.records = records;
@@ -139,6 +165,22 @@ export class SessionHistory {
     });
   }
 
+  // Collect one render's saved lists and any close checks due on this tick.
+  // Detach the batch before I/O so later requests see a fresh listing.
+  /** @param {string} path @param {Context} cx */
+  async sessionsOf(path, cx) {
+    if (!this.listing) {
+      const paths = new Set();
+      const result = cx.sleep(0).then(() => {
+        this.listing = null;
+        return listSessions(paths);
+      });
+      this.listing = { paths, result };
+    }
+    this.listing.paths.add(path);
+    return (await this.listing.result).get(path) ?? [];
+  }
+
   // Starts a load of the saved sessions of the place `x` when savedDue says so,
   // never in `herdr-app check`; a later load of the place wins over this one.
   /** @param {Place} x @param {Context} cx */
@@ -150,7 +192,7 @@ export class SessionHistory {
       this.saved.set(x.key, state);
       cx.spawn(async (cx) => {
         let list = null, error = null;
-        try { list = await savedOf(x.path); } catch (e) { error = errorText(e); }
+        try { list = (await this.sessionsOf(x.path, cx)).slice(0, SAVED_MAX); } catch (e) { error = errorText(e); }
         if (this.saved.get(x.key) !== state) return;
         Object.assign(state, { list, error, loading: false, at: Date.now() });
         cx.notify();
@@ -165,17 +207,19 @@ export class SessionHistory {
   // and starts to keep each one whose terminal no longer runs it in any
   // space; a Claude only with its session ID. Only once this computer's
   // layout is ready: before, its spaces look empty.
-  /** @param {Item[]} items @param {Context} cx @param {Terminal[]} [ts] */
-  followClosed(items, cx, ts) {
+  /** @param {Item[]} items @param {Context} cx @param {Terminal[]} [ts] @param {import("herdr").AgentInfo[]} [reports] */
+  followClosed(items, cx, ts, reports) {
     if (!localReady()) return;
     if (this.saved.size) {
       const open = new Set(items.flatMap(({ group, place }) => group?.places ?? [place]).map((x) => x.key));
       for (const key of this.saved.keys()) if (!open.has(key)) this.saved.delete(key);
     }
-    const since = new Map(agents().map((a) => [a.address, a.since]));
-    const { tracked, gone } = trackSessions(this.tracked, liveSessions(items, since));
+    const since = new Map((reports ?? agents()).map((a) => [a.address, a.since]));
+    ts ??= terminalList();
+    const raw = new Map(ts.map((t) => [t.address, t]));
+    const { tracked, gone } = trackSessions(this.tracked, liveSessions(items, since), raw);
     this.tracked = tracked;
-    this.snapshot(cx, ts);
+    this.snapshot(cx, raw);
     for (const snap of gone) if (snap.id || snap.tool !== "claude") this.confirmClosed(snap, cx);
     if ([...tracked.values()].some((s) => !s.tried)) this.resolveIds(cx, false, ts);
   }
@@ -183,25 +227,28 @@ export class SessionHistory {
   // The helper checks keep and the foreground again with hc. Pass only
   // terminal and tool, never a guessed ID from Recently closed. A pane may
   // briefly disappear while moving, even though its agent is still live.
-  /** @param {Context} cx @param {Terminal[]} [ts] @param {boolean} [all] */
-  snapshot(cx, ts, all = false) {
+  /** @param {Context} cx @param {Map<string, Terminal>} raw @param {boolean} [all] */
+  snapshot(cx, raw, all = false) {
     if (!this.tracked || (!this.tracked.size && !this.recoverable.size && !this.pending.size)) return;
     if (appHome() !== `${home()}/.config/herdr-app`) return;
-    const raw = new Map((ts ?? terminalList()).map((t) => [t.address, t]));
+    // Give failed addresses one dedicated retry. A persistent failure must
+    // leave the following timer free to check the other terminals again.
+    const retry = all && this.pending.size > 0 && !this.retried;
+    if (all) this.retried = retry;
     let changed = false;
     for (const [terminal, s] of this.tracked) {
       const t = raw.get(terminal);
       if (!t || t.machine || t.parent || t.keep === false || t.state !== "live") continue;
-      if (!all && this.recoverable.get(terminal) === s.generation) continue;
+      if ((!all || retry) && this.recoverable.get(terminal) === s.generation) continue;
       this.recoverable.set(terminal, s.generation);
-      this.pending.set(terminal, s.tool);
+      this.pending.set(terminal, s);
       changed = true;
     }
     for (const terminal of this.recoverable.keys()) {
       const t = raw.get(terminal);
       if (this.tracked.has(terminal) || (t?.state === "live" && !t.program?.shell)) continue;
       this.recoverable.delete(terminal);
-      this.pending.set(terminal, "none");
+      this.pending.set(terminal, null);
       changed = true;
     }
     if (this.saving || !this.pending.size || (!changed && !all)) return;
@@ -218,21 +265,67 @@ export class SessionHistory {
     while (this.pending.size && localReady()) {
       const batch = this.pending;
       this.pending = new Map();
-      const args = [...batch].map(([terminal, tool]) => `${terminal}:${tool}`);
+      const args = [...batch].map(([terminal, s]) => `${terminal}:${s?.tool ?? "none"}`);
+      let failed = new Set(batch.keys());
       try {
-        const r = await exec("python3", ["-I", `${home()}/.local/bin/workbench-recovery.py`, "snapshot", ...args]);
+        const r = await exec("python3", ["-I", `${home()}/.local/bin/workbench-recovery.py`, "snapshot", "--report", ...args]);
+        /** @type {{failed: string[], verified: Record<string, Verification>}} */
+        const report = JSON.parse(r.stdout || "{}");
+        if (r.code === 0) failed.clear();
+        else if (Array.isArray(report?.failed) && report.failed.length && report.failed.every((t) => batch.has(t))) failed = new Set(report.failed);
+        if (report?.verified && localReady()) this.acceptVerified(batch, failed, report.verified, cx);
         if (r.code !== 0) throw new Error(r.stderr.trim() || `Recovery exited with ${r.code}`);
         this.warned = false;
+        this.retried = false;
       } catch (e) {
         // Retry with any newer changes, or on the ID timer if none.
         const queued = this.pending.size;
-        for (const [t, tool] of batch) if (!this.pending.has(t)) this.pending.set(t, tool);
+        for (const t of failed) if (!this.pending.has(t)) this.pending.set(t, batch.get(t));
         if (!this.warned) notify(withWarningIcon({ title: "Couldn't save sessions for recovery", body: errorText(e), level: "warning" }));
         this.warned = true;
         if (!queued) return;
       }
       await cx.sleep(2_000);
     }
+  }
+
+  /** @param {Map<string, Tracked | null>} batch @param {Set<string>} failed @param {Record<string, Verification>} verified @param {Context} cx */
+  acceptVerified(batch, failed, verified, cx) {
+    const idAt = Date.now();
+    let changed = false;
+    for (const [terminal, request] of batch) {
+      const s = this.tracked.get(terminal);
+      if (!request || s?.generation !== request.generation || this.pending.has(terminal) || failed.has(terminal)) continue;
+      const v = verified[terminal];
+      if (!verifiedFor(s, v)) {
+        // A successful probe can withdraw an earlier identity at the same PID.
+        // Do not infer a replacement from the old argv or from the listing age.
+        if (s.verification === "verified") {
+          Object.assign(s, { verification: "withdrawn", id: null, profile: null, home: null, folder: null, idAt: null });
+        }
+        continue;
+      }
+      if (s.id !== v.id || s.profile !== v.profile) Object.assign(s, { folder: null, home: null });
+      Object.assign(s, { verification: "verified", id: v.id, profile: v.profile, idAt });
+      changed = true;
+    }
+    if (changed) this.removeLive(cx);
+  }
+
+  /** @param {Context} cx */
+  removeLive(cx) {
+    const now = Date.now();
+    const list = keptClosed(closedStore(), now);
+    const keys = new Set();
+    for (const s of this.tracked.values()) {
+      if (s.id && s.profile) keys.add(sessionKey(s));
+    }
+    const kept = dropLive(list, keys);
+    if (kept.length !== list.length) saveClosed(kept);
+    if (!this.history) return;
+    const { scope, records } = this.history;
+    const next = closedIn(this.availableClosed(now), scope);
+    if (records.length !== next.length || next.some((r, i) => sessionKey(r) !== sessionKey(records[i]))) cx.notify();
   }
 
   // Looks up the session ID of each tracked session not yet looked up since
@@ -243,8 +336,8 @@ export class SessionHistory {
   resolveIds(cx, all = false, ts) {
     if (!localReady()) return;
     if (all) {
-      if (this.tracked?.size) ts ??= terminalList();
-      this.snapshot(cx, ts, true);
+      ts ??= terminalList();
+      this.snapshot(cx, new Map(ts.map((t) => [t.address, t])), true);
     }
     if (this.resolving || !this.tracked?.size) return;
     const asked = [...this.tracked.values()].filter((s) => all || !s.tried);
@@ -262,14 +355,15 @@ export class SessionHistory {
       this.resolving = false;
       for (const { terminal, generation } of asked) {
         const s = this.tracked.get(terminal);
-        if (s?.generation === generation) Object.assign(s, { id: null, home: null, folder: null }, ids.get(terminal) ?? {}, { idAt, tried: true });
+        if (s?.generation !== generation) continue;
+        s.tried = true;
+        const match = ids.get(terminal);
+        const profile = lookupProfile(s.tool, match?.home);
+        if (s.verification === "withdrawn" || (s.verification === "verified" && (s.id !== match?.id || s.profile !== profile))) continue;
+        Object.assign(s, { id: null, home: null, folder: null, profile, idAt }, match);
       }
-      const live = new Set([...this.tracked.values()].map((s) => s.id).filter(Boolean));
-      const list = keptClosed(closedStore(), Date.now());
-      const kept = dropLive(list, live);
-      if (kept.length !== list.length) saveClosed(kept);
+      if (localReady()) this.removeLive(cx);
       if ([...this.tracked.values()].some((s) => !s.tried)) this.resolveIds(cx);
-      cx.notify();
     });
   }
 
@@ -280,17 +374,26 @@ export class SessionHistory {
   // one without an ID while another terminal runs its tool there.
   /** @param {Tracked} snap @param {Context} cx */
   confirmClosed(snap, cx) {
+    // A later close can finish its listing first. Order by the close event.
+    const closedAt = Date.now();
     cx.spawn(async (cx) => {
       for (const wait of CLOSE_LOOKS) {
         await cx.sleep(wait);
-        const live = [...this.tracked.values()];
-        if (snap.id && live.some((s) => s.id === snap.id)) return;
-        const known = new Set([...keptClosed(closedStore(), Date.now()), ...live].map((s) => s.id).filter(Boolean));
-        let row = null;
-        try { row = closedRow(await sessionsOf(snap.folder ?? snap.cwd), snap, known, [...live, ...toolTerminals(terminalList(), this.tracked)], Date.now()); } catch { continue; }
-        if (!row) continue;
+        if (!localReady()) continue;
+        let rows;
+        try { rows = await this.sessionsOf(snap.folder ?? snap.cwd, cx); } catch { continue; }
+        if (!localReady() || !rows.length) continue;
+        // The listing can outlive a resume, its ID lookup or the local layout.
         const now = Date.now();
-        saveClosed(addClosed(closedStore(), closedRecord(row, snap, now), now));
+        const live = [...this.tracked.values()];
+        const list = keptClosed(closedStore(), now);
+        const known = new Set([...list, ...live].filter((s) => s.id && s.profile).map(sessionKey));
+        const row = closedRow(rows, snap, known, [...live, ...toolTerminals(terminalList(), this.tracked)], now);
+        if (!row) continue;
+        const record = closedRecord(row, snap, closedAt);
+        if (live.some((s) => s.tool === record.tool && s.id === record.id && (!s.profile || s.profile === record.profile))) return;
+        if (list.some((r) => sessionKey(r) === sessionKey(record) && (r.at >= closedAt || reopening(r, now)))) return;
+        saveClosed(addClosed(list, record, now));
         return cx.notify();
       }
     });
@@ -301,7 +404,7 @@ export class SessionHistory {
   // again or closes again.
   /** @param {Closed} r @param {Context} cx */
   reopen(r, cx) {
-    markReopened(r.id, this.copyId, Date.now());
+    markReopened(r, this.copyId, Date.now());
     resumeSaved(r.folder, r);
     cx.notify();
   }
@@ -318,9 +421,9 @@ export class SessionHistory {
     try { claim = JSON.parse(localStorage.getItem(REOPEN_KEY) ?? "null"); } catch {}
     if (claim && claim.by !== by && now - claim.at < REOPEN_CLAIM) return;
     localStorage.setItem(REOPEN_KEY, JSON.stringify({ by, at: now }));
-    const r = keptClosed(closedStore(), now).find((x) => !reopening(x, now));
+    const r = this.availableClosed(now)[0];
     if (!r) return notify({ title: "No recently closed session", body: "Claude, Codex and agy sessions you closed in the last 7 days show here.", level: "info" });
-    markReopened(r.id, this.copyId, now);
+    markReopened(r, this.copyId, now);
     cx.spawn(async (cx) => {
       let gone = true;
       try {
@@ -328,7 +431,7 @@ export class SessionHistory {
       } catch (e) {
         return notify({ title: `Couldn't reopen “${r.title}”`, body: errorText(e), level: "error" });
       } finally {
-        if (gone) markReopened(r.id, null, null);
+        if (gone) markReopened(r, null, null);
       }
       if (gone) return notify(withWarningIcon({ title: `Can't reopen “${r.title}”: folder removed`, body: r.folder, level: "warning" }));
       this.reopen(r, cx);
@@ -339,7 +442,7 @@ export class SessionHistory {
   // is one; returns whether it was.
   /** @param {string} id @param {Closed[]} closed @param {Context} cx */
   chooseClosed(id, closed, cx) {
-    const r = closed.find((x) => `closed:${x.id}` === id);
+    const r = closed.find((x) => `closed:${sessionKey(x)}` === id);
     if (r) this.reopen(r, cx);
     return Boolean(r);
   }

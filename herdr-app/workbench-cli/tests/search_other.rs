@@ -5,7 +5,8 @@ use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::time::{Duration, UNIX_EPOCH};
+use std::thread;
+use std::time::{Duration, Instant, UNIX_EPOCH};
 
 const ID: &str = "98bb4599-a282-4c3d-9189-b46bf77b1c6e";
 const OTHER: &str = "f591829f-99a3-4a44-88bd-08b0b3d6aec8";
@@ -328,6 +329,115 @@ fn grok_partial_exports_keep_follow_ups_and_assistant_text() {
         run(home, json!({"op":"read","key":key}))["messages"],
         expected
     );
+}
+
+fn blocked_export(
+    home: &Path,
+    stage: &str,
+    during: impl FnOnce(&Connection) -> rusqlite::Result<usize>,
+) -> Value {
+    meta(home, ID, json!({"title":"Before"}));
+    prompts(home);
+    let tool = home.join("grok");
+    fs::write(
+        &tool,
+        "#!/bin/sh\nprintf '## User\\nAsk birch\\n## Assistant\\nOriginal\\n'\n",
+    )
+    .unwrap();
+    fs::set_permissions(&tool, fs::Permissions::from_mode(0o700)).unwrap();
+    run(home, json!({"op":"refresh"}));
+    let db = home.join(format!(".grok/agent-host/sessions/{ID}/session.sqlite"));
+    write(db, "first");
+    for i in 0..4 {
+        meta(home, &format!("01942906-c44c-7501-90cb-{i:012}"), json!({}));
+    }
+    fs::write(
+        &tool,
+        r#"#!/bin/sh
+id=$2
+: > "$HOME/call-$id"
+set -- "$HOME"/call-*
+if [ "$#" -eq 5 ]; then
+    echo ready > "$HOME/blocked"
+    while [ ! -f "$HOME/release" ]; do /bin/sleep 0.02; done
+fi
+if [ -f "$HOME/.grok/agent-host/sessions/$id/session.sqlite" ]; then
+    printf '## User\nAsk birch\n## Assistant\nObsolete\n'
+else
+    printf '## User\nAnother\n## Assistant\nBatched\n'
+fi
+"#,
+    )
+    .unwrap();
+    let cache = Connection::open(home.join(".cache/workbench-search/index.sqlite3")).unwrap();
+    cache.busy_timeout(Duration::from_millis(100)).unwrap();
+    thread::scope(|scope| {
+        let refresh = scope.spawn(|| run(home, json!({"op":"refresh","stage":stage})));
+        let start = Instant::now();
+        while !home.join("blocked").exists() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            thread::sleep(Duration::from_millis(10));
+        }
+        // The fifth export has started, but the first batch must still be private.
+        let visible = rows(home, "ai:batched");
+        let written = during(&cache);
+        fs::write(home.join("release"), "").unwrap();
+        let result = refresh.join().unwrap();
+        assert_eq!(written.unwrap(), 1);
+        assert!(visible.is_empty());
+        assert_eq!(rows(home, "ai:batched").len(), 4);
+        result
+    })
+}
+
+#[test]
+fn blocked_grok_export_leaves_feedback_writable_and_rechecks_the_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let result = blocked_export(home, "exports", |cache| {
+        write(
+            home.join(format!(".grok/agent-host/sessions/{ID}/session.sqlite-wal")),
+            "second",
+        );
+        cache.execute(
+            "INSERT INTO insight_feedback SELECT 'test',key,revision,'useful'
+             FROM insight_sessions WHERE key=?",
+            [format!("grok:{OTHER}")],
+        )
+    });
+    assert!(!result["warnings"].as_array().unwrap().is_empty());
+    assert!(rows(home, "ai:obsolete").is_empty());
+    assert_eq!(rows(home, "ai:original").len(), 1);
+    let page = run(home, json!({"op":"insights","view":"prompts","q":"birch"}));
+    assert_eq!(page["rows"][0]["stale"], true);
+    let cache = Connection::open(home.join(".cache/workbench-search/index.sqlite3")).unwrap();
+    let saved: i64 = cache
+        .query_row("SELECT count(*) FROM insight_feedback", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(saved, 1);
+}
+
+#[test]
+fn blocked_grok_export_cannot_replace_a_newer_index_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    blocked_export(home, "", |cache| {
+        cache.execute(
+            "UPDATE insight_sessions SET revision='newer' WHERE key=?",
+            [format!("grok:{ID}")],
+        )
+    });
+    assert!(rows(home, "ai:obsolete").is_empty());
+    assert_eq!(rows(home, "ai:original").len(), 1);
+    let cache = Connection::open(home.join(".cache/workbench-search/index.sqlite3")).unwrap();
+    let revision: String = cache
+        .query_row(
+            "SELECT revision FROM insight_sessions WHERE key=?",
+            [format!("grok:{ID}")],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(revision, "newer");
 }
 
 #[test]

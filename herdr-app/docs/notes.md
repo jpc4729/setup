@@ -19,6 +19,10 @@ The stack scrolls over the top right of the terminal. By default, each worktree 
 
 Click `+`, type a title and press Enter to write the body. Use the chevron to fold a sticky or “…” to delete it.
 
+## Saving
+
+Notes and Stickies show your edits immediately. Each panel waits for one save to finish before it saves the latest pending edits. Stickies keeps the order of existing cards and saves new text separately for each card. Adding or deleting a card updates the list for that stack.
+
 ## Recover edits
 
 If two windows save conflicting edits, Notes keeps a numbered draft and Stickies creates a separate “Copy”. If you see “Not saved”, click Retry before you quit.

@@ -1,5 +1,5 @@
 use crate::history::Lineage;
-use crate::{index, scoring};
+use crate::{index, patterns, scoring};
 use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use std::collections::HashSet;
@@ -27,6 +27,7 @@ pub(super) fn reset(db: &Connection) -> Result<()> {
     scoring::reset(db)?;
     db.execute_batch(
         "DROP TABLE IF EXISTS insight_feedback;
+         DROP TABLE IF EXISTS insight_patterns;
          DROP TABLE IF EXISTS insight_state;
          DROP TABLE IF EXISTS insight_sessions;
          DROP TABLE IF EXISTS insight_turns;
@@ -69,6 +70,7 @@ pub(super) fn prepare(db: &Connection) -> Result<()> {
             PRIMARY KEY(key,at)) WITHOUT ROWID;
          CREATE INDEX insight_source ON insight_turns(source_id,key) WHERE source_id IS NOT NULL;
          CREATE INDEX insight_stale ON insight_sessions(key) WHERE stale=1;
+         DROP TABLE IF EXISTS insight_patterns;
          DROP TABLE IF EXISTS insight_feedback;
          CREATE TABLE insight_feedback(
             version TEXT, key TEXT, revision TEXT NOT NULL, feedback TEXT NOT NULL,
@@ -177,22 +179,33 @@ fn replace(db: &Connection, key: &str, stale: &HashSet<String>) -> Result<()> {
 // A text match alone cannot distinguish inheritance from a repeated request.
 // A temporary outage blocks suggestions, but does not change cached origin.
 fn resolve_forks(db: &Connection) -> Result<()> {
+    // Start from changed keys even if the session was deleted. Unchanged
+    // parents already hold verified origins. A cycle has no starting parent.
     let mut forks = db.prepare(
-        "WITH RECURSIVE known(key,depth) AS (
-            SELECT key,0 FROM insight_sessions WHERE key=parent
-            UNION ALL SELECT s.key,k.depth+1 FROM insight_sessions s
-              JOIN known k ON k.key=s.parent WHERE s.key<>s.parent
+        "WITH RECURSIVE affected(key) AS (
+            SELECT key FROM insight_changes
+            UNION SELECT s.key FROM affected a JOIN insight_sessions s ON s.parent=a.key
+              WHERE s.key<>s.parent
+         ), forks AS MATERIALIZED (
+            SELECT s.key,s.parent FROM affected a JOIN insight_sessions s USING(key)
+            WHERE s.key<>s.parent
+         ), known(key,depth) AS (
+            SELECT key,0 FROM forks WHERE parent NOT IN (SELECT key FROM forks)
+            UNION ALL SELECT f.key,k.depth+1 FROM forks f JOIN known k ON k.key=f.parent
          )
-         SELECT s.key, CASE WHEN k.depth IS NOT NULL THEN s.parent END
-         FROM insight_sessions s LEFT JOIN known k ON s.key=k.key
-         WHERE s.key<>s.parent ORDER BY k.depth",
+         SELECT f.key, CASE WHEN k.depth IS NOT NULL THEN f.parent END
+         FROM forks f LEFT JOIN known k USING(key) ORDER BY k.depth",
     )?;
+    // Look up the shared ID first. A parent-message scan for every child
+    // turn would make a single long fork quadratic.
     let mut changes = db.prepare(
-        "SELECT c.at,p.origin FROM insight_turns c
+        "SELECT c.at, (
+            SELECT p.origin FROM insight_turns p INDEXED BY insight_source
+            CROSS JOIN messages pm USING(key,at)
+            WHERE p.key=?2 AND p.source_id=c.source_id AND pm.role=cm.role AND pm.text=cm.text
+         ) AS inherited FROM insight_turns c
          JOIN messages cm ON cm.key=c.key AND cm.at=c.at
-         LEFT JOIN (insight_turns p JOIN messages pm ON pm.key=p.key AND pm.at=p.at)
-            ON p.key=?2 AND p.source_id=c.source_id AND pm.role=cm.role AND pm.text=cm.text
-         WHERE c.key=?1 AND c.origin IS NOT p.origin",
+         WHERE c.key=?1 AND c.origin IS NOT inherited",
     )?;
     let mut update = db.prepare("UPDATE insight_turns SET origin=? WHERE key=? AND at=?")?;
     let mut invalidate =
@@ -255,9 +268,6 @@ pub(super) fn reconcile(db: &Connection, stale: &HashSet<String>, stage: &str) -
             current.insert(key?);
         }
     }
-    if dirty.is_empty() && previous == current {
-        return Ok(false);
-    }
     // A temporary read failure changes coverage. Preserve the last verified
     // turns and their revision until the source actually changes.
     for key in current.symmetric_difference(&previous) {
@@ -266,12 +276,18 @@ pub(super) fn reconcile(db: &Connection, stale: &HashSet<String>, stage: &str) -
                 .execute(params![current.contains(key), key])?;
         }
     }
-    for key in dirty {
-        if key.contains(':') {
-            replace(db, &key, &current)?;
+    if !dirty.is_empty() {
+        db.execute_batch("CREATE INDEX IF NOT EXISTS insight_parent ON insight_sessions(parent)")?;
+        for key in &dirty {
+            if key.contains(':') {
+                replace(db, key, &current)?;
+            }
         }
+        resolve_forks(db)?;
     }
-    resolve_forks(db)?;
+    if !patterns::refresh(db)? && dirty.is_empty() && previous == current {
+        return Ok(false);
+    }
     scoring::purge(db)?;
     // A rule version depends on every supporting session. Invalidate all of
     // its feedback together, including when a fork loses its verified parent.

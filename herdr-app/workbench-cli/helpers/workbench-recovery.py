@@ -1,6 +1,7 @@
 """Save exact local Herdr sessions. Only a replacement root shell may resume one."""
 
 import fcntl
+import hashlib
 import json
 import os
 import re
@@ -8,6 +9,7 @@ import runpy
 import select
 import shutil
 import sqlite3
+import stat
 import subprocess as sp
 import sys
 import tempfile
@@ -15,6 +17,7 @@ import termios
 import time
 from contextlib import closing, contextmanager
 from pathlib import Path
+from uuid import uuid4
 
 HOME = Path.home().resolve()
 STATE = Path(os.environ.get("XDG_STATE_HOME") or HOME / ".local/state")
@@ -58,7 +61,7 @@ def read(path, limit=16_384):
     return data
 
 
-def terminal(address):
+def terminal(address) -> "dict | None":
     result = sp.run(
         ["hc", "get", address, "--json"],
         stdin=sp.DEVNULL,
@@ -124,8 +127,25 @@ def root_shell(address, action):
     raise RuntimeError("Herdr could not identify the foreground process.")
 
 
+def lsof(*args):
+    return sp.run(
+        ["lsof", "-nP", *args],
+        stdin=sp.DEVNULL,
+        capture_output=True,
+        timeout=2,
+        check=False,
+    )
+
+
+def no_lsof_match(result):
+    # Status 1 can also mean an error or a partial result.
+    return result.returncode == 1 and not result.stdout and not result.stderr
+
+
 def open_files(pid):
-    lines = output("lsof", "-nP", "-a", "-p", str(pid), "-Fn").splitlines()
+    result = lsof("-a", "-p", str(pid), "-Fn")
+    result.check_returncode()
+    lines = result.stdout.decode().splitlines()
     return {Path(line[1:]) for line in lines if line.startswith(f"n{HOME}/")}
 
 
@@ -223,11 +243,18 @@ def validate(tool, file, key, cwd):
 
 
 @contextmanager
-def locked():
-    # Lock the directory, since replace() changes the record's inode. Hold
-    # the lock across the final hc check and claim, never across an agent.
-    fd = os.open(DIRECTORY, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+def locked(path):
+    # replace() changes the record's inode. Keep a stable lock for each
+    # terminal or conversation. execve closes it before the agent starts.
+    fd = os.open(
+        path.with_suffix(".lock"),
+        os.O_CREAT | os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+        0o600,
+    )
     try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+            raise ValueError
         fcntl.flock(fd, fcntl.LOCK_EX)
         yield
     finally:
@@ -241,6 +268,40 @@ def save(path, data):
         os.replace(tmp.name, path)
     finally:
         Path(tmp.name).unlink(missing_ok=True)
+
+
+def claim_path(tool, home, key):
+    identity = json.dumps([str(SOCKET), tool, str(home), key]).encode()
+    return DIRECTORY / (".claim-" + hashlib.sha256(identity).hexdigest())
+
+
+def claim_at(path):
+    if not os.path.lexists(path):
+        return {}
+    claim = read(path)
+    if (
+        not UUID.fullmatch(claim["token"])
+        or not TERMINAL.fullmatch(claim["terminal"])
+        or type(claim["created_ms"]) is not int
+        or claim["created_ms"] <= 0
+    ):
+        raise ValueError
+    return claim
+
+
+def profile(tool, home):
+    # Use the same names as workbench --list sessions.
+    if tool == "agy":
+        return "agy"
+    if tool == "codex":
+        return home.name.removeprefix(".")
+    if home.name == ".claude":
+        return "default"
+    return (
+        str(home)
+        if home.name == ".claude-default"
+        else home.name.removeprefix(".claude-")
+    )
 
 
 def matches(record, info):
@@ -257,13 +318,29 @@ def running(info):
         return info["created_ms"], info["pid"], fg["pid"], fg["name"], fg["cwd"]
 
 
-def snapshot(address, tool, boot):
+def foreground_gone(address, pid):
+    current = terminal(address)
+    if not current:
+        return False
+    if current["state"] != "live" or (
+        current["foreground"] and current["foreground"]["pid"] != pid
+    ):
+        return True
+    # Core can still report the previous foreground just after /exit.
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return True
+    return False
+
+
+def snapshot(address, tool, boot, report):
     path = DIRECTORY / f"{address}.json"
-    with locked():
+    with locked(path):
         info = terminal(address)
         if not info:
             return
-        old = read(path) if path.exists() else {}
+        old = read(path) if os.path.lexists(path) else {}
         if old and old.get("socket") != str(SOCKET):
             return
         if info["state"] == "removed":
@@ -299,7 +376,16 @@ def snapshot(address, tool, boot):
             file, key, cwd = identify(tool, fg)
             if cwd != fg["cwd"]:
                 raise ValueError
-            validate(tool, file, key, cwd)
+            home = validate(tool, file, key, cwd)
+        except sp.CalledProcessError as error:
+            # Leave cleanup to the shell or close event.
+            if (
+                error.cmd[0] == "lsof"
+                and no_lsof_match(error)
+                and foreground_gone(address, fg["pid"])
+            ):
+                return
+            raise
         except (ValueError, KeyError, TypeError, FileNotFoundError):
             # A live process can switch chats without switching PID. An
             # ambiguous replacement must not revive the last known ID.
@@ -317,14 +403,30 @@ def snapshot(address, tool, boot):
             "id": key,
             "cwd": cwd,
         }
-        if data != old and running(terminal(address)) == running(info):
+        claim = claim_at(claim_path(tool, home, key))
+        if claim:
+            data["claim"] = claim["token"]
+        # Recheck only before publishing an identity or changing a record.
+        if data == old and not report:
+            return
+        if running(terminal(address)) != running(info):
+            return
+        if data != old:
             save(path, data)
+        if report:
+            return {
+                "tool": tool,
+                "profile": profile(tool, home),
+                "id": key,
+                "created_ms": info["created_ms"],
+                "pid": fg["pid"],
+            }
 
 
 def busy(tool, home, key, file):
     files = [file]
     if tool == "claude":
-        for session in HOME.glob(".claude*/sessions/*.json"):
+        for session in home.glob("sessions/*.json"):
             if not session.stem.isdecimal() or not 0 < int(session.stem) < 2**31:
                 continue
             try:
@@ -342,20 +444,16 @@ def busy(tool, home, key, file):
         )
         if lock.exists():
             files.append(lock)
-    result = sp.run(
-        ["lsof", "-nP", "-t", "--", *files], capture_output=True, timeout=2, check=False
-    )
-    return result.returncode != 1 or result.stdout or result.stderr
+    return not no_lsof_match(lsof("-t", "--", *files))
 
 
-def resume_command(record):
+def resume_command(record, home):
     tool, file, key, cwd = (
         record["tool"],
         Path(record["file"]),
         record["id"],
         record["cwd"],
     )
-    home = validate(tool, file, key, cwd)
     if busy(tool, home, key, file):
         raise RuntimeError("The session may still be open. Check the other terminals.")
     env = os.environ.copy()
@@ -410,12 +508,43 @@ def input_waiting():
         termios.tcsetattr(0, termios.TCSANOW, original)
 
 
+def resume(path, record):
+    tool, key = record["tool"], record["id"]
+    home = validate(tool, Path(record["file"]), key, record["cwd"])
+    marker = claim_path(tool, home, key)
+    with locked(marker):
+        # A claim supersedes all earlier snapshots of this conversation,
+        # including old records without a token. A new verified snapshot
+        # observes the token. The owner can retry after an interrupted exec.
+        prior = claim_at(marker)
+        owner = {"terminal": record["terminal"], "created_ms": record["created_ms"]}
+        if "claim" in record and (not prior or not UUID.fullmatch(record["claim"])):
+            raise ValueError
+        same_owner = (
+            prior.get("terminal") == record["terminal"]
+            and prior.get("created_ms") == record["created_ms"]
+        )
+        if not same_owner and prior.get("token") != record.get("claim"):
+            path.unlink()
+            return
+        command = resume_command(record, home)
+        os.chdir(record["cwd"])
+        if input_waiting():
+            path.unlink()
+            return
+        token = str(uuid4())
+        save(marker, owner | {"token": token})
+        record["claim"] = token
+        save(path, record | {"pending": "started"})
+        os.execve(*command)
+
+
 def shell(action, address, boot):
     path = DIRECTORY / f"{address}.json"
-    info = root_shell(address, action)
-    if not info:
-        return
-    with locked():
+    with locked(path):
+        info = root_shell(address, action)
+        if not info:
+            return
         if not path.exists():
             if action == "retry":
                 raise RuntimeError("No saved session for this terminal.")
@@ -444,27 +573,7 @@ def shell(action, address, boot):
             return
         record.update(boot=boot, pid=info["pid"])
         try:
-            command = resume_command(record)
-        except ERRORS:
-            save(path, record | {"pending": "retry"})
-            raise
-        # Claim before exec. A concurrent shell cannot resume a second copy.
-        save(path, record | {"pending": "started"})
-        for other in DIRECTORY.glob("t*.json"):
-            if other == path or not TERMINAL.fullmatch(other.stem):
-                continue
-            try:
-                duplicate = read(other)
-            except ERRORS:
-                continue
-            if all(duplicate.get(k) == record[k] for k in ("socket", "tool", "id")):
-                other.unlink()
-        try:
-            os.chdir(record["cwd"])
-            if input_waiting():
-                path.unlink()
-                return
-            os.execve(*command)
+            resume(path, record)
         except ERRORS:
             save(path, record | {"pending": "retry"})
             raise
@@ -475,11 +584,15 @@ def main(action, *args):
     if socket and Path(socket).resolve() != SOCKET:
         return
     DIRECTORY.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if DIRECTORY.is_symlink():
+        raise ValueError
     boot = output("sysctl", "-n", "kern.bootsessionuuid").strip().lower()
     if not UUID.fullmatch(boot):
         raise ValueError
     if action == "snapshot":
-        failed = False
+        report = args[:1] == ("--report",)
+        failed = []
+        verified = {}
         for arg in args:
             address, _, tool = arg.partition(":")
             if TERMINAL.fullmatch(address) and tool in (
@@ -489,9 +602,13 @@ def main(action, *args):
                 "none",
             ):
                 try:
-                    snapshot(address, tool, boot)
+                    identity = snapshot(address, tool, boot, report)
+                    if identity:
+                        verified[address] = identity
                 except ERRORS:
-                    failed = True
+                    failed.append(address)
+        if report:
+            print(json.dumps({"failed": failed, "verified": verified}))
         if failed:
             print(
                 "Could not update all recovery records. Check Herdr Core and the state folder.",

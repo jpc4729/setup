@@ -138,6 +138,13 @@ esac
             add(6001, notes / "sub")
             db.commit()
             assert (found := run(dirs=["--exact", notes])) == f"{session_id(6000)}\t{notes}\t2\tTitle\n", found
+            for number in range(100, 132):
+                add(number)
+            db.commit()
+            batch = run(dirs=["--exact", checkout, notes])
+            assert batch == "".join(
+                f"{session_id(n)}\t{checkout}\t300\tTitle\n" for n in range(131, 101, -1)
+            ) + f"{session_id(6000)}\t{notes}\t2\tTitle\n", batch
             db.execute("BEGIN EXCLUSIVE")
             assert run() == ""
         assert run(dirs=[]) == ""

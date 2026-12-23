@@ -5,11 +5,16 @@ import { exec } from "herdr";
 import { githubRemote } from "./github.js";
 
 /** @typedef {{repo: string, head: string}} Target */
-/** @typedef {Map<string, {pending: boolean, next: number, open: Map<string, number> | null}>} PrCache */
+/** @typedef {Map<string, {next: number, open: Map<string, number> | null}>} PrCache */
 
 const REFRESH = 60_000;
 const AT_ONCE = 3;
 const TIMEOUT = 15_000;
+
+// A hidden repo loses its hints immediately, but its gh command still owns
+// a slot in this sidebar until it exits.
+/** @type {WeakMap<PrCache, Set<string>>} */
+const inFlight = new WeakMap();
 
 /** @param {ReturnType<typeof import("./git-state.js").gitState>} git @param {string} cwd @returns {Promise<Target | null>} */
 export async function prTarget(git, cwd) {
@@ -45,29 +50,38 @@ export function refreshPrs(cache, git, visible, cx) {
   const shown = new Map();
   for (const [path, state] of git) if (state?.prTarget) shown.set(state.prTarget.repo, path);
   for (const repo of cache.keys()) if (!shown.has(repo)) cache.delete(repo);
-  if (!visible) return Infinity;
+  if (!visible) return;
   const now = Date.now();
-  let available = AT_ONCE - [...cache.values()].filter((entry) => entry.pending).length;
-  let next = Infinity;
+  if (!inFlight.has(cache)) inFlight.set(cache, new Set());
+  const pending = inFlight.get(cache);
   for (const [repo, path] of shown) {
+    if (pending.size >= AT_ONCE) break;
     const entry = cache.get(repo);
-    if (entry && entry.next > now) {
-      next = Math.min(next, entry.next);
-      continue;
-    }
-    if (available < 1) continue;
-    available--;
-    // Avoid moving a menu under the pointer on each periodic refresh. Discard
-    // old hints after a long absence, for example when the Mac wakes up.
-    const read = { pending: true, next: now + REFRESH, open: entry && now - entry.next < TIMEOUT ? entry.open : null };
+    if (pending.has(repo) || entry?.next > now) continue;
+    pending.add(repo);
+    const read = { next: now + REFRESH, open: entry?.open ?? null };
     cache.set(repo, read);
+    /** @param {Map<string, number> | null} open @param {import("gpui-kit").Context} cx */
+    const publish = (open, cx) => {
+      const previous = read.open;
+      read.open = open;
+      for (const state of git.values()) {
+        const target = state?.prTarget;
+        if (target?.repo === repo && previous?.get(target.head) !== open?.get(target.head)) {
+          cx.notify();
+          return;
+        }
+      }
+    };
+    // Keep the menu still during a normal refresh. Drop stale hints on wake.
+    if (read.open && now - entry.next >= TIMEOUT) publish(null, cx);
     cx.spawn(async (cx) => {
-      read.open = await readPrs(repo, path);
-      read.pending = false;
-      if (cache.get(repo) === read) cx.notify();
+      const open = await readPrs(repo, path);
+      pending.delete(repo);
+      if (cache.get(repo) !== read) return;
+      publish(open, cx);
     });
   }
-  return next;
 }
 
 /** @param {PrCache} cache @param {Target} target */

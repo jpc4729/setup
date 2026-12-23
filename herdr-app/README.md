@@ -45,7 +45,7 @@ The desktop layout uses ten mods from this repo. The links below open their sour
 ### Keep context nearby
 
 - [Notes and Stickies](mods/repo-notes/) give me a shared repository note, separate worktree notes, and reminders over the terminal. I use the [scope menu](docs/notes.md) to keep a feature checklist out of other checkouts.
-- [Prompt Insights](mods/prompt-insights/) opens from the chart beside Stickies or a verified search result. I can [browse prompts and check repeated instructions](docs/sessions.md#prompt-insights) across machines. The local review preview shows the proposed request. Sending is disabled.
+- [Prompt Insights](mods/prompt-insights/) opens from the chart beside Stickies or a verified search result. I can [browse prompts and check repeated instructions](docs/sessions.md#prompt-insights) across machines. Each machine updates its own pages. The local index keeps title matches and prompt patterns by session revision. The review preview shows the proposed request. Sending is disabled.
 - [Vitals](mods/vitals/) puts CPU use, memory use, and free disk space in the sidebar. When several builds slow down, I can check the Mac before restarting a job.
 
 ### Check and finish Git work
@@ -79,3 +79,5 @@ python3 -I tests/recovery.py
 bash tests/herdr-sessions.sh
 bash tests/install-settings.sh
 ```
+
+To measure the sidebar with synthetic data, run `node tests/herdr-app-repo-spaces.mjs --benchmark`. After the tests, it measures 100 renders each at 17, 50 and 200 spaces. It counts moves, history listings for ten closes and queries for 20 edits. CPU time covers a simulated minute of idle timer callbacks. Peak memory covers the Node test process. The host uses simulated I/O, so these times exclude native drawing, disk and network delays.

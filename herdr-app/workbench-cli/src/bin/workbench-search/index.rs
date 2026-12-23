@@ -6,9 +6,10 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::{File, Metadata};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 // Raise this when the tables or the parsed text change. The next refresh then
 // builds a new index.
@@ -37,6 +38,35 @@ pub fn schema(db: &Connection) -> Result<()> {
         CREATE TRIGGER IF NOT EXISTS drop_message AFTER DELETE ON messages BEGIN
           INSERT INTO docs(docs,rowid,text) VALUES('delete',old.rowid,old.text);
         END;")?;
+    Ok(())
+}
+
+// Upgrade existing search caches in place. Replacing the schema would discard
+// unrelated Prompt Insights feedback. Old helpers write INSERT OR REPLACE,
+// which normally skips the delete trigger on the displaced session.
+fn prepare_titles(db: &Connection) -> Result<()> {
+    if db.table_exists(None, "titles")? {
+        return Ok(());
+    }
+    db.execute_batch(
+        "CREATE VIRTUAL TABLE titles USING fts5(name,content=sessions,prefix='2 3',columnsize=0);
+         INSERT INTO titles(titles,rank) VALUES('secure-delete',1);
+         INSERT INTO titles(titles) VALUES('rebuild');
+         CREATE TRIGGER title_replace BEFORE INSERT ON sessions BEGIN
+           INSERT INTO titles(titles,rowid,name)
+             SELECT 'delete',rowid,name FROM sessions WHERE key=new.key;
+         END;
+         CREATE TRIGGER title_insert AFTER INSERT ON sessions BEGIN
+           INSERT INTO titles(rowid,name) VALUES(new.rowid,new.name);
+         END;
+         CREATE TRIGGER title_update AFTER UPDATE OF name ON sessions WHEN old.name IS NOT new.name BEGIN
+           INSERT INTO titles(titles,rowid,name) VALUES('delete',old.rowid,old.name);
+           INSERT INTO titles(rowid,name) VALUES(new.rowid,new.name);
+         END;
+         CREATE TRIGGER title_delete AFTER DELETE ON sessions BEGIN
+           INSERT INTO titles(titles,rowid,name) VALUES('delete',old.rowid,old.name);
+         END;",
+    )?;
     Ok(())
 }
 
@@ -313,6 +343,168 @@ pub(super) fn verify_logs(home: &Path, db: &Connection, key: &str) -> Result<()>
     Ok(())
 }
 
+fn adapter_mark(s: &Source, meta: &Metadata, report: &Report) -> Result<String> {
+    // Grok can write prompts or replies without touching meta.json.
+    let mut revision = DefaultHasher::new();
+    s.prompts.hash(&mut revision);
+    if s.needs_export() {
+        if report.grok_offline {
+            "offline".hash(&mut revision);
+        }
+        for file in ["session.sqlite", "session.sqlite-wal"] {
+            let meta = s.path.with_file_name(file).symlink_metadata().ok();
+            meta.as_ref().map(stamp).hash(&mut revision);
+        }
+    }
+    Ok(format!(
+        "{}:{}:{}:{}:{}:{}:{}",
+        stamp(meta),
+        s.time,
+        s.resumable,
+        revision.finish(),
+        s.cwd,
+        s.name,
+        s.path.to_str().context("source")?
+    ))
+}
+
+fn adapter_data(s: &Source, messages: Option<other::Messages>) -> Result<Vec<u8>> {
+    let mut part = source_part(s);
+    if let Some(messages) = messages {
+        for (role, text) in messages {
+            part.push(&role, text, "");
+            if part.skip {
+                break;
+            }
+        }
+        if s.needs_export() && !part.skip {
+            other::merge_prompts(&mut part, &s.prompts);
+        } else if s.tool == "grok" {
+            part.exported_turns = Some(0);
+        }
+    } else {
+        part.skip = true;
+    }
+    Ok(serde_json::to_vec(&part)?)
+}
+
+fn revision(db: &Connection, key: &str) -> Result<Option<String>> {
+    Ok(db
+        .prepare_cached("SELECT revision FROM insight_sessions WHERE key=?")?
+        .query_row([key], |r| r.get(0))
+        .optional()?)
+}
+
+struct Export {
+    mark: String,
+    previous: Option<String>,
+    revision: Option<String>,
+    location: Option<(u64, usize)>,
+}
+
+// Keep only offsets between batches. A single anonymous file lets the final
+// transaction publish all parts and their search and insight rows together.
+#[derive(Default)]
+struct Exports {
+    entries: HashMap<String, Export>,
+    file: Option<File>,
+}
+
+impl Exports {
+    fn plan(&mut self, home: &Path, db: &mut Connection) -> Result<Vec<Source>> {
+        let mut pending = Vec::new();
+        let tx = db.transaction()?;
+        let indexed = current(&tx)?;
+        let inputs = (indexed && tx.table_exists(None, "grok_inputs")?).then_some(&*tx);
+        let revisions = indexed && tx.table_exists(None, "insight_sessions")?;
+        let mut report = Report::default();
+        for s in other::export_candidates(home, inputs, &mut report) {
+            if !s.needs_export() || report.grok_offline {
+                continue;
+            }
+            let key = format!("grok:{}", s.id);
+            let previous = if indexed {
+                tx.prepare_cached("SELECT mark FROM parts WHERE source=?")?
+                    .query_row([&key], |r| r.get::<_, String>(0))
+                    .optional()?
+            } else {
+                None
+            };
+            if previous.is_some() && report.unavailable(&key) {
+                continue;
+            }
+            let Ok(meta) = s.path.symlink_metadata() else {
+                continue;
+            };
+            if !meta.is_file() || meta.nlink() != 1 {
+                continue;
+            }
+            let mark = adapter_mark(&s, &meta, &report)?;
+            if previous.as_ref() == Some(&mark) {
+                continue;
+            }
+            let revision = if revisions {
+                revision(&tx, &key)?
+            } else {
+                None
+            };
+            self.entries.insert(
+                s.id.clone(),
+                Export {
+                    mark,
+                    previous,
+                    revision,
+                    location: None,
+                },
+            );
+            pending.push(s);
+        }
+        tx.commit()?;
+        Ok(pending)
+    }
+
+    fn prepare(home: &Path, db: &mut Connection) -> Result<Self> {
+        let mut exports = Self::default();
+        let pending = exports.plan(home, db)?;
+        if pending.is_empty() {
+            return Ok(exports);
+        }
+        let mut file = tempfile::tempfile()?;
+        let deadline = Instant::now() + Duration::from_secs(90);
+        for batch in pending.chunks(4) {
+            if Instant::now() >= deadline {
+                break;
+            }
+            let results = other::export_batch(batch, deadline);
+            for (s, result) in batch.iter().zip(results) {
+                let Ok(messages) = result else { continue };
+                let bytes = adapter_data(s, messages)?;
+                let entry = exports.entries.get_mut(&s.id).context("export")?;
+                entry.location = Some((file.stream_position()?, bytes.len()));
+                file.write_all(&bytes)?;
+            }
+        }
+        exports.file = Some(file);
+        Ok(exports)
+    }
+
+    fn data(&mut self, id: &str, mark: &str) -> Result<Option<Vec<u8>>> {
+        let Some((offset, size)) = self
+            .entries
+            .get(id)
+            .filter(|e| e.mark == mark)
+            .and_then(|e| e.location)
+        else {
+            return Ok(None);
+        };
+        let file = self.file.as_mut().context("export")?;
+        file.seek(SeekFrom::Start(offset))?;
+        let mut bytes = vec![0; size];
+        file.read_exact(&mut bytes)?;
+        Ok(Some(bytes))
+    }
+}
+
 impl Update<'_> {
     fn store(
         &mut self,
@@ -320,24 +512,16 @@ impl Update<'_> {
         key: &str,
         mark: &str,
         time: i64,
-        parsed: (Part, u64, String),
+        parsed: (Vec<u8>, u64, String),
     ) -> Result<()> {
         if let Some(old) = self.old.remove(source) {
             self.changed.insert(old.key);
         }
         self.changed.insert(key.to_owned());
-        let (part, pos, edge) = parsed;
+        let (data, pos, edge) = parsed;
         self.db
             .prepare_cached("INSERT OR REPLACE INTO parts VALUES(?,?,?,?,?,?,?)")?
-            .execute(params![
-                source,
-                key,
-                mark,
-                time,
-                pos,
-                edge,
-                serde_json::to_vec(&part)?
-            ])?;
+            .execute(params![source, key, mark, time, pos, edge, data])?;
         Ok(())
     }
 
@@ -442,16 +626,22 @@ impl Update<'_> {
                     String::new()
                 };
                 let time = meta.mtime() * 1000 + meta.mtime_nsec() / 1_000_000;
-                self.store(source, &key, &mark, time, parsed)?;
+                let (part, pos, edge) = parsed;
+                self.store(
+                    source,
+                    &key,
+                    &mark,
+                    time,
+                    (serde_json::to_vec(&part)?, pos, edge),
+                )?;
             }
         }
         Ok(())
     }
 
-    fn adapters(&mut self, home: &Path, stage: &str) -> Result<()> {
+    fn adapters(&mut self, home: &Path, stage: &str, mut exports: Exports) -> Result<()> {
         let tool = (stage == "exports").then_some("grok");
         let sources = other::sources(home, tool, Some(self.db), &mut self.report);
-        let mut pending = Vec::new();
         for s in &sources {
             let key = format!("{}:{}", s.tool, s.id);
             if self.report.replaced.contains(&key) {
@@ -473,78 +663,52 @@ impl Update<'_> {
             if !meta.is_file() || meta.nlink() != 1 {
                 continue;
             }
-            let path = s.path.to_str().context("source")?;
-            // Grok can write prompts or replies without touching meta.json.
-            let mut revision = DefaultHasher::new();
-            s.prompts.hash(&mut revision);
+            let mut mark = adapter_mark(s, &meta, &self.report)?;
             let offline = s.needs_export() && self.report.grok_offline;
             if offline {
                 self.stale.insert(key.clone());
-                "offline".hash(&mut revision);
             }
-            if s.needs_export() {
-                for file in ["session.sqlite", "session.sqlite-wal"] {
-                    let meta = s.path.with_file_name(file).symlink_metadata().ok();
-                    meta.as_ref().map(stamp).hash(&mut revision);
-                }
-            }
-            let mark = format!(
-                "{}:{}:{}:{}:{}:{}:{}",
-                stamp(&meta),
-                s.time,
-                s.resumable,
-                revision.finish(),
-                s.cwd,
-                s.name,
-                path
-            );
-            if self
-                .old
-                .get(&key)
-                .is_some_and(|old| old.unchanged(s, &mark))
-            {
+            let old = self.old.get(&key);
+            if old.is_some_and(|old| old.unchanged(s, &mark)) {
                 self.old.remove(&key);
-            } else if offline {
-                let part = self.earlier(&key, s)?.unwrap_or_else(|| with_prompts(s));
-                self.store(&key, &key, &mark, s.time, (part, 0, String::new()))?;
-            } else if stage == "main" && s.needs_export() {
+                continue;
+            }
+            if stage == "main" && s.needs_export() && !offline {
                 self.more = true;
                 self.stale.insert(key.clone());
                 // A terminal can keep its latest results while exports are loading.
                 if self.old.remove(&key).is_none() {
-                    self.store(
-                        &key,
-                        &key,
-                        "pending",
-                        s.time,
-                        (with_prompts(s), 0, String::new()),
-                    )?;
+                    let data = serde_json::to_vec(&with_prompts(s))?;
+                    self.store(&key, &key, "pending", s.time, (data, 0, String::new()))?;
                 }
-            } else {
-                pending.push((key, mark, s));
+                continue;
             }
-        }
-        let batch: Vec<_> = pending.iter().map(|(_, _, s)| *s).collect();
-        let messages = other::messages(&batch);
-        ensure!(messages.len() == pending.len());
-        for ((key, mut mark, s), result) in pending.into_iter().zip(messages) {
-            let mut part = source_part(s);
-            match result {
-                Ok(Some(messages)) => {
-                    for (role, text) in messages {
-                        part.push(&role, text, "");
-                        if part.skip {
-                            break;
-                        }
-                    }
-                    if s.needs_export() && !part.skip {
-                        other::merge_prompts(&mut part, &s.prompts);
-                    } else if s.tool == "grok" {
-                        part.exported_turns = Some(0);
-                    }
+            let data = if offline {
+                None
+            } else if s.needs_export() {
+                // Another refresh can win while the exporter is running.
+                if let Some(entry) = exports.entries.get(&s.id)
+                    && (entry.previous.as_ref() != old.map(|old| &old.mark)
+                        || entry.revision != revision(self.db, &key)?)
+                {
+                    self.old.remove(&key);
+                    self.stale.insert(key);
+                    self.report
+                        .warnings
+                        .push("Some Grok history changed during export.".to_owned());
+                    continue;
                 }
-                Ok(None) => part.skip = true,
-                Err(_) => {
+                exports.data(&s.id, &mark)?
+            } else {
+                other::local_messages(s)
+                    .ok()
+                    .map(|m| adapter_data(s, m))
+                    .transpose()?
+            };
+            let data = if let Some(data) = data {
+                data
+            } else {
+                if !offline {
                     self.stale.insert(key.clone());
                     self.report
                         .warnings
@@ -552,14 +716,15 @@ impl Update<'_> {
                     // Retry the export next time. Do not replace identical
                     // cached evidence on every unsuccessful attempt.
                     mark.insert_str(0, "retry:");
-                    if self.old.get(&key).is_some_and(|old| old.mark == mark) {
+                    if old.is_some_and(|old| old.mark == mark) {
                         self.old.remove(&key);
                         continue;
                     }
-                    part = self.earlier(&key, s)?.unwrap_or_else(|| with_prompts(s));
                 }
-            }
-            self.store(&key, &key, &mark, s.time, (part, 0, String::new()))?;
+                let part = self.earlier(&key, s)?.unwrap_or_else(|| with_prompts(s));
+                serde_json::to_vec(&part)?
+            };
+            self.store(&key, &key, &mark, s.time, (data, 0, String::new()))?;
         }
         Ok(())
     }
@@ -749,8 +914,18 @@ fn rebuild(
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ");
-    db.prepare_cached("INSERT OR REPLACE INTO sessions VALUES(?,?,?,?,?,?,?,?)")?
-        .execute(params![key, tool, profile, id, part.cwd, title, time, path])?;
+    // Keep the rowid and title postings stable when only messages changed.
+    let values = params![key, tool, profile, id, part.cwd, title, time, path];
+    if db
+        .prepare_cached(
+            "UPDATE sessions SET tool=?2,profile=?3,id=?4,cwd=?5,name=?6,time=?7,path=?8 WHERE key=?1",
+        )?
+        .execute(values)?
+        == 0
+    {
+        db.prepare_cached("INSERT INTO sessions VALUES(?,?,?,?,?,?,?,?)")?
+            .execute(values)?;
+    }
     // Preserve the unchanged prefix of a split or extended rollout and its FTS entries.
     let mut old = db.prepare_cached("SELECT role,text FROM messages WHERE key=? ORDER BY at")?;
     let mut rows = old.query([key])?;
@@ -778,15 +953,22 @@ pub fn refresh(home: &Path, db: &mut Connection, stage: &str) -> Result<Value> {
     db.execute_batch(
         "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA secure_delete=ON;",
     )?;
+    let exports = if stage == "main" {
+        Exports::default()
+    } else {
+        Exports::prepare(home, db)?
+    };
     let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
     if !current(&tx)? {
         provenance::reset(&tx)?;
         tx.execute_batch(
-            "DROP TABLE IF EXISTS docs; DROP TABLE IF EXISTS messages; DROP TABLE IF EXISTS sessions;
+            "DROP TABLE IF EXISTS docs; DROP TABLE IF EXISTS titles;
+             DROP TABLE IF EXISTS messages; DROP TABLE IF EXISTS sessions;
              DROP TABLE IF EXISTS parts; DROP TABLE IF EXISTS grok_inputs;",
         )?;
         schema(&tx)?;
     }
+    prepare_titles(&tx)?;
     provenance::prepare(&tx)?;
     let mut names = HashMap::new();
     for row in tx
@@ -822,7 +1004,7 @@ pub fn refresh(home: &Path, db: &mut Connection, stage: &str) -> Result<Value> {
     if stage != "exports" {
         update.logs(home)?;
     }
-    update.adapters(home, stage)?;
+    update.adapters(home, stage, exports)?;
     let result = update.finish(stage)?;
     tx.commit()?;
     Ok(result)

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug)]
 pub(super) struct Cue {
@@ -8,20 +8,24 @@ pub(super) struct Cue {
     pub instruction: bool,
 }
 
+pub(super) fn normalize(quote: &str) -> String {
+    let mut key = String::new();
+    for word in quote.split_whitespace() {
+        if !key.is_empty() {
+            key.push(' ');
+        }
+        key.push_str(word);
+    }
+    key.to_lowercase()
+}
+
 impl Cue {
     // Keep the original byte range. Case folding and collapsing whitespace
     // can both change byte lengths.
     fn new(text: &str, quote: &str) -> Self {
         let start = quote.as_ptr().addr() - text.as_ptr().addr();
-        let mut key = String::new();
-        for word in quote.split_whitespace() {
-            if !key.is_empty() {
-                key.push(' ');
-            }
-            key.push_str(word);
-        }
         Self {
-            key: key.to_lowercase(),
+            key: normalize(quote),
             start,
             end: start + quote.len(),
             instruction: false,
@@ -189,57 +193,87 @@ fn withdrawn(words: &[&str]) -> bool {
         || words.iter().any(|w| verbs.contains(w)) && words.iter().any(|w| references.contains(w))
 }
 
-fn opposes(words: &[&str], head: &str, subject: &str) -> bool {
-    if !words.contains(&subject) {
-        return false;
-    }
-    let deny = negative(head) || head == "do";
-    let negatives = words
-        .iter()
-        .filter(|w| negative(w) || matches!(**w, "not" | "without" | "avoiding"))
-        .count();
-    let affirmative = [
-        "make", "allow", "allowed", "want", "again", "fine", "ok", "okay", "restore", "required",
-    ];
-    match negatives {
-        0 => deny && words.iter().any(|w| action(w) || affirmative.contains(w)),
-        1 => !deny,
-        // Do not assume the intent of a double negative.
-        _ => true,
-    }
+#[derive(Default)]
+pub(super) struct Conflicts {
+    withdrawn: bool,
+    affirmed: HashSet<String>,
+    denied: HashSet<String>,
 }
 
-pub(super) fn conflicts(key: &str, text: &str) -> bool {
-    let mut words = key.split_whitespace();
-    let Some(head) = words.next() else {
-        return false;
-    };
-    // The first object word distinguishes “use bold again” from “use plain
-    // text” when checking a rule such as “no bold text”.
-    let Some(subject) =
-        words.find(|w| !action(w) && !matches!(*w, "not" | "using" | "the" | "a" | "it"))
-    else {
-        return false;
-    };
-    text.split_inclusive(['.', '!', '?', ';', ','])
-        .any(|clause| {
+impl Conflicts {
+    pub(super) fn record(&mut self, text: &str) {
+        if self.withdrawn {
+            return;
+        }
+        for clause in text.split_inclusive(['.', '!', '?', ';', ',']) {
             if clause.ends_with('?') {
-                return false;
+                continue;
             }
             let lower = clause.to_lowercase();
             let tokens: Vec<_> = lower
                 .split(|c: char| !c.is_alphanumeric() && !matches!(c, '\'' | '’' | '-'))
                 .filter(|s| !s.is_empty())
                 .collect();
-            tokens
-                .split(|w| matches!(*w, "but" | "and" | "however"))
-                .any(|part| withdrawn(part) || opposes(part, head, subject))
-        })
+            for words in tokens.split(|w| matches!(*w, "but" | "and" | "however")) {
+                if withdrawn(words) {
+                    self.withdrawn = true;
+                    return;
+                }
+                self.record_subjects(words);
+            }
+        }
+    }
+
+    fn record_subjects(&mut self, words: &[&str]) {
+        let negatives = words
+            .iter()
+            .filter(|w| negative(w) || matches!(**w, "not" | "without" | "avoiding"))
+            .count();
+        let affirmative = [
+            "make", "allow", "allowed", "want", "again", "fine", "ok", "okay", "restore",
+            "required",
+        ];
+        if negatives > 0 {
+            self.denied.extend(words.iter().map(|w| (*w).to_owned()));
+        }
+        // A double negative blocks both kinds of instruction.
+        if negatives > 1
+            || negatives == 0 && words.iter().any(|w| action(w) || affirmative.contains(w))
+        {
+            self.affirmed.extend(words.iter().map(|w| (*w).to_owned()));
+        }
+    }
+
+    pub(super) fn opposes(&self, key: &str) -> bool {
+        let mut words = key.split_whitespace();
+        let Some(head) = words.next() else {
+            return false;
+        };
+        // The first object word distinguishes “use bold again” from “use plain
+        // text” when checking a rule such as “no bold text”.
+        let Some(subject) =
+            words.find(|w| !action(w) && !matches!(*w, "not" | "using" | "the" | "a" | "it"))
+        else {
+            return false;
+        };
+        self.withdrawn
+            || if negative(head) || head == "do" {
+                self.affirmed.contains(subject)
+            } else {
+                self.denied.contains(subject)
+            }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn conflicts(key: &str, text: &str) -> bool {
+        let mut conflicts = Conflicts::default();
+        conflicts.record(text);
+        conflicts.opposes(key)
+    }
 
     #[test]
     fn keeps_one_original_quote_per_non_overlapping_instruction() {

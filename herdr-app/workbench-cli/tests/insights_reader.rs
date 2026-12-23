@@ -113,6 +113,77 @@ fn late_match_and_single_turn_copy_preserve_every_utf8_byte() {
 }
 
 #[test]
+fn copy_reads_large_utf8_chunks_bound_to_one_verified_prompt() {
+    const MIB: usize = 1024 * 1024;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let mut text = format!("needle {}🐦", "x".repeat(MIB - 8));
+    text.push_str(&"\x01".repeat(MIB));
+    text.push_str(&"z".repeat(8 * MIB - text.len()));
+    index(home, &text, "Project", "target");
+    let mut read = read_hit(home, "needle");
+    read["single"] = json!(true);
+    read["limit"] = json!(1);
+    read["byte"] = json!(0);
+    let ordinary = run(home, &read);
+    assert_eq!(ordinary["messages"][0]["end"], 65_536);
+    read["copy"] = json!(true);
+    for (field, bad) in [
+        ("single", json!(false)),
+        ("role", json!("assistant")),
+        ("anchor", json!("invalid")),
+        ("turn", json!("wrong")),
+    ] {
+        let mut invalid = read.clone();
+        invalid[field] = bad;
+        assert!(run(home, &invalid)["error"].is_string(), "{field}");
+    }
+    let mut copied = 0;
+    let mut calls = 0;
+    loop {
+        let part = run(home, &read);
+        calls += 1;
+        assert!(calls <= 9);
+        assert!(serde_json::to_vec(&part).unwrap().len() < 8 * MIB);
+        let message = &part["messages"][0];
+        assert_eq!(part["sessionRevision"], read["sessionRevision"]);
+        assert_eq!(message["turn"], read["turn"]);
+        assert_eq!(message["anchor"], read["anchor"]);
+        assert_eq!(message["start"], copied);
+        assert_eq!(message["total"], text.len());
+        let body = message["text"].as_str().unwrap();
+        assert!(!body.is_empty() && body.len() <= MIB);
+        assert!(text[copied..].starts_with(body));
+        copied += body.len();
+        assert_eq!(message["end"], copied);
+        if calls == 1 {
+            assert_eq!(copied, MIB - 1);
+            for (field, bad) in [
+                ("copy", json!(false)),
+                ("anchor", json!("invalid")),
+                ("sessionRevision", json!("stale")),
+                ("turn", json!("replaced")),
+            ] {
+                let mut invalid = read.clone();
+                invalid["cursor"] = part["next"].clone();
+                invalid[field] = bad;
+                assert!(run(home, &invalid)["error"].is_string(), "{field}");
+            }
+        }
+        if part["next"].is_null() {
+            break;
+        }
+        read["cursor"] = part["next"].clone();
+    }
+    assert_eq!(copied, text.len());
+    let mut invalid = read.clone();
+    invalid["cursor"] = ordinary["next"].clone();
+    assert!(run(home, &invalid)["error"].is_string());
+    index(home, "replacement", "Project", "target");
+    assert!(run(home, &read)["error"].is_string());
+}
+
+#[test]
 fn session_jumps_and_repeated_turns_keep_their_identity() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();

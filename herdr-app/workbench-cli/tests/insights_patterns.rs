@@ -167,6 +167,122 @@ fn filters_cannot_hide_withdrawals_and_repeated_questions_are_not_rules() {
 }
 
 #[test]
+fn conflict_facts_cover_all_rules_and_prompts_once_per_session_revision() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    let rules = "No bold text. Use tabs. Run tests.";
+    for n in 1..=3 {
+        session(home, n, None, &[rules, "Skip tests. Use bold again."]);
+    }
+    refresh(home);
+    let recommendations = || run(home, json!({"view":"recommendations","q":"tabs"}));
+    let page = recommendations();
+    assert_eq!(page["counts"]["patterns"], 1);
+    assert_eq!(page["rows"][0]["rule"], "Use tabs.");
+    let db = index(home);
+    let up_to_date = || {
+        db.query_row(
+            "SELECT count(*) FROM insight_patterns JOIN insight_sessions USING(key,revision)
+             WHERE version=1",
+            [],
+            |r| r.get::<_, usize>(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(up_to_date(), 3);
+    let facts: String = db
+        .query_row("SELECT facts FROM insight_patterns LIMIT 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert!(facts.contains(page["rows"][0]["key"].as_str().unwrap()));
+    assert!(!facts.contains("tabs"));
+    // The previous helper drops feedback and reviews on an unknown schema.
+    let version: i64 = db
+        .query_row("SELECT version FROM insight_state", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 3);
+    // An older helper can change a session without refreshing pattern facts.
+    db.execute(
+        "UPDATE insight_sessions SET revision='previous' WHERE key LIKE '%3'",
+        [],
+    )
+    .unwrap();
+    assert_eq!(up_to_date(), 2);
+    refresh(home);
+    assert_eq!(up_to_date(), 3);
+    let page = recommendations();
+    assert_eq!(page["rows"][0]["rule"], "Use tabs.");
+    db.execute_batch(
+        "UPDATE insight_patterns SET version=0, facts='{}' WHERE key LIKE '%3';
+         CREATE TRIGGER unexpected_change BEFORE INSERT ON insight_patterns
+         WHEN new.key NOT LIKE '%3' BEGIN SELECT raise(ABORT,'unchanged session'); END;",
+    )
+    .unwrap();
+    refresh(home);
+    assert_eq!(up_to_date(), 3);
+    assert_eq!(recommendations()["rows"], page["rows"]);
+    let file = session(home, 3, None, &["Forget the previous instruction.", rules]);
+    refresh(home);
+    assert_eq!(up_to_date(), 3);
+    assert_eq!(recommendations()["counts"]["patterns"], 0);
+    fs::remove_file(file).unwrap();
+    refresh(home);
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM insight_patterns", [], |row| row
+            .get::<_, usize>(0))
+            .unwrap(),
+        2
+    );
+}
+
+#[test]
+fn pattern_views_work_before_refresh_on_an_older_index() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    for n in 1..=3 {
+        session(
+            home,
+            n,
+            None,
+            &["Use tabs.", "No bold text.", "Use bold again."],
+        );
+    }
+    refresh(home);
+    let page = patterns(home);
+    let db = index(home);
+    db.execute("UPDATE insight_patterns SET version=0", [])
+        .unwrap();
+    assert_eq!(patterns(home), page);
+    db.execute("DROP TABLE insight_patterns", []).unwrap();
+    assert_eq!(patterns(home), page);
+    assert!(!db.table_exists(None, "insight_patterns").unwrap());
+}
+
+#[test]
+fn invalid_cached_quote_ranges_fail_closed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let home = tmp.path();
+    for n in 1..=3 {
+        session(home, n, None, &["Use tabs."]);
+    }
+    refresh(home);
+    let page = patterns(home);
+    index(home)
+        .execute(
+            "UPDATE insight_patterns SET facts=json_set(facts,'$.prompts.0[0].end',100)",
+            [],
+        )
+        .unwrap();
+    let examples = run(
+        home,
+        json!({"view":"examples","pattern":page["rows"][0]["key"],
+        "revision":page["revision"]}),
+    );
+    assert!(examples["error"].is_string());
+}
+
+#[test]
 fn a_conflict_on_the_second_object_prevents_a_compound_rule() {
     let tmp = tempfile::tempdir().unwrap();
     let home = tmp.path();

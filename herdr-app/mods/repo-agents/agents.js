@@ -16,7 +16,7 @@ import { RowFocus, RING } from "./focus.js";
 /** @import { Helper, Terminal } from "./live.js" */
 /** @import { Group, Item, Palette } from "./model.js" */
 /** @typedef {{ pinned: boolean, accepted: boolean, visible: boolean }} PinRequest */
-/** @typedef {{ s?: Status, status?: Status, at: number }} Change */
+/** @typedef {{ s?: Status, status?: Status, at: number, since?: number }} Change */
 
 export const groupedByCheckout = () => shared("agents.sort") === "grouped";
 
@@ -58,17 +58,45 @@ const rowId = (address, parent) => parent ? `helper-${parent}-${address}` : `age
 /** @param {boolean} open */
 const chevron = (open) => svg(`mods/workspace-chrome/chevron-${open ? "down" : "right"}.svg`).size(11).flex_none();
 
-// Agent address -> helpers folded (true) or shown (false), as the person last chose. Read fresh
-// each time: several copies of this mod share the store, and none may write over another's click.
-/** @returns {Record<string, boolean>} */
-function helperChoices() {
+/** @param {string} key */
+function storedObject(key) {
+  const raw = localStorage.getItem(key);
+  if (!raw) return {};
   try {
-    const value = JSON.parse(localStorage.getItem("helpers.folded") ?? "{}");
+    const value = JSON.parse(raw);
     return value && typeof value === "object" && !Array.isArray(value) ? value : {};
   } catch { return {}; }
 }
+
+// Agent address -> helpers folded (true) or shown (false), as the person last chose. Read fresh
+// each time: several copies of this mod share the store, and none may write over another's click.
+/** @returns {Record<string, boolean>} */
+const helperChoices = () => storedObject("helpers.folded");
 /** @param {Record<string, boolean>} choices */
 const saveHelperChoices = choices => localStorage.setItem("helpers.folded", JSON.stringify(choices));
+
+const CHANGE_PREFIX = "agents.changed.";
+const RETENTION = 30 * 86400000;
+
+/** @param {string} address @returns {Change | null} */
+function savedChange(address) {
+  const entry = storedObject(CHANGE_PREFIX + address);
+  return Number.isFinite(entry.at) ? entry : null;
+}
+
+// Split the old record once. A restart partway through must keep newer writes.
+/** @param {boolean} persist @returns {Map<string, Change>} */
+function loadChanges(persist) {
+  /** @type {Record<string, Change>} */
+  const old = storedObject("agents.changed");
+  const entries = Object.entries(old).filter(([, entry]) => Number.isFinite(entry?.at));
+  if (!persist) return new Map(entries);
+  for (const [address, entry] of entries) {
+    if (!savedChange(address)) localStorage.setItem(CHANGE_PREFIX + address, JSON.stringify(entry));
+  }
+  if (entries.length) localStorage.removeItem("agents.changed");
+  return new Map();
+}
 
 export class AgentList {
   /** @param {Context} cx @param {boolean} persist */
@@ -86,12 +114,8 @@ export class AgentList {
     this.focus = new RowFocus();
     /** @type {Map<string, string>} */
     this.agentRows = new Map();
-    try {
-      /** @type {Record<string, Change>} */
-      this.changed = JSON.parse(localStorage.getItem("agents.changed") ?? "{}");
-    }
-    catch { this.changed = {}; }
-    if (!this.changed || typeof this.changed !== "object" || Array.isArray(this.changed)) this.changed = {};
+    this.changed = loadChanges(persist);
+    this.nextExpiry = 0;
 
     if (persist) cx.timer.every(30000, cx => { if (window()?.visible && agents().length) cx.notify(); });
   }
@@ -191,24 +215,55 @@ export class AgentList {
     let dirty = false;
     for (const a of list) {
       const status = a.status === "done" ? "idle" : a.status;
-      const previous = this.changed[a.address];
-      if ((previous?.s ?? previous?.status) === status) continue;
-      this.changed[a.address] = { s: status, at: now };
+      const previous = this.changed.get(a.address);
+      if ((previous?.s ?? previous?.status) === status && previous?.since === a.since) continue;
+      // Another window may already have timed this transition, or seen a
+      // later report from the same terminal while this window was hidden.
+      const current = savedChange(a.address);
+      const unchanged = (current?.s ?? current?.status) === status;
+      if (current && (current.at > now || (unchanged && (a.since == null || a.since === current.since)) ||
+        (a.since != null && current.since != null && a.since < current.since))) {
+        this.changed.set(a.address, current);
+        continue;
+      }
+      // Done and idle share priority. Keep the first change time, but
+      // remember the newest report so a delayed window cannot undo it.
+      const entry = { s: status, at: unchanged ? current.at : now, since: a.since };
+      if (this.persist) localStorage.setItem(CHANGE_PREFIX + a.address, JSON.stringify(entry));
+      this.changed.set(a.address, entry);
       dirty = true;
     }
-    if (!dirty) return;
+    if (!dirty || !this.persist) return;
     const addresses = new Set(list.map(a => a.address));
-    for (const [address, entry] of Object.entries(this.changed)) {
-      if (!addresses.has(address) && now - entry.at > 30 * 86400000) {
-        delete this.changed[address];
-      }
+    for (const [address, entry] of this.changed) {
+      if (addresses.has(address)) continue;
+      this.changed.delete(address);
+      this.nextExpiry = Math.min(this.nextExpiry, entry.at + RETENTION);
     }
-    // A fold outlives its agent only as long as the agent's age record does.
-    if (!this.persist) return;
+    if (now <= this.nextExpiry) return;
+    return this.expire(addresses, now);
+  }
+
+  // Only scan history when an absent agent could be due. Recheck the shared
+  // store before dropping its fold, even if this window has never seen it.
+  /** @param {Set<string>} addresses @param {number} now */
+  expire(addresses, now) {
+    this.nextExpiry = now + RETENTION;
+    const expired = [];
+    const count = localStorage.length;
+    for (let i = 0; i < count; i++) {
+      const key = localStorage.key(i);
+      if (!key?.startsWith(CHANGE_PREFIX)) continue;
+      const address = key.slice(CHANGE_PREFIX.length);
+      if (addresses.has(address)) continue;
+      const entry = savedChange(address);
+      if (!entry || now > entry.at + RETENTION) expired.push(key);
+      else this.nextExpiry = Math.min(this.nextExpiry, entry.at + RETENTION);
+    }
+    for (const key of expired) localStorage.removeItem(key);
     const choices = helperChoices();
-    const stale = Object.keys(choices).filter(a => !addresses.has(a) && !(a in this.changed));
+    const stale = Object.keys(choices).filter(a => !addresses.has(a) && !savedChange(a));
     if (stale.length) { for (const a of stale) delete choices[a]; saveHelperChoices(choices); }
-    localStorage.setItem("agents.changed", JSON.stringify(this.changed));
     return choices;
   }
 
@@ -319,7 +374,7 @@ export class AgentList {
     let choices = this.track(list, now);
     const byPriority = !groupedByCheckout();
     if (byPriority) top.sort((a, b) => urgency(b.state) - urgency(a.state)
-      || this.changed[b.agent.address].at - this.changed[a.agent.address].at
+      || this.changed.get(b.agent.address).at - this.changed.get(a.agent.address).at
       || b.agent.seq - a.agent.seq);
     const pinned = top.filter(item => item.agent.pinned);
     const rest = top.filter(item => !item.agent.pinned);

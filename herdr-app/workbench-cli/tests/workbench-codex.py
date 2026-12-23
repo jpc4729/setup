@@ -87,6 +87,21 @@ def fake_server():
         if mode == "legacy":
             page(listing_request(), [thread(UNTITLED, path=None)])
         return
+    if mode == "batch":
+        page(
+            listing,
+            [thread(WRITER, updatedAt=101), *[thread(n) for n in range(100, 70, -1)]],
+            "older",
+        )
+        page(
+            listing_request(useStateDbOnly=True, cursor="older"),
+            [
+                thread(70),
+                thread(69, cwd=checkout / "pkg/mod"),
+                thread(68, cwd=repo / "other"),
+            ],
+        )
+        return
     if mode == "repair":
         rollout = Path.home() / "rollout.jsonl"
         rollout.touch()
@@ -100,7 +115,10 @@ def fake_server():
         listing = listing_request()
         page(
             listing,
-            [thread(UNTITLED, name="Duplicate"), thread(51, cwd=repo, name="Repo root")],
+            [
+                thread(UNTITLED, name="Duplicate"),
+                thread(51, cwd=repo, name="Repo root"),
+            ],
         )
         return
 
@@ -153,7 +171,9 @@ def fake_server():
         [
             thread(900, cwd=repo / "a b-prefix", name="Other checkout"),
             thread(905, cwd=checkout / "missing", name="Missing"),
-            thread(906, cwd=checkout / "redirect", name="Redirected to a sibling checkout"),
+            thread(
+                906, cwd=checkout / "redirect", name="Redirected to a sibling checkout"
+            ),
             thread(907, cwd=repo / "linked", name="Replaced checkout"),
             thread(901, cwd=checkout / "../a b-prefix", name="Outside"),
             thread(899, cwd=checkout / "not-a-directory", name="File"),
@@ -251,7 +271,8 @@ def main():
         expected = first_page + untitled + older
 
         assert run("busy") == "".join(
-            f"{thread_id(i)}\t{checkout}\t{i}\tCodex session\n" for i in range(30, 0, -1)
+            f"{thread_id(i)}\t{checkout}\t{i}\tCodex session\n"
+            for i in range(30, 0, -1)
         )
         assert run("legacy") == untitled
         assert run("repair") == f"{thread_id(51)}\t{repo}\t51\tRepo root\n" + untitled
@@ -269,6 +290,17 @@ def main():
                 value = "" if codex_home.name == ".codex" else codex_home
                 found = run("pages", codex_home=value)
                 assert found == expected, (found, expected)
+                batch = run(
+                    "batch", dirs=["--exact", checkout, other], codex_home=value
+                )
+                assert (
+                    batch
+                    == "".join(
+                        f"{thread_id(n)}\t{checkout}\t{n}\tCodex session\n"
+                        for n in range(100, 70, -1)
+                    )
+                    + f"{thread_id(68)}\t{other}\t68\tCodex session\n"
+                ), batch
             assert stale.read_text() == "untouched"
             assert {path.name for path in locks.iterdir()} == {
                 f"{thread_id(number)}.lock" for number in (FIRST, UNTITLED, WRITER)

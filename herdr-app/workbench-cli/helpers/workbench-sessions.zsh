@@ -1,3 +1,25 @@
+# Match the Rust CLI's inherited_account, including aliases and removed homes.
+_workbench_inherited_account() {
+  [[ ${1:a:h} == "$HOME" && ${1:a:t} == .codex-?* ]] && return 0
+  local h
+  for h in $HOME/.codex-?*(N); do
+    [[ $1 -ef $h ]] && return 0
+  done
+  return 1
+}
+
+# Herdr asks for several exact folders without going through the Rust CLI.
+_workbench_sessions_batch() {
+  emulate -L zsh
+  local -a folders=("${(@uM)@:#/*}")
+  (( $#folders )) || return 0
+  local WORKBENCH_STANDALONE=1
+  if [[ -n $CODEX_HOME ]] && _workbench_inherited_account "$CODEX_HOME"; then
+    local -x CODEX_HOME=$HOME/.codex
+  fi
+  _workbench_rows "$folders[1]" sessions "" "" "${folders[@]}"
+}
+
 # Records for workbench, after the folder, the layout, the extra branch data and a
 # config home that is not ~/.claude or ~/.claude-<name>, or an empty arg: kind,
 # target, empty display text, folder, account, then the fields that _workbench_trow
@@ -101,12 +123,9 @@ _workbench_snapshot() {
   [[ $layout == sessions ]] && layout=here
   local -i i fd
   shift 4
-  # The layout here, of workbench --here, has only the saved sessions of the folder src
-  # itself, which can be anywhere, and no live pane: it runs without herdr.
-  local within=${(b)src}/'*'
-  [[ $layout == here ]] && within=${(b)src}
   local -A folder entry custom ai asked worker checkouts used rank heads notes dot brand
-  local -a sessions files picked recent running records bodies kids f g mtime parts order
+  local -a sessions files picked recent records bodies kids f g mtime parts order
+  local -A running
   [[ $layout == repos ]] || _workbench_dots
   if [[ $layout != here ]] && (( ${+commands[jq]} )); then
     sessions=(${(f)"$(_workbench_live "$src")"})
@@ -118,10 +137,17 @@ _workbench_snapshot() {
     records=($HOME/.claude(|-*)/sessions/*.json(N))
     [[ -n $home ]] && records+=($home/sessions/*.json(N))
     for r in $records; do bodies+=("$(<$r)"); done 2>/dev/null
-    (( $#bodies )) &&
-      for r in ${(f)"$(print -rN -- $bodies | jq -Rsr 'split("\u0000")[] | (fromjson | "\(.pid) \(.sessionId)")?' 2>/dev/null)"}; do
-        [[ ${r%% *} == <1-> ]] && kill -0 ${r%% *} 2>/dev/null && running+=(${r#* })
+    # The same transcript can exist in two profiles. Keep each record's
+    # position, including empty or partial files, to recover its config home.
+    if (( $#bodies )); then
+      for r in ${(f)"$(print -rN -- "${bodies[@]}" | jq -Rsr '
+        split("\u0000") | to_entries[] | .key as $i | .value |
+        (fromjson | select(.sessionId | type == "string") | [$i+1, .pid, .sessionId] | @tsv)?
+      ' 2>/dev/null)"}; do
+        f=("${(@ps:\t:)r}")
+        [[ $f[2] == <1-> ]] && kill -0 $f[2] 2>/dev/null && running[${records[$f[1]]:h:h}/$f[3]]=1
       done
+    fi
   fi
   # The 30 latest sessions over all config homes that do not run, as the /resume
   # picker lists them: no claude -p or SDK session, none without a prompt. The
@@ -131,10 +157,19 @@ _workbench_snapshot() {
   # loop over thousands of matches is slower than the rg. Claude Code names the
   # folder of a project for its path with - for each character outside a-z, A-Z
   # and 0-9, where [:alnum:] would keep a letter such as é.
-  local slug=${src//[^a-zA-Z0-9]/-} projects
-  # The projects of each folder under src, or of src alone for here.
-  projects=$slug-'*'
-  [[ $layout == here ]] && projects=$slug
+  local projects=${src//[^a-zA-Z0-9]/-}-'*'
+  local -i scopes=1
+  local -A pending candidates shown
+  if [[ $layout == here ]]; then
+    # The project slug can collide. Match each header against the exact paths
+    # and count candidates and titles separately for each requested folder.
+    for d; do
+      checkouts[$d]=${d//[^a-zA-Z0-9]/-}
+      (( ++pending[$checkouts[$d]] ))
+    done
+    projects="(${(kj:|:)pending})"
+    scopes=$#checkouts
+  fi
   files=($HOME/.claude(|-*)/projects/${~projects}/*.jsonl(N.om))
   # A glob sorts only its own files, so sort again with those of the other home.
   if [[ -n $home ]]; then
@@ -152,7 +187,16 @@ _workbench_snapshot() {
   local -i candidate_limit=60 session_limit=30 batch_size=128
   [[ $layout == here ]] && batch_size=$candidate_limit
   for (( i = 1; i <= $#files; i += batch_size )); do
-    batch=($files[i,i+batch_size-1])
+    if (( scopes > 1 )); then
+      # A quiet folder must not cause a full scan of a busy project's history.
+      batch=()
+      for t in $files[i,i+batch_size-1]; do
+        (( pending[${t:h:t}] )) && batch+=($t)
+      done
+      (( $#batch )) || continue
+    else
+      batch=($files[i,i+batch_size-1])
+    fi
     escaped=()
     for r in ${(f)"$(rg -m3 $matches '"(cwd|entrypoint)":'$json_string $batch |
       awk -F '\t' '{ k = $1 FS substr($2, 2, 3) } !(k in seen) { seen[k]; print }')"}; do
@@ -174,12 +218,25 @@ _workbench_snapshot() {
     fi
     [[ $layout == repos ]] && continue
     for t in $batch; do
-      (( $#picked < candidate_limit )) || break
-      (( ${running[(Ie)${t:t:r}]} )) && continue
-      [[ $entry[$t] != sdk* && $folder[$t] == ${~within} && -d $folder[$t] ]] && picked+=($t)
+      (( $#picked < candidate_limit * scopes )) || break
+      [[ -n $running[${t:h:h:h}/${t:t:r}] ]] && continue
+      d=$folder[$t]
+      [[ $entry[$t] != sdk* && -n $d ]] || continue
+      if [[ $layout == here ]]; then
+        [[ $checkouts[$d] == "${t:h:t}" ]] && (( ${candidates[$d]:-0} < candidate_limit )) || continue
+      else
+        [[ $d == "$src"/* ]] || continue
+      fi
+      [[ -d $d ]] || continue
+      if [[ $layout == here ]]; then
+        # Expand the value before arithmetic. A folder may contain a literal ].
+        candidates[$d]=$(( ${candidates[$d]:-0} + 1 ))
+        (( ${candidates[$d]} == candidate_limit )) && (( --pending[${t:h:t}] ))
+      fi
+      picked+=($t)
     done
     # Only layouts that rank checkouts need headers past the candidate limit.
-    [[ $layout == here && $#picked == $candidate_limit ]] && break
+    [[ $layout == here ]] && (( $#picked == candidate_limit * scopes )) && break
   done
   if [[ $layout != here ]]; then
     # The transcripts already descend by mtime, so stat only the newest
@@ -200,11 +257,17 @@ _workbench_snapshot() {
   # Titles can be anywhere in a large transcript. Read the first 30, then
   # small batches only if a file vanished or lacked a title and prompt.
   local -i need
-  while (( $#picked && $#recent < session_limit )); do
-    need=$(( session_limit - $#recent ))
+  while (( $#picked && $#recent < session_limit * scopes )); do
+    need=$(( session_limit * scopes - $#recent ))
+    (( need > session_limit )) && need=$session_limit
     (( need < 8 )) && need=8
-    batch=($picked[1,need])
-    shift $#batch picked
+    (( need > $#picked )) && need=$#picked
+    batch=()
+    for t in $picked[1,need]; do
+      (( scopes == 1 || ${shown[$folder[$t]]:-0} < session_limit )) && batch+=($t)
+    done
+    shift $need picked
+    (( $#batch )) || continue
     # Decode only the last value of each field. Keep each title in one TSV cell.
     rg $matches '"(customTitle|aiTitle|lastPrompt)":'$json_string $batch |
       awk -F '\t' '{ last[$1 FS substr($2, 2, 3)] = $0 } END { for (k in last) print last[k] }' |
@@ -227,13 +290,15 @@ _workbench_snapshot() {
       worker[$t]=1
     done
     for t in $batch; do
-      (( $#recent < session_limit )) || break
+      (( $#recent < session_limit * scopes )) || break
+      (( scopes == 1 || ${shown[$folder[$t]]:-0} < session_limit )) || continue
       title=${custom[$t]:-${ai[$t]:-$asked[$t]}}
       [[ -n $title ]] || continue
       [[ -n $worker[$t] ]] && title="worker: $title"
       _workbench_acct ${t%/projects/*}
       acct=$REPLY
       zstat -A mtime +mtime -- $t 2>/dev/null || continue
+      (( scopes > 1 )) && shown[$folder[$t]]=$(( ${shown[$folder[$t]]:-0} + 1 ))
       recent+=("$mtime[1] r"$'\t'"$t"$'\t'"$folder[$t]"$'\t'"$acct"$'\t'"$title")
     done
   done
@@ -263,8 +328,9 @@ _workbench_snapshot() {
           heads[$d]=$(git --no-optional-locks -C "$d" rev-parse --show-toplevel 2>/dev/null)
         fi
         [[ $kind == a && -z $heads[$d] ]] && continue
+        # In exact mode the readers already apply the limit per folder.
+        (( ++i <= session_limit )) || break
       fi
-      (( ++i <= session_limit )) || break
       [[ $layout == repos ]] || recent+=("$f[3] $kind"$'\t'"$f[1]"$'\t'"$f[2]"$'\t'"$acct"$'\t'"$f[4]")
       [[ $layout == here ]] && continue
       if [[ -n $checkouts[$d] ]] && (( ! ${+used[$d]} || f[3] > used[$d] )); then

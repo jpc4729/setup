@@ -33,6 +33,7 @@ export function canAnalyze(hit) {
 }
 
 const PAGE = 30;
+const EDIT_DELAY = 120;
 /** @param {Hit} hit */
 const rank = (hit) => hit.nameMatch || hit.role === "name" ? 0 : hit.role === "user" ? 1 : 2;
 const totals = () => ({ all: 0, running: 0, blocked: 0, completed: 0 });
@@ -172,6 +173,9 @@ function source(machine, layout) {
 /** @typedef {ReturnType<typeof source>} Source */
 
 export class SessionSearch {
+  /** @type {symbol} */
+  pending = null;
+
   constructor() {
     /** @type {Map<string, Source>} */
     this.sources = new Map();
@@ -189,6 +193,7 @@ export class SessionSearch {
 
   close() {
     this.active = false;
+    this.pending = null;
     this.detail = null;
     this.selected = "";
     this.sources.clear();
@@ -211,31 +216,45 @@ export class SessionSearch {
 
   /** @param {Context} cx @param {string} query @param {Status} [status] @param {string} [sort] */
   update(cx, query, status = this.status, sort = this.sort) {
-    if (!this.active) return this.open(cx, query, status, sort);
-    if (query === this.query && status === this.status && sort === this.sort) return;
+    if (!this.active && checking()) return;
+    if (this.active && query === this.query && status === this.status && sort === this.sort) return;
     if (query !== this.query || status !== this.status) this.selected = "";
+    const editing = !this.active || status === this.status && sort === this.sort;
+    this.active = true;
     this.query = query;
     this.status = status;
     this.sort = sort;
     this.limit = PAGE;
     for (const s of this.sources.values()) {
+      s.request = null;
+      s.error = "";
       s.rows = [];
       s.more = false;
       s.counts = totals();
       s.warnings = [];
-      if (s.layout === "ready") this.fetch(cx, s);
     }
+    if (!editing) return this.sync(cx, "query");
+    // Retire old rows and replies now. Only the latest edit starts helpers,
+    // without waiting for a previous request or a slow machine to finish.
+    const pending = this.pending = Symbol();
     this.merge();
+    cx.spawn(async (cx) => {
+      await cx.sleep(EDIT_DELAY);
+      if (this.pending !== pending) return;
+      this.sync(cx, "query");
+      cx.notify();
+    });
   }
 
   // Safe in render. A machine going offline invalidates outstanding replies
   // but keeps its last matching page and the selection until it reconnects.
-  /** @param {Context} cx */
-  sync(cx) {
-    if (!this.active || this.detail) return;
+  /** @param {Context} cx @param {"query" | "retry"} [action] */
+  sync(cx, action) {
+    if (!this.active || this.detail || (this.pending && !action)) return;
+    this.pending = null;
     const groups = liveByMachine();
     const gone = new Set(this.sources.keys());
-    let changed = false;
+    let changed = Boolean(action);
     for (const { name, layout } of machines()) {
       const machine = name ?? "", live = groups.get(machine) ?? [];
       gone.delete(machine);
@@ -244,13 +263,13 @@ export class SessionSearch {
       if (moved) {
         s = { ...(s ?? source(machine, layout)), layout, request: null, refreshing: false };
         this.sources.set(machine, s);
-      } else if (layout !== "ready" || JSON.stringify(live) === JSON.stringify(s.live)
-        || (s.request && statusKey(live) === statusKey(s.live))) continue;
+      } else if (!action && (layout !== "ready" || JSON.stringify(live) === JSON.stringify(s.live)
+        || (s.request && statusKey(live) === statusKey(s.live)))) continue;
       changed = true;
       if (layout !== "ready") continue;
       s.live = live;
       this.fetch(cx, s);
-      if (moved) this.refresh(cx, s);
+      if (moved || action === "retry") this.refresh(cx, s);
     }
     for (const machine of gone) this.sources.delete(machine);
     if (changed || gone.size) this.merge();
@@ -286,6 +305,7 @@ export class SessionSearch {
 
   /** @param {Context} cx @param {Source} s @param {boolean} [append] */
   fetch(cx, s, append = false) {
+    if (this.pending) return;
     const token = s.request = Symbol();
     const current = () => this.sources.get(s.machine) === s && s.request === token;
     const params = { op: "query", q: this.query, sort: this.sort, state: this.status === "all" ? undefined : this.status, live: s.live };
@@ -326,7 +346,7 @@ export class SessionSearch {
 
   merge() {
     const sources = [...this.sources.values()];
-    this.loading = sources.some((s) => s.request);
+    this.loading = !!this.pending || sources.some((s) => s.request);
     this.refreshing = sources.some((s) => s.refreshing || s.layout === "loading");
     this.warnings = sources.flatMap((s) => {
       const notes = s.layout === "unavailable" ? ["Machine offline."] : [...s.updates, ...s.warnings, s.error];
@@ -354,12 +374,7 @@ export class SessionSearch {
   /** @param {Context} cx */
   retry(cx) {
     if (this.detail) return this.read(cx, this.detail.hit, this.detail.prompts, this.detail.cursor);
-    for (const s of this.sources.values()) {
-      if (s.layout !== "ready") continue;
-      this.fetch(cx, s);
-      this.refresh(cx, s);
-    }
-    this.merge();
+    this.sync(cx, "retry");
   }
 
   /** @param {Context} cx @param {Hit} hit @param {boolean} [prompts] @param {Cursor} [cursor] */

@@ -141,6 +141,7 @@ if [[ $ZSH_EVAL_CONTEXT == toplevel ]]; then
     accounts) _workbench_list_accounts "$2" ;;
     repos) _workbench_list_repos repos ;;
     sessions) _workbench_rows "$PWD" sessions "" "${(M)2:#/*}" "$PWD" < /dev/null ;;
+    sessions-batch) shift; _workbench_sessions_batch "$@" < /dev/null ;;
     copy) _workbench_copy "$2" "$3" ;;
     prepare) shift; _workbench_feed "$@" ;;
     cleanup) _workbench_stop "$2" ;;

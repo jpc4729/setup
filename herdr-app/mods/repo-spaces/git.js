@@ -1,6 +1,7 @@
 // Coordinate Git operations and confirmation dialogs across copies of the sidebar.
 // All mutations, including worktree removal and finish, share these locks.
-import { spaces, panes, exec, notify, closeOverlay, home, checking, window, shared, setShared, watchFolder } from "herdr";
+import { spaces, panes, exec, notify, closeOverlay, home, checking, window, layout, shared, setShared, watchFolder } from "herdr";
+import { findNode } from "./layout.js";
 import { reviewFinish, runFinish } from "./finish.js";
 import { openPr, prTarget, refreshPrs } from "./prs.js";
 import { liveAgents, placeAt, shownPlace } from "./model.js";
@@ -178,10 +179,17 @@ export class GitEngine {
     this.done = done;
     this.openStart = openStart;
     this.showOverlay = showOverlay;
-    this.staleAt = Infinity; // when a shown checkout's git is due again
+    /** @type {Set<string>} */
+    this.shown = new Set();
+    /** @type {import("gpui-kit").Task} */
+    this.refreshTimer = null;
     /** @type {Map<string, Git>} */
     this.git = new Map(); // each local place's path to its gitState with `common`, its repo's git folder; null for no repo
-    this.reads = new GitReads(this.readGit.bind(this));
+    this.reads = new GitReads(async (path, scan, kind, cx) => {
+      const before = this.rowState(path);
+      await this.readGit(path, scan, kind, cx);
+      return before !== this.rowState(path);
+    });
     /** @type {PrCache} */
     this.prs = new Map(); // GitHub repo to its latest list of open PRs
     /** @type {Map<string, FolderWatch>} */
@@ -234,31 +242,50 @@ export class GitEngine {
     this.pending = null;
     this.confirmations.clear();
     this.notifications.clear();
+    this.refreshTimer?.cancel();
     this.reads.close();
+    this.prs.clear();
     this.config.clear();
     for (const watch of this.watching.values()) watch.cancel();
     this.watching.clear();
   }
 
-  // Forget closed checkouts and stop watching repos without a shown checkout.
+  // Invalidate closed paths immediately. cx.spawn runs up to the first await
+  // inline, so even the initial batch must start after the frame.
   /** @param {string[]} paths @param {Context} cx */
-  refreshDue(paths, cx) {
-    this.staleAt = Infinity;
-    if (checking()) return;
+  show(paths, cx) {
+    if (checking() || this.reads.closed) return;
     const shown = new Set(paths);
+    if (shown.size === this.shown.size && paths.every((path) => this.shown.has(path))) return;
+    this.shown = shown;
+    this.reads.retain(shown);
     for (const path of this.git.keys()) if (!shown.has(path)) this.git.delete(path);
+    for (const path of this.config.keys()) if (!shown.has(path)) this.config.delete(path);
+    for (const path of this.configKnown.keys()) if (!shown.has(path)) this.configKnown.delete(path);
+    for (const path of this.failed.keys()) if (!shown.has(path)) this.failed.delete(path);
+    this.refreshTimer ??= cx.timer.after(0, (cx) => {
+      this.refreshTimer = null;
+      this.refreshDue(cx);
+    });
+  }
+
+  /** @param {Context} cx */
+  refreshDue(cx) {
+    this.refreshTimer?.cancel();
+    this.refreshTimer = null;
+    if (this.reads.closed || checking()) return;
     const repos = new Set([...this.git.values()].filter(Boolean).map((g) => g.common));
     for (const [common, pending] of this.watching) if (!repos.has(common)) {
       this.watching.delete(common);
       pending.cancel();
     }
     for (const common of this.fetched.keys()) if (!repos.has(common)) this.fetched.delete(common);
-    for (const path of this.config.keys()) if (!shown.has(path)) this.config.delete(path);
-    for (const path of this.configKnown.keys()) if (!shown.has(path)) this.configKnown.delete(path);
-    for (const path of this.failed.keys()) if (!shown.has(path)) this.failed.delete(path);
     const { active, visible } = window();
-    const front = active && visible;
-    this.staleAt = Math.min(this.reads.due(shown, front, cx), refreshPrs(this.prs, this.git, front, cx));
+    // A hidden column keeps its timers but no longer renders fresh paths.
+    if (!visible || (this.shown.size && findNode(layout(), "sidebar")?.hidden)) return;
+    this.reads.due(this.shown, active, cx);
+    refreshPrs(this.prs, this.git, active, cx);
+    this.followConfigChange(cx);
   }
 
   // Only a consecutive repo stamp can narrow a refresh. A global write,
@@ -287,6 +314,12 @@ export class GitEngine {
   /** @param {string[]} paths @param {Context} cx */
   refreshGit(paths, cx) {
     this.reads.queue(paths, "explicit", cx);
+  }
+
+  // Compare the row and menu data, excluding timestamps used for scheduling.
+  /** @param {string} path */
+  rowState(path) {
+    return JSON.stringify({ git: this.git.get(path), config: this.configKnown.get(path), failure: this.failed.get(path) });
   }
 
   // One place's branch, upstream and counts, from local refs only, with
@@ -431,7 +464,9 @@ export class GitEngine {
     } else if (!auto) {
       notify({ title: doneToast("fetch", label), level: "success" });
     }
-    this.refreshRepo(common, cx, path);
+    // Only a user action should bypass the scan limit and slow-status delay.
+    if (auto) this.reads.queue(this.checkoutsOf(common), "scan", cx);
+    else this.refreshRepo(common, cx, path);
     cx.notify();
   }
 
@@ -752,6 +787,7 @@ export class GitEngine {
   // then ahead.
   /** @param {string} op @param {string} path @param {Git} git @param {Config} config @param {Facts} facts @param {string} label @param {Context} cx */
   async perform(op, path, git, config, facts, label, cx) {
+    const scan = this.reads.scans.get(path);
     const common = git.common;
     const network = op === "pull" || op === "push" || op === "sync";
     const stashes = op === "stash" || op === "pop";
@@ -796,13 +832,13 @@ export class GitEngine {
       if (stashes) this.stashing.delete(common);
     }
     if (r.code === 0) {
-      this.failed.delete(path);
+      if (this.reads.scans.get(path) === scan) this.failed.delete(path);
       const text = doneToast(op, label, { pulled, pushed });
       if (text) notify({ title: text, level: "success" });
     } else {
       const error = gitError(r, step);
       // A read of the checkout after this one drops it once the checkout changed.
-      this.failed.set(path, { op: step, error, at: Date.now() });
+      if (this.shown.has(path) && this.reads.scans.get(path) === scan) this.failed.set(path, { op: step, error, at: Date.now() });
       this.noteFailure(path, common);
       this.toastFailure(step.startsWith("abort") ? "abort" : step, label, error);
     }

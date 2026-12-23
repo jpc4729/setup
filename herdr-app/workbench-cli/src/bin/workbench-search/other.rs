@@ -15,7 +15,7 @@ use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-type Messages = Vec<(String, String)>;
+pub(super) type Messages = Vec<(String, String)>;
 
 fn unlinked(home: &Path, path: &Path) -> bool {
     path.ancestors()
@@ -214,15 +214,23 @@ fn folders(home: &Path, path: &Path) -> Result<Vec<PathBuf>> {
 
 // The export cache is per session, but a project log can contain many
 // sessions. Cache each input separately and drop files absent on refresh.
+enum InputMode {
+    Snapshot,
+    Refresh,
+}
+
 struct Inputs<'a> {
     db: Option<&'a Connection>,
     stale: HashSet<String>,
+    mode: InputMode,
 }
 
 impl<'a> Inputs<'a> {
-    fn new(db: Option<&'a Connection>) -> Result<Self> {
+    fn new(db: Option<&'a Connection>, mode: InputMode) -> Result<Self> {
         let mut stale = HashSet::new();
-        if let Some(db) = db {
+        if let Some(db) = db
+            && matches!(mode, InputMode::Refresh)
+        {
             db.execute_batch(
                 "CREATE TABLE IF NOT EXISTS grok_inputs (
                 path TEXT PRIMARY KEY, mark TEXT NOT NULL, data BLOB NOT NULL)",
@@ -232,7 +240,7 @@ impl<'a> Inputs<'a> {
                 stale.insert(path?);
             }
         }
-        Ok(Self { db, stale })
+        Ok(Self { db, stale, mode })
     }
 
     fn read<T: Serialize + DeserializeOwned>(
@@ -247,7 +255,7 @@ impl<'a> Inputs<'a> {
         };
         let path = path.to_str().context("path")?;
         let mark = index::stamp(&file.metadata()?);
-        if self.stale.contains(path)
+        if (matches!(self.mode, InputMode::Snapshot) || self.stale.contains(path))
             && let Some(bytes) = db
                 .prepare_cached("SELECT data FROM grok_inputs WHERE path=? AND mark=?")?
                 .query_row(params![path, mark], |row| row.get::<_, Vec<u8>>(0))
@@ -258,6 +266,9 @@ impl<'a> Inputs<'a> {
             return Ok((value, false));
         }
         let value = parse(file)?;
+        if matches!(self.mode, InputMode::Snapshot) {
+            return Ok((value, false));
+        }
         // A project log can be replaced with identical prompts. Appending
         // to the same file must not invalidate every other session in it.
         let replaced = self.stale.contains(path)
@@ -273,7 +284,9 @@ impl<'a> Inputs<'a> {
     }
 
     fn prune(self) -> Result<()> {
-        if let Some(db) = self.db {
+        if let Some(db) = self.db
+            && matches!(self.mode, InputMode::Refresh)
+        {
             let mut remove = db.prepare("DELETE FROM grok_inputs WHERE path=?")?;
             for path in self.stale {
                 remove.execute([path])?;
@@ -427,11 +440,12 @@ fn report_unread_projects(
 fn grok(
     home: &Path,
     db: Option<&Connection>,
+    mode: InputMode,
     out: &mut Vec<Source>,
     report: &mut index::Report,
 ) -> Result<()> {
     let state = home.join(".grok");
-    let mut inputs = Inputs::new(db)?;
+    let mut inputs = Inputs::new(db, mode)?;
     if !state.try_exists()? {
         return inputs.prune();
     }
@@ -510,6 +524,19 @@ fn grok(
     inputs.prune()
 }
 
+pub(super) fn export_candidates(
+    home: &Path,
+    db: Option<&Connection>,
+    report: &mut index::Report,
+) -> Vec<Source> {
+    let mut out = Vec::new();
+    if grok_binary().is_some() && grok(home, db, InputMode::Snapshot, &mut out, report).is_err() {
+        // The final scan reports unavailable sources and preserves stale results.
+        out.clear();
+    }
+    out
+}
+
 pub(crate) fn sources(
     home: &Path,
     tool: Option<&str>,
@@ -523,7 +550,9 @@ pub(crate) fn sources(
             "Some agy history is unavailable.".to_owned(),
         );
     }
-    if matches!(tool, None | Some("grok")) && grok(home, db, &mut out, report).is_err() {
+    if matches!(tool, None | Some("grok"))
+        && grok(home, db, InputMode::Refresh, &mut out, report).is_err()
+    {
         report.unread(
             "grok:".to_owned(),
             "Some Grok history is unavailable.".to_owned(),
@@ -668,22 +697,27 @@ pub(super) fn merge_prompts(part: &mut history::Part, prompts: &[String]) {
     }
 }
 
-fn read(source: &Source, deadline: Instant) -> Result<Option<Messages>> {
+pub(super) fn local_messages(source: &Source) -> Result<Option<Messages>> {
     let messages = if source.tool == "agy" {
         agy_messages(&source.path)?
-    } else if source.needs_export() {
-        // A confirmed empty export has no turns of its own. The project
-        // log will be merged separately and may later be deleted.
-        let Some(messages) = export(source, deadline)? else {
-            return Ok(Some(Vec::new()));
-        };
-        messages
     } else {
         prompt_messages(source)
     };
+    checked_messages(source, messages)
+}
+
+fn read_export(source: &Source, deadline: Instant) -> Result<Option<Messages>> {
+    // A confirmed empty export has no turns of its own. The project
+    // log will be merged separately and may later be deleted.
+    let Some(messages) = export(source, deadline)? else {
+        return Ok(Some(Vec::new()));
+    };
+    ensure!(!messages.is_empty());
+    checked_messages(source, messages)
+}
+
+fn checked_messages(source: &Source, messages: Messages) -> Result<Option<Messages>> {
     let first = messages.iter().find(|(role, _)| role == "user");
-    // Only the explicit no-content response above confirms an empty export.
-    ensure!(!source.needs_export() || !messages.is_empty());
     ensure!(source.prompts.is_empty() || first.is_some());
     if first.is_some_and(|(_, text)| history::worker(text.trim())) {
         return Ok(None);
@@ -691,28 +725,17 @@ fn read(source: &Source, deadline: Instant) -> Result<Option<Messages>> {
     Ok(Some(messages))
 }
 
-pub(crate) fn messages(sources: &[&Source]) -> Vec<Result<Option<Messages>>> {
-    let deadline = Instant::now() + Duration::from_secs(90);
-    let mut out = Vec::with_capacity(sources.len());
-    for chunk in sources.chunks(4) {
-        thread::scope(|scope| {
-            let jobs: Vec<_> = chunk
-                .iter()
-                .map(|source| {
-                    source
-                        .needs_export()
-                        .then(|| scope.spawn(|| read(source, deadline)))
-                })
-                .collect();
-            for (job, source) in jobs.into_iter().zip(chunk) {
-                out.push(match job {
-                    Some(job) => job
-                        .join()
-                        .unwrap_or_else(|_| Err(anyhow::anyhow!("Grok export failed"))),
-                    None => read(source, deadline),
-                });
-            }
-        });
-    }
-    out
+pub(super) fn export_batch(sources: &[Source], deadline: Instant) -> Vec<Result<Option<Messages>>> {
+    thread::scope(|scope| {
+        let jobs: Vec<_> = sources
+            .iter()
+            .map(|source| scope.spawn(|| read_export(source, deadline)))
+            .collect();
+        jobs.into_iter()
+            .map(|job| {
+                job.join()
+                    .unwrap_or_else(|_| Err(anyhow::anyhow!("Grok export failed")))
+            })
+            .collect()
+    })
 }

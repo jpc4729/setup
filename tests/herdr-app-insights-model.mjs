@@ -227,6 +227,28 @@ test("three streams match a complete sort through short helper pages, ties and u
   }
 });
 
+test("replaying beyond the bookmarks checks for external changes on a machine exhausted on page one", async () => {
+  const data = Array.from({ length: 500 }, (_, i) => prompt(String(i), 500 - i));
+  let remote = "old";
+  const { model, cx, app } = setup((input, machine) => machine
+    ? page(input, [prompt(remote, 501)], remote) : page(input, data));
+  app.machines = () => [ready(""), ready("air")];
+  model.init(cx);
+  model.setView(cx, "prompts");
+  await cx.settle();
+  for (let i = 0; i < 16; i++) {
+    model.page(cx, 1);
+    await cx.settle();
+  }
+  remote = "new";
+  for (let i = 0; i < 16; i++) {
+    model.page(cx, -1);
+    await cx.settle();
+  }
+  assert.equal(model.pageIndex, 0);
+  assert.equal(model.rows[0].id, "new");
+});
+
 test("an oversized continuation leaves the valid prefix readable and can be retried", async () => {
   let blocked = true;
   const { model, cx } = setup((input) => blocked && input.cursor
@@ -480,6 +502,63 @@ test("saved hit selection stays independent of filtered pages and uses the same 
   assert.equal(model.outsideScope(selected), "filters");
   assert.equal(model.outsideScope({ ...selected, machine: "" }), "");
   await cx.settle();
+});
+
+test("staggered refreshes reread only their own machine and keep the selected page after external commits", async () => {
+  const names = ["", "air", "studio", "mini"];
+  const stages = ["main", "exports"];
+  const pending = new Map(names.map((name) => [name, new Map(stages.map((stage) => [stage, Promise.withResolvers()]))]));
+  const data = new Map(names.map((name, i) => [name, Array.from({ length: 10 }, (_, j) => prompt(name + j, 100 - 4 * j - i))]));
+  const { app, cx, model, calls } = setup(
+    (input, machine) => page(input, data.get(machine), "r" + data.get(machine).length, 5),
+    ({ stage }, machine) => pending.get(machine).get(stage).promise,
+  );
+  app.machines = () => names.map(ready);
+  model.init(cx);
+  model.setView(cx, "prompts");
+  await tick();
+  model.page(cx, 1);
+  await tick();
+  const sorted = () => [...data.values()].flat().sort((a, b) => b.time - a.time).map((r) => r.id);
+  let time = 100;
+  for (const stage of stages) for (const name of names) {
+    data.get(name).unshift(prompt(name + stage, ++time));
+    pending.get(name).get(stage).resolve({ changed: stage === "main", more: stage === "main" });
+    await tick();
+    assert.equal(model.pageIndex, 1);
+    assert.deepEqual(model.rows.map((r) => r.id), sorted().slice(30));
+    assert.equal(model.counts.prompts, sorted().length);
+  }
+  await cx.settle();
+  const reads = calls.filter((c) => c.op === "insights" && !c.cursor);
+  assert.deepEqual(names.map((name) => reads.filter((c) => c.machine === name).length), [3, 3, 3, 3]);
+  const continuations = calls.filter((c) => c.cursor);
+  assert.deepEqual(names.map((name) => continuations.filter((c) => c.machine === name).length), [5, 5, 5, 5]);
+  model.page(cx, -1);
+  await cx.settle();
+  assert.deepEqual(model.rows.map((r) => r.id), sorted().slice(0, 30));
+});
+
+test("overlapping refreshes share pending first pages and discard a superseded reply", async () => {
+  const local = Promise.withResolvers(), air = Promise.withResolvers(), stale = Promise.withResolvers();
+  let fresh = false;
+  const { app, cx, model, calls } = setup((input, machine) => {
+    if (machine && !fresh) return stale.promise;
+    return page(input, [prompt(machine || "local", 1)]);
+  }, (_, machine) => machine ? air.promise : local.promise);
+  app.machines = () => [ready(""), ready("air")];
+  model.init(cx);
+  await tick();
+  local.resolve({ changed: false });
+  await tick();
+  fresh = true;
+  air.resolve({ changed: false });
+  await tick();
+  assert.deepEqual(model.rows.map((r) => r.id), ["local", "air"]);
+  stale.resolve(page({ limit: 4 }, [prompt("obsolete", 2)]));
+  await cx.settle();
+  assert.deepEqual(model.rows.map((r) => r.id), ["local", "air"]);
+  assert.equal(calls.filter((c) => c.op === "insights").length, 4);
 });
 
 test("show cached history through both refresh stages, plus explicit partial, stale and upgrade notices", async () => {

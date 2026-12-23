@@ -12,7 +12,7 @@ For a checkout or folder already in Spaces, open “…” or right-click the ro
 - “Saved sessions” lists the ten newest sessions. “Recently closed” lists up to five from the last seven days. Click a session to resume it. Saved Claude Code and Codex worker titles begin with `worker:`. Handoff sessions keep their titles. If its folder was removed, the menu disables the entry and shows “folder removed”.
 - For a remote folder, choose “New or saved session…” to run `workbench --here` on that machine. It needs `workbench` on its `PATH`. Local sessions use `~/.local/bin/workbench`.
 
-Spaces uses live terminal details to identify a resumed conversation. It asks Core for missing details and checks Claude Code session data again after `/clear`. Once the local layout is ready, Spaces drops cached lists for folders that have closed. The saved conversations stay on disk.
+Spaces checks folders together and keeps each folder’s results separate. It uses live terminal details to identify a resumed conversation. A running Claude Code session hides the saved copy in that profile only. Recently closed distinguishes the same conversation ID in different accounts. If a live Codex session has no verified account, Spaces temporarily hides matching entries without deleting them. If Spaces cannot tell which account owns a conversation, it leaves it out of Recently closed. It asks Core for missing details and checks Claude Code session data again after `/clear`. Once the local layout is ready, Spaces drops cached lists for folders that have closed. The saved conversations stay on disk.
 
 ## Recover after a restart
 
@@ -21,6 +21,10 @@ To enable automatic recovery, add `source ~/.local/bin/workbench-shell.zsh` to `
 If Herdr Core is still running, reopening the app reconnects you to your live terminals. After a restart of Core or macOS, Herdr can restore a terminal with a fresh shell. Herdr’s own resume command takes priority. Otherwise, at the first idle Zsh prompt, Workbench tries once to resume the saved Claude Code, Codex or Antigravity CLI conversation in its original folder and account. It sends no prompt and repeats no command. Check the last turn before you continue.
 
 Spaces saves a private record for each local terminal that Herdr keeps and whose top-level conversation it can identify. The records are in `~/.local/state/workbench/recovery/` or `$XDG_STATE_HOME/workbench/recovery/` if set. Exiting the agent normally or closing the terminal retires its record. Closing the app alone does not. Workbench skips remote sessions, child agents and shells with input waiting.
+
+Recovery checks each terminal separately. Only one terminal can restore a given conversation in the same account. Private lock files and claim markers can remain in the recovery folder after a record is gone. The markers prevent an older record from starting the same conversation again.
+
+If you see “Couldn't save sessions for recovery”, Workbench automatically retries the terminals that failed. If it cannot identify them, it retries the batch. If the warning persists, check that Herdr Core is running and that you can write to the recovery folder.
 
 If a resume fails, fix the problem shown in that terminal and run `workbench-recover` there. If the terminal or its record is gone, use “Saved sessions” in the folder menu.
 
@@ -65,7 +69,7 @@ The next refresh that confirms a deletion removes the deleted history and its de
 
 To rebuild the index, close search and Prompt Insights, wait for updates to finish and move the `workbench-search` cache folder aside. Opening search rebuilds history from the original files. Feedback stays in the old folder. Rebuilding can recover indentation missing from older Grok or Antigravity imports if the original text is still available.
 
-The first search can take time to index a large history. Later searches show cached results while changes load. No search service runs in the background between searches. You can browse results while another machine connects. If a page fails to load, Retry requests the same page.
+The first refresh after an update can take time to index titles and prompt patterns for a large history. Later searches show cached results while changes load. Search waits for a 120 ms pause in typing before it sends a new query. Changing the status or sort order takes effect immediately. No search service runs in the background between searches. You can browse results while another machine connects. If a page fails to load, Retry requests the same page.
 
 Search reads Claude Code profiles, Codex sessions and archived rollouts, Antigravity CLI summaries and transcript logs, and Grok session exports and prompt history. It groups split Codex files by session and profile. If the files disagree on the order or text of a shared message, the reader shows “Order unknown”. You can still search the messages. They cannot support a recommendation. It excludes known worker conversations, injected instructions and tool output from saved history. A session without a readable transcript can have only a name or saved prompts. A live session without a verified link to its saved history can appear separately. If two terminals show the same session, each has its own row and a text match appears on one of them. Archived sessions can be read even when the tool cannot resume them.
 
@@ -79,7 +83,7 @@ To find guidance about bold fonts, open Prompts, choose “All dates” and sear
 
 Overview counts saved user messages once per session after merging split logs. A fork counts as a separate session. Live panes add nothing. A title alone counts as one session and zero prompts. Projects are distinct paths on each machine. With a text filter the counts cover matching prompts and the sessions that contain them. The reader marks inherited prompts and prompts of unknown origin. Missing replies, incomplete history and uncertain message order limit what you can conclude.
 
-Choose “View session” for context. Use Previous, Next or a message number to move between saved messages. Earlier and Later show other byte ranges of a long message. “Copy prompt” copies one complete user message up to 8 MiB, including indentation. A failed or cancelled copy leaves the clipboard unchanged. You can still read larger messages in parts. If session details are too large for a results page, the list stops at the last readable row and shows a warning. Retry requests the page again. Refresh checks for changes to the original history.
+Choose “View session” for context. Use Previous, Next or a message number to move between saved messages. Earlier and Later show other byte ranges of a long message. “Copy prompt” copies one complete user message up to 8 MiB, including indentation. Workbench reads up to 1 MiB per copy request and checks the saved version again before it writes to the clipboard. A failed or cancelled copy leaves the clipboard unchanged. You can still read larger messages in parts. If session details are too large for a results page, the list stops at the last readable row and shows a warning. Retry requests the page again. Refresh checks for changes to the original history.
 
 ### Patterns and recommendations
 

@@ -23,7 +23,7 @@ import {
 } from "../herdr-app/mods/repo-spaces/git-state.js";
 import { orderedRows } from "../herdr-app/mods/repo-spaces/outline.js";
 import {
-  liveSessions, trackSessions, toolTerminals, sessionIds, SESSION_IDS, closedRow, closedRecord, keptClosed, addClosed, dropLive, closedIn, closedItems,
+  liveSessions, trackSessions, toolTerminals, sessionIds, SESSION_IDS, closedRow as matchClosed, closedRecord, keptClosed, addClosed, dropLive, closedIn, closedItems,
   withClosed, CLOSED_HEADER,
 } from "../herdr-app/mods/repo-spaces/closed.js";
 import {
@@ -514,6 +514,8 @@ test("the session lookup names a Claude's session ID, and a resumed Codex's or a
   ]);
 });
 
+const closedRow = (listing, ...args) => matchClosed(savedSessions(listing, Infinity), ...args);
+
 test("a closed Claude session is kept as the saved session workbench lists in its own Claude home", () => {
   const older = Array.from({ length: 11 }, (_, i) => `r\t${home}/.claude/projects/x/o${i}.jsonl\tclaude\tdefault\t1h\t${feat}\tOld ${i}`);
   const others = [`x\ts1\tcodex\tcodex\t1m\t${feat}\tA Codex thread`, `r\t${home}/.claude/projects/x/s1.jsonl\tclaude\tdefault\t1m\t${feat}\tIn another home`];
@@ -547,19 +549,25 @@ test("a closed Codex or agy session is the one of its tool listed as active when
   assert.deepEqual([record.id, record.kind, record.profile, record.folder, record.title], ["c1", "x", "codex-reserve", feat, "c1"]);
   assert.deepEqual(resumeArgs(record), ["workbench", "--here", "--session", "c1", "--codex-reserve"]);
   assert.equal(closedRow(listing, { ...snap, activeAt: minutesAgo(12) }, new Set(), [], now)?.target, "c0", "one idle for 12 minutes before it closed");
-  assert.equal(closedRow(listing, { ...snap, activeAt: minutesAgo(5) }, new Set(["c2"]), [], now), null, "a recorded or live one is not it");
+  assert.equal(closedRow(listing, { ...snap, activeAt: minutesAgo(5) }, new Set(["codex:codex-reserve:c2"]), [], now), null, "a recorded or live one is not it");
+  assert.equal(closedRow(listing, { ...snap, activeAt: minutesAgo(5) }, new Set(["codex:codex:c2"]), [], now)?.target, "c2", "another profile's record does not hide it");
   assert.equal(closedRow(listing, { ...snap, activeAt: minutesAgo(3) }, new Set(), [], now), null, "another session's activity, not its own, is not it");
   assert.equal(closedRow(listing, { ...snap, activeAt: now - 2 * 60 * 60_000 }, new Set(), [], now), null, "an age in hours is too coarse to tell");
   assert.equal(closedRow(listing, { ...snap, activeAt: null }, new Set(), [], now), null, "one whose last state change the sidebar never saw");
   assert.equal(closedRow("", snap, new Set(), [], now), null, "none listed");
   assert.equal(closedRow([row("c1", "1m"), row("c3", "2m")].join("\n"), snap, new Set(), [], now), null, "two that fit are not told apart");
-  const others = (live, at = minutesAgo(1)) => closedRow(listing, { ...snap, activeAt: at }, new Set(live.map((s) => s.id).filter(Boolean)), live, now);
+  const others = (live, at = minutesAgo(1)) => closedRow(listing, { ...snap, activeAt: at }, new Set(live.filter((s) => s.id).map((s) => `codex:codex-reserve:${s.id}`)), live, now);
   assert.equal(others([{ terminal: "t6", tool: "codex", cwd: feat, id: null }]), null, "another Codex running there with no known ID could be the one listed");
   assert.equal(others([{ terminal: "t8", tool: "codex", cwd: `${feat}/web`, id: null }]), null, "a sub-agent's child terminal below the folder counts too");
   assert.equal(others([{ terminal: "t9", tool: "codex", cwd: null, id: null }]), null, "one whose folder is unknown could be there");
   assert.equal(others([{ terminal: "t6", tool: "codex", cwd: feat, id: "c2" }], minutesAgo(5)), null, "a resumed one running there is known, so it is not it");
   assert.equal(others([{ terminal: "t6", tool: "codex", cwd: main, id: null }, { terminal: "t7", tool: "agy", cwd: feat, id: null }])?.target, "c1", "others elsewhere or of another tool do not count");
-  assert.equal(closedRow([row("c5", "1h"), row("c6", "0m")].join("\n"), { ...snap, id: "c5" }, new Set(), [], now)?.target, "c5", "a resumed one is found by its ID");
+  assert.equal(closedRow([row("c5", "1h"), row("c6", "0m")].join("\n"), { ...snap, id: "c5", profile: "codex-reserve" }, new Set(), [], now)?.target, "c5", "a resumed one is found by its ID and profile");
+  const shared = [row("c1", "1m"), row("c1", "2h", { profile: "codex" })].join("\n");
+  assert.equal(closedRow(shared, { ...snap, id: "c1" }), null, "age cannot select the owner of a resumed ID");
+  assert.equal(closedRow(shared, snap, new Set(), [], now), null, "age cannot select an account for a fresh terminal either");
+  assert.equal(closedRow(shared, { ...snap, id: "c1", profile: "codex" })?.profile, "codex");
+  assert.equal(closedRow(row("c1", "1m"), { ...snap, id: "c1", profile: "codex" }), null, "never fall back to another account");
   const agy = closedRow([row("a1", "0m", { tool: "agy", profile: "agy" }), row("c1", "0m")].join("\n"), { ...snap, tool: "agy", activeAt: minutesAgo(0) }, new Set(), [], now);
   assert.deepEqual([agy?.target, agy?.kind], ["a1", "a"]);
 });
@@ -575,7 +583,7 @@ test("every live terminal here running Claude, Codex or agy counts as one runnin
   ];
   assert.deepEqual(toolTerminals(ts, new Map([["t1", { id: "c1" }]])), [
     { terminal: "t1", tool: "codex", cwd: feat, id: "c1" },
-    { terminal: "t2", tool: "codex", cwd: `${feat}/web`, id: null },
+    { terminal: "t2", tool: "codex", cwd: `${feat}/web`, id: null, child: true },
     { terminal: "t6", tool: "agy", cwd: main, id: null },
   ]);
 });
@@ -615,7 +623,7 @@ test("recently closed keeps one record per session, 30 per repo, for 7 days, unt
   assert.deepEqual(keptClosed([closedRec("old", now - 7 * DAY), closedRec("new", now - 7 * DAY + 1), { id: "broken" }, null], now).map((r) => r.id), ["new"]);
   assert.deepEqual(keptClosed({ not: "a list" }, now), []);
   assert.deepEqual(addClosed([closedRec("old", now - 8 * DAY)], closedRec("c", now), now).map((r) => r.id), ["c"], "an expired one goes on the next write");
-  assert.deepEqual(dropLive(list, new Set(["a"])).map((r) => r.id), ["b"]);
+  assert.deepEqual(dropLive(list, new Set(["claude:default:a"])).map((r) => r.id), ["b"]);
 });
 
 test("a checkout's and a repo's menu show their recently closed sessions after the starts, a removed folder's off", () => {
@@ -630,7 +638,7 @@ test("a checkout's and a repo's menu show their recently closed sessions after t
   const checkout = menuRows(withClosed(checkoutItems(null, null, false), closedItems(closedIn(list, { path: main }), { now })));
   assert.deepEqual(checkout.map((row) => row && (row.header ?? [row.key, row.said, row.action.hint, row.stop])), [
     ["new", "New session…", "", 0], ["terminal", "Terminal here", "", 1], ["saved", "Saved sessions", "", 2], null,
-    CLOSED_HEADER, ["closed:m", "Fix login", "1h", 3], null,
+    CLOSED_HEADER, ["closed:claude:default:m", "Fix login", "1h", 3], null,
     ["copy-path", "Copy path", "", 4], ["copy-name", "Copy name", "", 5],
   ]);
   assert.equal(checkout[5].icon, "mods/repo-spaces/icons/history.svg");
@@ -1844,7 +1852,7 @@ const images = (row) => [...nodes(row)].filter((x) => typeof x.file === "string"
 const drawPanel = () => Object.assign(panelOf(), {
   pins: [], folded: new Set(), herds: new Set(), eyes: new Set(), refreshPins() {},
   scroll: { scroll_to_item() {}, offset: () => ({ y: 0 }), viewport_size: () => ({ height: 0 }) },
-  engine: { git: new Map(), refreshDue() {}, followConfigChange() {} },
+  engine: { git: new Map(), show() {} },
 });
 
 function frameContext(events) {
@@ -2040,7 +2048,8 @@ test("long titles, deep children, the focused menu and Git controls keep the sta
   const [e] = place.entries;
   const panel = drawPanel();
   panel.engine.git.set(main, { branch: "main", upstream: "origin/main", ahead: 3, behind: 2, dirty: true });
-  Object.assign(panel.engine, { prOf: () => null, actionsOf: () => ({ pull: {}, push: {}, fetch: {}, sync: {} }), busy: new Set() });
+  Object.assign(panel.engine, { prOf: () => null, net: new Map(), busy: new Set(),
+    actionsOf: () => assert.fail("an idle checkout does not build menu actions during redraw") });
   panel.alertTip = () => "Fetch failed";
   panel.folded.add(place.key);
   panel.focus.handles.set(e.id, { is_focused: () => true });
@@ -2066,6 +2075,19 @@ test("long titles, deep children, the focused menu and Git controls keep the sta
     assert.ok([...nodes(deep)].length < 24, "only the last few tree lines fit");
     assert.deepEqual(images(deep), ["message-square-warning", "antigravity", "dot-blocked"]);
   }
+});
+
+test("a single drag sends one move even in a long list with offline neighbours", () => {
+  for (const size of [17, 200]) {
+    const ids = Array.from({ length: size }, (_, i) => "space-" + i);
+    const panel = panelOf();
+    app.runs = [];
+    panel.follow(ids, [...ids.slice(1), ids[0]]);
+    assert.deepEqual(app.runs, [["space.move", { id: ids[0], index: size }]]);
+  }
+  const order = ["offline", "A", "B", "C", "D", "other"];
+  assert.deepEqual(moves(order, ["offline", "B", "C", "D", "A", "other"]), [{ id: "A", index: 5 }]);
+  assert.deepEqual(moves(order, ["offline", "D", "A", "B", "C", "other"]), [{ id: "D", index: 2 }]);
 });
 
 await testAsync("an offline machine keeps its space number while local drag order reaches Herdr", async () => {
@@ -3265,18 +3287,41 @@ await testAsync("resumed foregrounds need no helper even at the ID timer, and a 
   const raw = [{ address: "t2", state: "live", foreground: { pid: 200, argv: ["codex", "resume", "c1"] } }];
   await withStandIn("exec", async (...call) => { calls.push(call); return { stdout: "" }; }, () =>
     withStandIn("terminals", () => raw, async () => {
-      history.refresh(run([codexIn("Audit", feat, "t2")]), cx, raw);
+      history.refresh(run([codexIn("Audit", feat, "t2")]), cx, raw, [{ address: "t2", since: 42 }]);
+      assert.equal(history.tracked.get("t2").activeAt, 42, "tracking uses the same agent snapshot as the rows");
       raw[0] = { address: "t2", state: "live", foreground: { pid: 201, argv: ["agy", "--conversation", "a1"] } };
       const replacement = space("Plan", [[{ cwd: main, terminal: "t2", program: { agent: true, key: "antigravity" } }]]);
       history.refresh(run([replacement]), cx, raw);
       await cx.settle();
       assert.equal(history.tracked.get("t2").id, "a1");
       raw[0].foreground.argv[2] = "a2";
+      let redraws = 0;
+      cx.notify = () => { redraws++; };
       history.resolveIds(cx, true);
       await cx.settle();
       assert.equal(history.tracked.get("t2").id, "a2");
+      assert.equal(redraws, 0, "a background ID update has no visible row to redraw");
       assert.deepEqual(calls, []);
     }));
+});
+
+await testAsync("ten due Saved lists share one batch and each has its own ten newest results", async () => {
+  const history = new SessionHistory("one"), cx = context(), calls = [];
+  const paths = Array.from({ length: 10 }, (_, i) => `/repo ${i}`);
+  const output = paths.slice(1).flatMap((path, i) => Array.from({ length: 12 }, (_, j) =>
+    `x\t${i}-${j}\tcodex\tcodex\t${j}m\t${path}\tTitle`)).join("\n");
+  await withStandIn("home", () => home, () => withStandIn("exec", async (cmd, args) => {
+    calls.push([cmd, ...args]);
+    return { code: 0, stdout: output };
+  }, async () => {
+    const states = paths.map((path) => history.loadSaved({ key: path, path, entries: [] }, cx));
+    await cx.settle();
+    assert.deepEqual(calls, [["zsh", "-f", `${home}/.local/bin/workbench-data.zsh`, "sessions-batch", ...paths]]);
+    assert.deepEqual(states[0].list, []);
+    for (const [i, state] of states.slice(1).entries()) {
+      assert.deepEqual(state.list.map((r) => r.target), Array.from({ length: 10 }, (_, j) => `${i}-${j}`));
+    }
+  }));
 });
 
 await testAsync("saved lists survive an unavailable layout and forget closed places and their pending loads when local spaces are ready", async () => {
@@ -3309,6 +3354,324 @@ async function withRecovery(exec, fn) {
     withStandIn("terminals", () => raw, () => withStandIn("exec", exec, () => fn({ cx, raw, draw })))));
 }
 
+await testAsync("a close before account verification cannot substitute the only listed account", async () => {
+  storage.clear();
+  const slow = Promise.withResolvers();
+  await withRecovery(async (cmd, args) => {
+    if (cmd === "zsh") return { code: 0, stdout: `x\tshared\tcodex\tcodex\t1m\t${feat}\tPrimary` };
+    if (args.includes("t1:codex")) await slow.promise;
+    return { code: 0, stdout: '{"failed":[],"verified":{}}' };
+  }, async ({ cx, raw, draw }) => {
+    const panel = new SessionHistory("c1");
+    raw.push({ address: "t1", state: "live", keep: true, foreground: { pid: 200, argv: ["codex", "resume", "shared"] } });
+    draw(panel, [codexIn("Reserve", feat, "t1")]);
+    await cx.sleep(0);
+    raw.pop();
+    draw(panel, []);
+    slow.resolve();
+    await cx.settle();
+    assert.equal(storage.get("repos.closed"), undefined);
+  });
+});
+
+test("a verified Claude close survives an unrelated child in the same folder", () => {
+  const target = `${home}/.claude-work/projects/x/closed.jsonl`;
+  const row = { kind: "r", target, tool: "claude", profile: "work" };
+  const snap = { tool: "claude", id: "closed", profile: "work", cwd: feat, verification: "verified" };
+  const child = { address: "t2", state: "live", parent: "t1", cwd: feat, program: { key: "claude" } };
+  assert.equal(matchClosed([row], snap, new Set(), toolTerminals([child], new Map())), row);
+});
+
+await testAsync("a Codex resume without an account cannot erase a different account's history", async () => {
+  storage.clear();
+  const kept = { ...closedRec("shared", Date.now()), kind: "x", tool: "codex", profile: "codex", target: "shared" };
+  storage.set("repos.closed", JSON.stringify([kept]));
+  await withRecovery(async () => { throw Error("no helper for a temporary terminal"); }, async ({ cx, raw, draw }) => {
+    const panel = new SessionHistory("c1");
+    raw.push({ address: "t1", state: "live", keep: false, foreground: { pid: 200, argv: ["codex", "resume", "shared"] } });
+    draw(panel, [codexIn("Reserve", feat, "t1")]);
+    await cx.settle();
+    assert.deepEqual(JSON.parse(storage.get("repos.closed")), [kept]);
+    panel.showHistory({ repo: kept.repo }, cx);
+    assert.deepEqual(panel.history.records, [], "do not offer a possibly live session");
+    panel.reopenLast(cx);
+    assert.equal(JSON.parse(storage.get("repos.closed"))[0].reopened, undefined);
+    raw.pop();
+    draw(panel, []);
+    await cx.settle();
+    panel.showHistory({ repo: kept.repo }, cx);
+    assert.deepEqual(panel.history.records, [kept]);
+  });
+});
+
+await testAsync("recovery resolves equal IDs by account through closing, menu selection and live removal", async () => {
+  storage.clear();
+  app.runs = [];
+  const profiles = ["codex", "codex-reserve"];
+  const listing = profiles.map((p, i) => `x\tshared\tcodex\t${p}\t${i}h\t${feat}\tTitle ${p}`).join("\n");
+  const exec = async (cmd, args) => {
+    if (cmd === "zsh") return { code: 0, stdout: listing };
+    const verified = {};
+    for (const [i, profile] of profiles.entries()) {
+      const t = `t${i}`;
+      if (args.includes(`${t}:codex`)) verified[t] = { tool: "codex", id: "shared", profile, created_ms: 100 + i, pid: 200 + i };
+    }
+    return { code: 0, stdout: JSON.stringify({ failed: [], verified }) };
+  };
+  await withRecovery(exec, async ({ cx, raw, draw }) => {
+    const panel = new SessionHistory("c1");
+    const spaces = profiles.map((p, i) => codexIn(p, feat, `t${i}`));
+    const terminals = profiles.map((_, i) => ({
+      address: `t${i}`, state: "live", keep: true, created_ms: 100 + i,
+      foreground: { pid: 200 + i, argv: i ? ["codex", "resume", "shared"] : ["codex"] },
+    }));
+    raw.push(...terminals);
+    draw(panel, spaces);
+    await cx.settle();
+    const other = closedRec("shared", Date.now() - 1000);
+    storage.set("repos.closed", JSON.stringify([other]));
+    raw.pop();
+    draw(panel, spaces.slice(0, 1));
+    await cx.settle();
+    const records = () => JSON.parse(storage.get("repos.closed"));
+    assert.deepEqual(records().map((s) => s.profile), ["codex-reserve", "default"], "the other live account does not mask this close");
+    raw.pop();
+    draw(panel, []);
+    await cx.settle();
+    const list = records();
+    assert.deepEqual(list.map((s) => s.profile), ["codex", "codex-reserve", "default"]);
+    const items = closedItems(list, { now: Date.now() });
+    assert.equal(new Set(items.map(([id]) => id)).size, 3);
+    panel.chooseClosed(items[1][0], list, cx);
+    assert.deepEqual(app.runs, [["space.new", { folder: feat, machine: "", argv: [`${home}/.local/bin/workbench`, "--here", "--session", "shared", "--codex-reserve"] }]]);
+    assert.deepEqual(records().map((s) => Boolean(s.reopened)), [false, true, false]);
+    raw.push(terminals[1]);
+    draw(panel, [spaces[1]]);
+    await cx.settle();
+    assert.deepEqual(records().map((s) => s.profile), ["codex", "default"]);
+    panel.resolveIds(cx, true);
+    await cx.settle();
+    assert.deepEqual(records().map((s) => s.profile), ["codex", "default"], "an argv lookup cannot delete the other account");
+  });
+});
+
+await testAsync("a status change cannot move a verified Codex ID to another account, and an empty probe withdraws verification", async () => {
+  for (const withdrawn of [false, true]) {
+    storage.clear();
+    const slow = Promise.withResolvers(), started = Promise.withResolvers();
+    let probes = 0;
+    const exec = async (cmd) => {
+      if (cmd === "zsh") {
+        const profiles = withdrawn ? ["codex", "codex-reserve"] : ["codex"];
+        return { code: 0, stdout: profiles.map((p) => `x\tsame\tcodex\t${p}\t0m\t${feat}\tAudit`).join("\n") };
+      }
+      const t1 = { tool: "codex", id: "same", profile: "codex-reserve", created_ms: 100, pid: 200 };
+      if (++probes === 2) {
+        started.resolve();
+        if (!withdrawn) await slow.promise;
+      }
+      return { code: 0, stdout: JSON.stringify({ failed: [], verified: probes === 1 ? { t1 } : {} }) };
+    };
+    await withRecovery(exec, async ({ cx, raw }) => {
+      const panel = new SessionHistory("one"), open = run([codexIn("Audit", feat, "t1")]);
+      raw.push({ address: "t1", state: "live", keep: true, created_ms: 100, foreground: { pid: 200, argv: ["codex", "resume", "same"] } });
+      panel.followClosed(open, cx, raw, []);
+      await cx.settle();
+      assert.equal(panel.tracked.get("t1").profile, "codex-reserve");
+      if (withdrawn) {
+        panel.resolveIds(cx, true);
+        await cx.settle();
+      } else {
+        panel.followClosed(open, cx, raw, [{ address: "t1", since: Date.now() }]);
+        await started.promise;
+        await cx.sleep(0);
+      }
+      raw.pop();
+      panel.followClosed([], cx, raw);
+      slow.resolve();
+      await cx.settle();
+      assert.deepEqual(JSON.parse(storage.get("repos.closed") ?? "[]"), [], withdrawn ? "withdrawn" : "pending");
+    });
+  }
+});
+
+await testAsync("a snapshot cannot name a replacement with the same address and tool", async () => {
+  const slow = Promise.withResolvers(), requests = [];
+  const exec = async (cmd, args) => {
+    if (cmd === "zsh") return { code: 0, stdout: "" };
+    requests.push(args);
+    if (requests.length === 1) await slow.promise;
+    const t1 = { tool: "codex", id: "old", profile: "codex", created_ms: 100, pid: 200 };
+    return { code: 0, stdout: JSON.stringify({ failed: [], verified: { t1 } }) };
+  };
+  await withRecovery(exec, async ({ cx, raw, draw }) => {
+    const panel = new SessionHistory("c1"), open = [codexIn("One", feat, "t1")];
+    raw.push({ address: "t1", state: "live", keep: true, created_ms: 100, foreground: { pid: 200, argv: ["codex"] } });
+    draw(panel, open);
+    await cx.sleep(0);
+    raw[0].foreground = { pid: 201, argv: ["codex", "resume", "new"] };
+    draw(panel, open);
+    slow.resolve();
+    await cx.settle();
+    assert.equal(requests.length, 2);
+    assert.equal(panel.tracked.get("t1").id, "new");
+    assert.ok(!panel.tracked.get("t1").profile);
+  });
+});
+
+await testAsync("recovery retries only reported failures with later requests winning", async () => {
+  const slow = Promise.withResolvers(), requests = [];
+  const exec = async (cmd, args) => {
+    if (cmd === "zsh") return { code: 0, stdout: "" };
+    requests.push(args.slice(3));
+    if (requests.length === 1) {
+      await slow.promise;
+      return { code: 1, stdout: '{"failed":["t2","t3"],"verified":{}}', stderr: "Unavailable" };
+    }
+    return { code: 0, stdout: '{"failed":[],"verified":{}}' };
+  };
+  await withRecovery(exec, async ({ cx, raw, draw }) => {
+    const panel = new SessionHistory("c1");
+    const open = ["t1", "t2", "t3"].map((t) => codexIn(t, feat, t));
+    raw.push(...open.map(({ ps: [p] }) => ({ address: p.terminal, state: "live", keep: true })));
+    draw(panel, open);
+    await cx.sleep(0);
+    raw.pop();
+    draw(panel, open.slice(0, 2));
+    slow.resolve();
+    await cx.settle();
+    assert.deepEqual(requests, [["--report", "t1:codex", "t2:codex", "t3:codex"], ["--report", "t3:none", "t2:codex"]]);
+  });
+});
+
+await testAsync("a persistent recovery failure cannot starve other terminals of periodic verification", async () => {
+  const requests = [];
+  await withRecovery(async (cmd, args) => {
+    if (cmd === "zsh") return { code: 0, stdout: "" };
+    requests.push(args.slice(4));
+    return { code: 1, stdout: '{"failed":["t2"],"verified":{}}', stderr: "Unavailable" };
+  }, async ({ cx, raw, draw }) => {
+    const panel = new SessionHistory("c1");
+    raw.push(...["t1", "t2"].map((address) => ({ address, state: "live", keep: true })));
+    draw(panel, raw.map((t) => codexIn(t.address, feat, t.address)));
+    await cx.settle();
+    for (let i = 0; i < 2; i++) {
+      panel.resolveIds(cx, true);
+      await cx.settle();
+    }
+    assert.deepEqual(requests[1], ["t2:codex"]);
+    assert.deepEqual(requests[2].sort(), ["t1:codex", "t2:codex"]);
+  });
+});
+
+await testAsync("the recovery timer retries one failed address, or all if the failure report is missing or invalid", async () => {
+  for (const [stdout, retry] of [
+    ['{"failed":["t2"],"verified":{}}', ["t2:codex"]],
+    ['{"failed":["t2","t3"]}', ["t1:codex", "t2:codex"]],
+    ["", ["t1:codex", "t2:codex"]],
+    ["{", ["t1:codex", "t2:codex"]],
+  ]) {
+    const requests = [];
+    const exec = async (cmd, args) => {
+      if (cmd === "zsh") return { code: 0, stdout: "" };
+      requests.push(args.slice(4));
+      if (requests.length === 1) return { code: 1, stdout, stderr: "Unavailable" };
+      return { code: 0, stdout: '{"failed":[],"verified":{}}' };
+    };
+    await withRecovery(exec, async ({ cx, raw, draw }) => {
+      const panel = new SessionHistory("c1");
+      raw.push(...["t1", "t2"].map((address) => ({ address, state: "live", keep: true })));
+      draw(panel, raw.map((t) => codexIn(t.address, feat, t.address)));
+      await cx.settle();
+      panel.resolveIds(cx, true);
+      await cx.settle();
+      assert.deepEqual(requests, [["t1:codex", "t2:codex"], retry]);
+    });
+  }
+});
+
+await testAsync("ten simultaneous closes in one folder share all three missing listings", async () => {
+  storage.clear();
+  const history = new SessionHistory("one"), cx = context(), calls = [];
+  const open = Array.from({ length: 10 }, (_, i) => codexIn(`Audit ${i}`, feat, `t${i}`));
+  const raw = open.map(({ ps: [p] }, i) => ({ address: p.terminal, state: "live", foreground: { pid: i + 1, argv: ["codex", "resume", `c${i}`] } }));
+  await withStandIn("exec", async (_cmd, args) => {
+    calls.push(args);
+    return { code: 0, stdout: "" };
+  }, async () => {
+    history.refresh(run(open), cx, raw);
+    await cx.settle();
+    history.refresh([], cx, []);
+    await cx.settle();
+    assert.deepEqual(calls.map((args) => args.slice(2)), Array(3).fill(["sessions-batch", feat]));
+  });
+});
+
+await testAsync("an older close lookup cannot replace the result of a later close", async () => {
+  storage.clear();
+  const history = new SessionHistory("one"), cx = context(), slow = Promise.withResolvers(), reading = Promise.withResolvers();
+  const open = run([codexIn("Audit", feat, "t1")]);
+  const raw = [{ address: "t1", state: "live", foreground: { pid: 200, argv: ["codex", "resume", "same"] } }];
+  let calls = 0;
+  await withStandIn("exec", async () => {
+    const earlier = !calls++;
+    if (earlier) { reading.resolve(); await slow.promise; }
+    return { code: 0, stdout: `x\tsame\tcodex\tcodex\t0m\t${feat}\t${earlier ? "Before" : "After"}` };
+  }, async () => {
+    history.refresh(open, cx, raw);
+    await cx.settle();
+    history.tracked.get("t1").profile = "codex";
+    history.refresh([], cx, []);
+    await reading.promise;
+    history.refresh(open, cx, raw);
+    await cx.sleep(0);
+    history.tracked.get("t1").profile = "codex";
+    history.refresh([], cx, []);
+    for (let i = 0; i < 10 && !storage.get("repos.closed"); i++) await cx.sleep(0);
+    assert.equal(JSON.parse(storage.get("repos.closed"))[0].title, "After");
+    slow.resolve();
+    await cx.settle();
+    assert.equal(JSON.parse(storage.get("repos.closed"))[0].title, "After");
+  });
+});
+
+await testAsync("a delayed listing cannot put back a session that resumed, or commit while disconnected", async () => {
+  for (const replacement of ["resumed", "disconnected", "reopening", "unresolved"]) {
+    storage.clear();
+    const history = new SessionHistory("one"), cx = context(), slow = Promise.withResolvers(), reading = Promise.withResolvers();
+    const open = run([codexIn("Audit", feat, "t1")]);
+    const raw = [{ address: "t1", state: "live", foreground: { pid: 200, argv: ["codex", "resume", "same"] } }];
+    let layout = "ready";
+    await withStandIn("machines", () => [{ name: null, layout }], () => withStandIn("exec", async () => {
+      reading.resolve();
+      await slow.promise;
+      return { code: 0, stdout: `x\tsame\tcodex\tcodex\t0m\t${feat}\tAudit` };
+    }, async () => {
+      history.refresh(open, cx, raw);
+      await cx.settle();
+      history.tracked.get("t1").profile = "codex";
+      history.refresh([], cx, []);
+      await reading.promise;
+      if (replacement === "resumed") {
+        history.refresh(open, cx, raw);
+        await cx.sleep(0);
+      } else if (replacement === "unresolved") {
+        raw[0].foreground.argv = ["codex"];
+        history.refresh(open, cx, raw);
+        await cx.sleep(0);
+      } else if (replacement === "disconnected") layout = "loading";
+      else {
+        const record = { ...closedRec("same", Date.now()), kind: "x", tool: "codex", profile: "codex", target: "same", reopened: { by: "other", at: Date.now() } };
+        storage.set("repos.closed", JSON.stringify([record]));
+      }
+      const before = storage.get("repos.closed");
+      slow.resolve();
+      await cx.settle();
+      assert.equal(storage.get("repos.closed"), before, replacement);
+    }));
+  }
+});
+
 await testAsync("recovery follows only kept local root agents, through moves, disconnects and window reopen", async () => {
   const requests = [];
   const exec = async (command, args) => {
@@ -3334,7 +3697,7 @@ await testAsync("recovery follows only kept local root agents, through moves, di
     assert.deepEqual(requests, []);
     draw(panel, open);
     await cx.settle();
-    const command = ["python3", "-I", `${home}/.local/bin/workbench-recovery.py`, "snapshot"];
+    const command = ["python3", "-I", `${home}/.local/bin/workbench-recovery.py`, "snapshot", "--report"];
     const all = [...command, "t1:claude", "t2a:codex", "t3:agy"];
     assert.deepEqual(requests, [all], "the helper can identify a fresh Codex even without a resume argument");
     open[0] = claudeIn("Moved", feat, "t1");
@@ -3375,7 +3738,7 @@ await testAsync("recovery follows only kept local root agents, through moves, di
 await testAsync("a delayed snapshot and ID lookup cannot win over a close or a replacement at the same address", async () => {
   const requests = [], slow = Promise.withResolvers();
   const exec = async (command, args) => {
-    if (command !== "zsh") requests.push(args.slice(3));
+    if (command !== "zsh") requests.push(args.slice(4));
     if (requests.length <= 1) await slow.promise;
     const stdout = args[1] === SESSION_IDS && args.includes("t2") ? `t1\tclaude\t${home}/.claude\ts1\t${feat}\n` : "";
     return { code: 0, stdout, stderr: "" };
@@ -3469,7 +3832,7 @@ await testAsync("the sidebar keeps a closed Claude session once workbench lists 
     const [kept] = JSON.parse(storage.get("repos.closed"));
     assert.deepEqual([kept.id, kept.target, kept.title, kept.folder, kept.path, kept.repo, kept.checkout], ["s1", target, "Fix login", feat, feat, "demo/atlas", "feat-x"]);
     app.runs = [];
-    panel.chooseClosed("closed:s1", [kept], cx);
+    panel.chooseClosed("closed:claude:default:s1", [kept], cx);
     panel.followClosed(open, cx);
     await cx.settle();
     assert.deepEqual(JSON.parse(storage.get("repos.closed")), [], "live again, it leaves the list");
@@ -3521,7 +3884,7 @@ await testAsync("the sidebar reads a Claude's session ID again when its state ch
   }));
 });
 
-await testAsync("the sidebar keeps a closed Codex session matched by its last activity, and drops it once it runs resumed", async () => {
+await testAsync("the sidebar keeps a closed Codex session matched by its last activity and hides it while resumed", async () => {
   storage.clear();
   let listing = "", argv = "codex\t--no-daemon";
   const exec = async (_cmd, args) => {
@@ -3548,10 +3911,10 @@ await testAsync("the sidebar keeps a closed Codex session matched by its last ac
     argv = "codex\t--no-daemon\tresume\tc1";
     panel.followClosed(run([codexIn("Audit", feat, "t5")]), cx);
     await cx.settle();
-    assert.deepEqual(JSON.parse(storage.get("repos.closed")), [], "resumed, it leaves the list");
+    assert.deepEqual(panel.availableClosed(Date.now()), [], "resumed, it leaves the list");
     panel.followClosed(run([codexIn("Audit", feat, "t5"), codexIn("Fresh", feat, "t7")]), cx);
     await cx.settle();
-    localStorage.setItem("repos.closed", JSON.stringify([{ ...kept, id: "c0", target: "c0", at: Date.now() - 60_000 }]));
+    localStorage.setItem("repos.closed", JSON.stringify([{ ...kept, id: "c0", target: "c0", profile: "codex", at: Date.now() - 60_000 }]));
     listing = `x\tc0\tcodex\tcodex\t0m\t${feat}\tKept before\nx\tc2\tcodex\tcodex\t1m\t${feat}\tFresh work\n`;
     panel.followClosed(run([codexIn("Audit", feat, "t5")]), cx);
     await cx.settle();
@@ -3597,17 +3960,17 @@ await testAsync("only the open repo or checkout menu reads closed sessions, incl
       reads = 0;
       const [menu, checkout] = draw();
       assert.equal(reads, 1);
-      assert.match(getRow(menu, `menu-closed:gone-${group.id}`).tip, /was removed/);
-      assert.equal(getRow(menu, `menu-closed:fix-${group.id}`), undefined);
+      assert.match(getRow(menu, `menu-closed:claude:default:gone-${group.id}`).tip, /was removed/);
+      assert.equal(getRow(menu, `menu-closed:claude:default:fix-${group.id}`), undefined);
       storage.set("repos.closed", JSON.stringify([gone, fix]));
       for (const handler of checkout.presses.right) handler(null, cx);
       await cx.settle();
       assert.deepEqual(folders, [[feat], [main]]);
-      assert.equal(getRow(draw()[1], `menu-closed:gone-${place.id}`), undefined);
+      assert.equal(getRow(draw()[1], `menu-closed:claude:default:gone-${place.id}`), undefined);
       storage.set("repos.closed", JSON.stringify([{ ...fix, reopened: { by: "c2", at: now } }]));
-      assert.equal(getRow(draw()[1], `menu-closed:fix-${place.id}`), undefined);
+      assert.equal(getRow(draw()[1], `menu-closed:claude:default:fix-${place.id}`), undefined);
       storage.set("repos.closed", JSON.stringify([{ ...fix, reopened: { by: "c2", at: now - 301_000 } }]));
-      const shown = getRow(draw()[1], `menu-closed:fix-${place.id}`);
+      const shown = getRow(draw()[1], `menu-closed:claude:default:fix-${place.id}`);
       storage.set("repos.closed", JSON.stringify([gone]));
       shown.click(null, cx);
       assert.deepEqual(app.runs, [["space.new", { folder: main, machine: "", argv: [`${home}/.local/bin/workbench`, "--here", "--session", fix.target] }]]);
@@ -3618,7 +3981,7 @@ await testAsync("only the open repo or checkout menu reads closed sessions, incl
       await withStandIn("exec", async () => { throw new Error("spawn zsh ENOENT"); }, async () => {
         getRow(closed, `more-${group.id}`).click(null, cx);
         await cx.settle();
-        assert.ok("click" in getRow(draw()[0], `menu-closed:gone-${group.id}`), "a failed check leaves the item on");
+        assert.ok("click" in getRow(draw()[0], `menu-closed:claude:default:gone-${group.id}`), "a failed check leaves the item on");
       });
       panel.openWaiting(group, cx);
       reads = 0;
@@ -3652,7 +4015,7 @@ await testAsync("a repo menu checks sessions hidden at open and ignores late res
     storage.set("repos.closed", JSON.stringify([gone]));
     draw();
     await cx.settle();
-    const row = getRow(draw(), `menu-closed:gone-${group.id}`);
+    const row = getRow(draw(), `menu-closed:claude:default:gone-${group.id}`);
     assert.match(row.tip, /was removed/);
     assert.equal("click" in row, false);
     await cx.settle();
@@ -3667,7 +4030,7 @@ await testAsync("a repo menu checks sessions hidden at open and ignores late res
     slow.resolve();
     await old.settle();
     assert.deepEqual(folders, [[feat], [main], [feat]]);
-    assert.match(getRow(draw(), `menu-closed:gone-${group.id}`).tip, /was removed/);
+    assert.match(getRow(draw(), `menu-closed:claude:default:gone-${group.id}`).tip, /was removed/);
   });
   storage.clear();
 });
@@ -3693,7 +4056,7 @@ await testAsync("a closed session reopens as a saved session does, from its menu
     const resume = (r) => ["space.new", { folder: feat, machine: "", argv: [`${home}/.local/bin/workbench`, "--here", "--session", r.target] }];
     localStorage.setItem("repos.closed", JSON.stringify([record]));
     assert.equal(panel.chooseClosed("copy-path", [record], cx), false, "another item is the menu's own");
-    assert.equal(panel.chooseClosed("closed:s1", [record], cx), true);
+    assert.equal(panel.chooseClosed("closed:claude:default:s1", [record], cx), true);
     assert.deepEqual(app.runs, [resume(record)]);
     panel.reopenLast(cx);
     await cx.settle();
@@ -3813,7 +4176,7 @@ test("a long recently closed title leaves room for the checkout and age", () => 
   const record = { ...closedRec("a", 0), title: "Review a change to the sidebar with a long session title", checkout: "feat/a-long-checkout-name-that-must-shorten" };
   const items = () => closedItems([record], { now: 3600000, repo: true });
   const menu = panelOf().rowMenu("repo", { label: "Repo", items }, {});
-  const [, title, hint] = getRow(menu, "menu-closed:a-repo");
+  const [, title, hint] = getRow(menu, "menu-closed:claude:default:a-repo");
   assert.equal(menu.width, 320);
   assert.equal(title.flexRule, "flex_1");
   assert.equal(hint.flexRule, "flex_initial");
@@ -4213,6 +4576,29 @@ await testAsync("Start, Spaces and the shell share workbench pins in XDG_STATE_H
   }
 });
 
+await testAsync("the sidebar retries its first pin read if the helper was not ready", async () => {
+  const { exec } = globalThis.herdrStandIn;
+  app.home = home;
+  try {
+    const panel = new RepoSpaces(), cx = context();
+    cx.sleep = async () => {};
+    const replies = [{ code: 1 }, { code: 0, stdout: `demo/atlas\tatlas\t${main}\t1\n` }];
+    globalThis.herdrStandIn.exec = async () => replies.shift();
+    panel.refreshPins(cx);
+    await cx.settle();
+    assert.deepEqual(panel.pins, [atlasPin]);
+  } finally {
+    globalThis.herdrStandIn.exec = exec;
+  }
+});
+
+// The view publishes paths during render. Run the periodic tick immediately.
+function refreshSidebar(engine, paths, events) {
+  const { cx } = frameContext(events);
+  engine.show(paths, cx);
+  engine.refreshDue(cx);
+}
+
 // A scratch bare remote, its clone `a` with one pushed commit of the file f,
 // and a second clone `b`, all with their own HOME and git config, never a
 // repo of the user's; and a GitEngine whose sidebar shows `view` and whose
@@ -4259,7 +4645,7 @@ async function engineRepos(fn) {
     git(dir, ["clone", "-q", "remote.git", "b"]);
     const b = join(dir, "b");
     // The sidebar reads a shown checkout before any action on it.
-    engine.refreshDue([a], cx);
+    refreshSidebar(engine, [a], cx);
     await cx.settle();
     await fn({ dir, a, b, git, write, commit, logged, engine, cx, view, done });
   } finally {
@@ -4269,9 +4655,101 @@ async function engineRepos(fn) {
 
 const toasts = () => app.notes.map((n) => n.title);
 
-await testAsync("the sidebar fills six Git slots, merges pending paths and runs one explicit read after an active one", async () => {
+await testAsync("render only publishes paths, and the next timer reads the latest set unless the panel closed", async () => {
+  const engine = new GitEngine(), events = context(), calls = [];
+  const { cx, tick } = frameContext(events);
+  let starts = 0, redraws = 0;
+  events.notify = () => { redraws++; };
+  cx.spawn = (fn) => { starts++; return events.spawn(fn); };
+  await withStandIn("exec", async (_cmd, args, { cwd }) => {
+    if (args.includes("--git-common-dir")) calls.push(cwd);
+    return { code: 128, stderr: "not a git repository", stdout: "" };
+  }, async () => {
+    engine.show(["/closed"], cx);
+    engine.show(["/shown"], cx);
+    engine.show(["/shown"], cx);
+    assert.equal(starts, 0, "even scheduling a spawned read would start commands during render");
+    tick(0);
+    await events.settle();
+    assert.deepEqual(calls, ["/shown"]);
+    assert.equal(redraws, 1, "a confirmed non-repository no longer needs a Git menu check");
+    engine.show(["/later"], cx);
+    engine.close();
+    tick(0);
+    await events.settle();
+    assert.deepEqual(calls, ["/shown"]);
+  });
+});
+
+await testAsync("minute checks keep polling without repainting unchanged Git and PR hints", () => engineRepos(async ({ engine, cx, git, a, dir, write }) => {
+  const now = Date.now;
+  let time = now(), redraws = 0;
+  cx.notify = () => { redraws++; };
+  git(a, ["remote", "set-url", "origin", "https://github.com/demo/atlas.git"]);
+  const prs = (headRefName) => writeFileSync(join(dir, "prs.json"), JSON.stringify([{ headRefName, number: 42, state: "OPEN", isCrossRepository: false }]));
+  const tick = async () => {
+    redraws = 0;
+    time += 61_000;
+    engine.refreshDue(cx);
+    await cx.settle();
+    return redraws;
+  };
+  try {
+    Date.now = () => time;
+    prs("main");
+    assert.equal(await tick(), 1, "the checkout gained a GitHub remote");
+    assert.equal(await tick(), 1, "the shown branch gained a PR");
+    assert.equal(engine.prOf(a).number, 42);
+    assert.equal(await tick(), 0, "same counts, settings and PR");
+    prs("other");
+    assert.equal(await tick(), 1, "the shown branch lost its PR");
+    prs("another");
+    assert.equal(await tick(), 0, "another branch changed");
+    time += 20_000;
+    assert.equal(await tick(), 0, "expiring an unrelated PR after sleep leaves the row unchanged");
+    write(a, "edit");
+    assert.equal(await tick(), 1, "the pencil appeared");
+    assert.equal(engine.git.get(a).dirty, true);
+    assert.equal(await tick(), 0);
+  } finally {
+    Date.now = now;
+  }
+}));
+
+await testAsync("evicting PR hints does not release the three gh slots before their commands finish", async () => {
+  const engine = new GitEngine(), cx = context(), calls = [];
+  const show = (repos) => {
+    engine.git.clear();
+    for (const repo of repos) engine.git.set("/" + repo, { prTarget: { repo, head: "main" } });
+    engine.refreshDue(cx);
+  };
+  await withStandIn("exec", async (cmd, args, { cwd }) => {
+    const done = Promise.withResolvers();
+    calls.push({ cmd, cwd, done });
+    return done.promise;
+  }, async () => {
+    show(["a", "b", "c"]);
+    await cx.sleep();
+    assert.deepEqual(calls.map(({ cmd, cwd }) => [cmd, cwd]), [["gh", "/a"], ["gh", "/b"], ["gh", "/c"]]);
+    show(["d", "e", "f"]);
+    await cx.sleep();
+    assert.equal(calls.length, 3);
+    calls[0].done.resolve({ code: 0, stdout: "[]" });
+    await cx.sleep();
+    engine.refreshDue(cx);
+    await cx.sleep();
+    assert.equal(calls.length, 4, "the next tick can use the one released slot");
+    assert.equal(engine.prs.has("a"), false, "a late result cannot restore an evicted hint");
+    for (const { done } of calls.slice(1)) done.resolve({ code: 0, stdout: "[]" });
+    await cx.settle();
+  });
+});
+
+await testAsync("the sidebar limits background reads to two, merges pending paths and gives explicit reads priority", async () => {
   const engine = new GitEngine(), cx = context();
   const paths = Array.from({ length: 9 }, (_, i) => "/checkout-" + i);
+  let redraws = 0;
+  cx.notify = () => { redraws++; };
   const calls = [], slow = Promise.withResolvers(), others = Promise.withResolvers();
   const scan = async (_command, args, { cwd }) => {
     if (args.includes("--git-common-dir")) {
@@ -4281,19 +4759,24 @@ await testAsync("the sidebar fills six Git slots, merges pending paths and runs 
     return { code: 128, stderr: "not a git repository", stdout: "" };
   };
   await withStandIn("exec", scan, async () => {
-    engine.refreshDue(paths, cx);
-    engine.refreshDue(paths, cx);
+    refreshSidebar(engine, paths, cx);
+    refreshSidebar(engine, paths, cx);
     await cx.sleep();
-    assert.deepEqual(calls, paths.slice(0, 6));
+    assert.deepEqual(calls, paths.slice(0, 2));
     const shown = paths.slice(0, 8);
-    engine.refreshDue(shown, cx);
+    refreshSidebar(engine, shown, cx);
     engine.refreshGit([paths[0], paths[1], paths[7]], cx);
     engine.refreshGit([paths[0], paths[1], paths[7]], cx);
+    await cx.sleep();
+    assert.deepEqual(calls, [paths[0], paths[1], paths[7]], "an explicit read need not wait for a background slot");
     others.resolve();
     await cx.sleep();
     assert.ok(calls.indexOf(paths[7]) < calls.indexOf(paths[6]), "the explicit request takes a slot before background work");
     assert.deepEqual(calls.toSorted(), [...shown, paths[1]].toSorted(), "a free slot runs the trailing read without waiting for the slowest path");
-    engine.refreshDue(shown.slice(1), cx);
+    assert.equal(redraws, 0, "a burst of completions does not redraw each row");
+    engine.refreshDue(cx);
+    assert.equal(redraws, 1, "the next tick publishes finished rows even while one scan is blocked");
+    refreshSidebar(engine, shown.slice(1), cx);
     slow.resolve();
     await cx.settle();
     assert.deepEqual([...engine.git.keys()].sort(), shown.slice(1), "neither an old result nor its trailing request reopens a closed path");
@@ -4308,18 +4791,18 @@ await testAsync("an explicit read that could not start restores fallback polling
     if (args.includes("--git-common-dir") && ++attempts === 2) throw new Error("cannot start");
     return { code: 128, stderr: "not a git repository", stdout: "" };
   }, async () => {
-    engine.refreshDue(["/folder"], cx);
+    refreshSidebar(engine, ["/folder"], cx);
     await cx.settle();
     assert.equal(engine.git.get("/folder"), null);
     try {
       Date.now = () => now() + 61_000;
-      engine.refreshDue(["/folder"], cx);
+      refreshSidebar(engine, ["/folder"], cx);
       await cx.settle();
       assert.equal(attempts, 1);
       engine.refreshGit(["/folder"], cx);
       await cx.settle();
       Date.now = () => now() + 122_000;
-      engine.refreshDue(["/folder"], cx);
+      refreshSidebar(engine, ["/folder"], cx);
       await cx.settle();
       assert.equal(attempts, 3);
     } finally {
@@ -4337,28 +4820,63 @@ await testAsync("hidden windows defer new checkouts, watch bursts and overdue sc
     if (args.includes("--git-common-dir")) calls.push(opts.cwd);
     return exec(cmd, args, opts);
   }, async () => {
-    engine.refreshDue([a, b], cx);
+    refreshSidebar(engine, [a, b], cx);
     await changeGitFolder(engine, cx, common, ["HEAD", "refs/heads/main"]);
     assert.deepEqual(calls, []);
     visible = true;
-    engine.refreshDue([a, b], cx);
+    await withStandIn("layout", () => ({ id: "sidebar", hidden: true }), async () => {
+      engine.refreshDue(cx);
+      await cx.settle();
+      assert.deepEqual(calls, [], "a hidden sidebar can still receive timer ticks in a visible window");
+    });
+    refreshSidebar(engine, [a, b], cx);
     await cx.settle();
     assert.deepEqual(calls.splice(0).sort(), [a, b]);
     const now = Date.now;
     try {
       Date.now = () => now() + 61_000;
       visible = false;
-      engine.refreshDue([a, b], cx);
+      refreshSidebar(engine, [a, b], cx);
       await cx.settle();
       assert.deepEqual(calls, []);
       visible = true;
-      engine.refreshDue([a, b], cx);
+      refreshSidebar(engine, [a, b], cx);
       await cx.settle();
       assert.deepEqual(calls.sort(), [a, b]);
     } finally {
       Date.now = now;
     }
   }));
+}));
+
+await testAsync("an auto-fetch refreshes two paths at a time and leaves room for a manual refresh", () => engineRepos(async ({ a, engine, cx }) => {
+  const paths = [a, join(a, "one"), join(a, "two"), join(a, "three")];
+  for (const path of paths.slice(1)) mkdirSync(path);
+  refreshSidebar(engine, paths, cx);
+  await cx.settle();
+  const { exec } = globalThis.herdrStandIn, calls = [], release = Promise.withResolvers();
+  await withStandIn("exec", async (cmd, args, opts) => {
+    if (args.includes("--git-common-dir")) {
+      calls.push(opts.cwd);
+      await release.promise;
+    }
+    return exec(cmd, args, opts);
+  }, async () => {
+    try {
+      await engine.fetchRepo(engine.git.get(a).common, a, cx, true);
+      await cx.sleep();
+      assert.equal(calls.length, 2);
+      const manual = paths.find((path) => !calls.includes(path));
+      engine.refreshGit([manual], cx);
+      await cx.sleep();
+      assert.equal(calls.length, 3);
+      assert.equal(calls[2], manual);
+    } finally {
+      release.resolve();
+      await cx.settle();
+    }
+    assert.deepEqual(calls.toSorted(), paths.toSorted());
+  });
 }));
 
 await testAsync("slow status scans back off without freezing tracking, action checks or explicit refreshes", () => engineRepos(async ({ a, commit, write, engine, cx }) => {
@@ -4372,21 +4890,24 @@ await testAsync("slow status scans back off without freezing tracking, action ch
     Date.now = () => time;
     try {
       write(a, "dirty");
-      engine.refreshDue([a], cx);
+      refreshSidebar(engine, [a], cx);
       await cx.settle();
       assert.equal(engine.git.get(a).dirty, true);
       const deadline = time + 120_000;
       for (const at of [deadline - 65_000, deadline - 5_000]) {
         time = at;
-        engine.refreshDue([a], cx);
+        refreshSidebar(engine, [a], cx);
         await cx.settle();
       }
-      engine.refreshDue([a], cx);
-      assert.equal(engine.staleAt, deadline, "the next automatic read must not skip the end of the status backoff");
+      refreshSidebar(engine, [a], cx);
+      assert.equal(engine.reads.scans.get(a).next, deadline, "the next automatic read must not skip the end of the status backoff");
       commit(a, "pushed later");
       await changeGitFolder(engine, cx, engine.git.get(a).common, ["HEAD", "refs/heads/main"]);
       assert.equal(engine.git.get(a).ahead, 1);
       assert.equal(statuses, 1, "watch reads still track the branch during backoff");
+      await engine.fetchRepo(engine.git.get(a).common, a, cx, true);
+      await cx.settle();
+      assert.equal(statuses, 1, "auto-fetch must respect the same two-minute backoff");
       assert.equal(engine.git.get(a).dirty, true, "keep the last pencil until status answers");
       configs = 0;
       await engine.request("stash", a, cx);
@@ -4407,7 +4928,7 @@ await testAsync("Git settings reread only affected configs and recover from glob
   const linked = join(dir, "topic");
   git(a, ["worktree", "add", "-q", "-b", "topic", linked]);
   const all = [a, b, linked];
-  engine.refreshDue(all, cx);
+  refreshSidebar(engine, all, cx);
   await cx.settle();
   const { exec } = globalThis.herdrStandIn;
   const calls = [];
@@ -4444,14 +4965,14 @@ await testAsync("Git settings reread only affected configs and recover from glob
 async function duringFirstScan(engine, paths, operation) {
   const { exec } = globalThis.herdrStandIn, scan = context();
   const waiting = new Set(paths), ready = Promise.withResolvers(), release = Promise.withResolvers();
-  engine.refreshDue([], scan);
+  refreshSidebar(engine, [], scan);
   await withStandIn("exec", async (cmd, args, opts) => {
     const result = await exec(cmd, args, opts);
     if (args.includes("for-each-ref") && waiting.delete(opts.cwd) && !waiting.size) ready.resolve();
     if (args.includes("status") && args.includes("--untracked-files=no")) await release.promise;
     return result;
   }, async () => {
-    engine.refreshDue(paths, scan);
+    refreshSidebar(engine, paths, scan);
     await ready.promise;
     try {
       await operation();
@@ -4478,7 +4999,7 @@ await testAsync("a Git action does not reopen a row removed while it ran", () =>
   const { exec } = globalThis.herdrStandIn;
   write(a, "to stash");
   await withStandIn("exec", (cmd, args, opts) => {
-    if (args.includes("stash") && args.includes("push")) engine.refreshDue([], cx);
+    if (args.includes("stash") && args.includes("push")) refreshSidebar(engine, [], cx);
     return exec(cmd, args, opts);
   }, async () => {
     await engine.request("stash", a, cx);
@@ -4487,6 +5008,26 @@ await testAsync("a Git action does not reopen a row removed while it ran", () =>
     assert.equal(engine.configKnown.has(a), false);
   });
 }));
+
+for (const reopen of ["before", "after"]) {
+  await testAsync(`a Git failure cannot mark a checkout reopened ${reopen} the response`, () => engineRepos(async ({ a, write, engine, cx }) => {
+    const { exec } = globalThis.herdrStandIn;
+    write(a, "to stash");
+    await withStandIn("exec", (cmd, args, opts) => {
+      if (!args.includes("stash") || !args.includes("push")) return exec(cmd, args, opts);
+      refreshSidebar(engine, [], cx);
+      if (reopen === "before") refreshSidebar(engine, [a], cx);
+      return Promise.resolve({ code: 1, stderr: "failed", stdout: "" });
+    }, async () => {
+      await engine.request("stash", a, cx);
+      await cx.settle();
+      assert.match(app.notes.at(-1).title, /Stash failed/);
+      if (reopen === "after") refreshSidebar(engine, [a], cx);
+      await cx.settle();
+      assert.equal(engine.failed.has(a), false);
+    });
+  }));
+}
 
 await testAsync("a closing sidebar drops a pending config read and the refs it belongs to", () => engineRepos(async ({ a, engine, cx }) => {
   const { exec } = globalThis.herdrStandIn, before = engine.git.get(a);
@@ -4635,7 +5176,7 @@ await testAsync("a dirty linked checkout keeps its open PR on hover and opens th
   const refresh = async () => {
     engine.refreshGit([a, root], cx);
     await cx.settle();
-    engine.refreshDue([a, root], cx);
+    refreshSidebar(engine, [a, root], cx);
     await cx.settle();
   };
   await refresh();
@@ -4683,7 +5224,7 @@ await testAsync("the checkout loses its PR when the remote or branch changes, Gi
     engine.refreshGit([a], cx);
     await cx.settle();
     const before = hint();
-    engine.refreshDue([a], cx);
+    refreshSidebar(engine, [a], cx);
     if (advance) assert.equal(hint(), before, "a periodic refresh keeps the same row and menu until gh answers");
     await cx.settle();
     return hint();
@@ -4719,7 +5260,7 @@ await testAsync("the worktree menu copies and opens the root from a nested sessi
   mkdirSync(nested);
   const [{ place: { path } }] = run([agent("Review", nested, { named: true, branch: "feat/review" })]);
   assert.equal(path, nested);
-  engine.refreshDue([path], cx);
+  refreshSidebar(engine, [path], cx);
   await cx.settle();
   const state = engine.git.get(path);
   const panel = new RepoSpaces();
@@ -4769,7 +5310,7 @@ await testAsync("the worktree menu copies and opens the root from a nested sessi
 await testAsync("a pull and a stash exclude each other across folders of one checkout", () => engineRepos(async ({ a, engine, cx }) => {
   const sub = join(a, "sub");
   mkdirSync(sub);
-  engine.refreshDue([a, sub], cx);
+  refreshSidebar(engine, [a, sub], cx);
   await cx.settle();
   const state = engine.git.get(a);
   const actions = () => engine.actionsOf(sub, engine.git.get(sub), { dirty: true });
@@ -4793,7 +5334,7 @@ await testAsync("a click or Enter on a checkout or folder row folds it, and a st
     agent("Primary", a, { named: true }), agent("Review", root, { named: true, branch: "feat/review" }), agent("Notes", folder, { named: true, branch: null }),
   ]).map((item) => item.place);
   assert.deepEqual(places.map((x) => x.path), [a, root, folder]);
-  engine.refreshDue([root, folder], cx);
+  refreshSidebar(engine, [root, folder], cx);
   await cx.settle();
   assert.equal(engine.git.get(folder), null, "the notes folder is outside git");
   storage.clear();
@@ -4937,9 +5478,10 @@ await testAsync("Pop uses the stash selected in the menu or stops if it changed"
   git(a, ["stash", "push"]);
   const sidebar = menuFor(a, engine, cx);
   await cx.settle();
+  const selected = { git: engine.git.get(a), stashSha: sidebar.facts.stashSha };
   write(a, "theirs");
   git(a, ["stash", "push"]);
-  sidebar.chooseItem("pop", a, cx);
+  sidebar.chooseItem("pop", a, cx, selected);
   await cx.settle();
   assert.deepEqual(logged(), []);
   assert.match(app.notes[0].body, /newest stash changed/);
@@ -4950,11 +5492,12 @@ await testAsync("Abort merge from a stale menu cannot abort a later rebase", () 
   await conflictedPull(repos);
   const sidebar = menuFor(a, engine, cx);
   await cx.settle();
-  assert.equal(sidebar.menuItems({ path: a, key: a }, engine.git.get(a)).find((item) => item?.[0] === "abort")[1], "Abort merge");
+  const selected = { git: engine.git.get(a) };
+  assert.equal(sidebar.menuItems({ path: a, key: a }, selected.git).find((item) => item?.[0] === "abort")[1], "Abort merge");
   git(a, ["merge", "--abort"]);
   const rebase = spawnSync("git", ["rebase", "origin/main"], { cwd: a, env: app.env, encoding: "utf8" });
   assert.equal(rebase.status, 1, rebase.stderr);
-  sidebar.chooseItem("abort", a, cx);
+  sidebar.chooseItem("abort", a, cx, selected);
   await cx.settle();
   assert.deepEqual(logged(), ["pull"]);
   assert.equal(git(a, ["diff", "--name-only", "--diff-filter=U"]), "f\n");
@@ -4967,7 +5510,7 @@ await testAsync("the sidebar reads pull and auto-fetch settings for each worktre
   git(sibling, ["config", "--worktree", "pull.ff", "only"]);
   git(sibling, ["config", "--worktree", "herdr.autofetch", "true"]);
   git(sibling, ["branch", "--set-upstream-to=origin/main"]);
-  engine.refreshDue([a, sibling], cx);
+  refreshSidebar(engine, [a, sibling], cx);
   await cx.settle();
   const pull = (path) => engine.actionsOf(path, { ...engine.git.get(path), ahead: 1, behind: 1 }).pull;
   assert.equal(pull(sibling).enabled, false);
@@ -4994,6 +5537,46 @@ await testAsync("Sync reports an unreadable branch after pull and never pushes i
   } finally {
     globalThis.herdrStandIn.exec = exec;
   }
+}));
+
+await testAsync("a Pop click checks the stash shown before the menu facts refreshed", () => engineRepos(async ({ a, git, write, engine, cx }) => {
+  write(a, "mine");
+  git(a, ["stash", "push"]);
+  const panel = Object.assign(panelOf(), { engine });
+  const [{ place }] = run([agent("Review", a, { named: true })]);
+  panel.openMenu(place.id, cx, a);
+  await cx.settle();
+  const pop = getRow(panel.placeRow(place, 1, null, true, {}), `menu-pop-${place.id}`);
+  write(a, "theirs");
+  git(a, ["stash", "push"]);
+  panel.loadFacts(a, cx);
+  await cx.settle();
+  pop.click({}, { ...cx, stop_propagation() {} });
+  await cx.settle();
+  assert.equal(git(a, ["stash", "list"]).trim().split("\n").length, 2);
+  assert.match(app.notes[0].body, /newest stash changed/);
+}));
+
+await testAsync("a Push click cannot use a new upstream learned since the menu was drawn", () => engineRepos(async ({ a, dir, git, commit, engine, cx }) => {
+  const base = git(a, ["rev-parse", "HEAD"]);
+  git(a, ["push", "-q", "origin", "main:refs/heads/other"]);
+  commit(a, "local");
+  engine.refreshGit([a], cx);
+  await cx.settle();
+  const panel = Object.assign(panelOf(), { engine });
+  const [{ place }] = run([agent("Review", a, { named: true })]);
+  panel.openMenu(place.id, cx, a);
+  await cx.settle();
+  const push = getRow(panel.placeRow(place, 1, null, true, {}), `menu-push-${place.id}`);
+  assert.match(push.tip, /origin\/main/);
+  git(a, ["branch", "--set-upstream-to=origin/other", "main"]);
+  engine.refreshGit([a], cx);
+  await cx.settle();
+  assert.equal(engine.git.get(a).upstream, "origin/other");
+  push.click({}, { ...cx, stop_propagation() {} });
+  await cx.settle();
+  for (const branch of ["main", "other"]) assert.equal(git(join(dir, "remote.git"), ["rev-parse", branch]), base);
+  assert.match(app.notes.at(-1).body, /upstream changed/);
 }));
 
 await testAsync("Push targets the displayed upstream even with a different pushRemote", () => engineRepos(async ({ a, dir, git, commit, engine, cx }) => {
@@ -6363,14 +6946,14 @@ await testAsync("a session that starts during the git read gets a confirmation",
 await testAsync("a session in another folder of the checkout also needs confirmation", () => engineRepos(async ({ a, b, engine, cx, view, logged }) => {
   const sub = join(a, "sub");
   mkdirSync(sub);
-  engine.refreshDue([a, sub], cx);
+  refreshSidebar(engine, [a, sub], cx);
   await cx.settle();
   view.items = [working(sub), working(b)];
   await engine.request("pull", a, cx);
   await cx.settle();
   assert.deepEqual(logged(), []);
   assert.equal(app.overlays[0]?.mod, "repo-confirm");
-  engine.refreshDue([], cx); // The rail hides Git controls, but the palette still works.
+  refreshSidebar(engine, [], cx); // The rail hides Git controls, but the palette still works.
   await engine.request("pull", a, cx);
   await cx.settle();
   assert.deepEqual(logged(), []);
@@ -6395,3 +6978,94 @@ await testAsync("an old confirmation cannot run a newer operation in a different
 }));
 
 console.log(`herdr-app repo-spaces: ${cases} cases passed${skipped ? `, ${skipped} skipped` : ""}`);
+
+if (process.argv.includes("--benchmark")) await benchmarkSidebar();
+
+// Keep timings separate from pass/fail checks. These measure the real sidebar
+// code with the test host, without touching a user's history, Git or terminals.
+async function benchmarkSidebar() {
+  const host = globalThis.herdrStandIn;
+  host.readTextFile = async () => null;
+  const tasks = [];
+  let searches = 0, listings = 0;
+  host.home = () => home;
+  host.layout = () => ({ children: [{ id: "sidebar", size: { px: 300 } }] });
+  host.exec = async (cmd, args) => {
+    if (cmd === "zsh") listings++;
+    if (!cmd.endsWith("/workbench-search")) return { code: 0, stdout: "" };
+    const { op } = JSON.parse(args[0]);
+    if (op === "query") searches++;
+    const data = op === "query" ? { rows: [], counts: { all: 0, running: 0, blocked: 0, completed: 0 } } : {};
+    return { code: 0, stdout: JSON.stringify(data) };
+  };
+  const events = {
+    notify() {},
+    focus_handle: () => ({ is_focused: () => false, focus() {}, release() {} }),
+    spawn(fn) { tasks.push(fn(cx)); },
+    sleep: () => new Promise((resolve) => setImmediate(resolve)),
+  };
+  const { cx, tick: advance } = frameContext(events);
+  async function settle() {
+    while (tasks.length) await Promise.all(tasks.splice(0));
+  }
+  for (const n of [17, 50, 200]) {
+    const list = Array.from({ length: n }, (_, i) => agent(`Task ${i}`, main, { active: !i, status: "working" }));
+    host.spaces = () => list.map((x) => x.s);
+    host.panes = () => list.flatMap((x) => x.ps);
+    const panel = drawPanel();
+    panel.scroll.viewport_size = () => ({ height: 720 });
+    const samples = [];
+    for (let i = 0; i < 120; i++) {
+      const start = performance.now();
+      panel.render(cx);
+      if (i >= 20) samples.push(performance.now() - start);
+      advance();
+    }
+    samples.sort((a, b) => a - b);
+    const order = list.map((x) => x.s.id);
+    const commands = moves(order, [...order.slice(1), order[0]]).length;
+    console.log(`${n} spaces: render p50 ${samples[49].toFixed(2)} ms, p95 ${samples[94].toFixed(2)} ms, first-to-last moves ${commands}`);
+    await settle();
+  }
+
+  const history = new SessionHistory("bench");
+  history.tracked = new Map();
+  listings = 0;
+  for (let i = 0; i < 10; i++) {
+    history.confirmClosed({ tool: "codex", id: String(i), cwd: main, path: main, folder: main, activeAt: Date.now() }, cx);
+  }
+  await settle();
+  console.log(`10 simultaneous closes without matches: ${listings} history listings`);
+  const search = panelOf().results;
+  search.open(cx);
+  await settle();
+  searches = 0;
+  for (let i = 1; i <= 20; i++) {
+    search.update(cx, "a".repeat(i));
+    await Promise.resolve();
+  }
+  advance();
+  await settle();
+  search.close();
+  console.log(`Queries for 20 search edits: ${searches}`);
+
+  // Sample the periodic callbacks of an idle, visible 200-space sidebar.
+  // Start with a settled layout and keep all user data and I/O mocked.
+  const panel = new RepoSpaces();
+  const intervals = [];
+  panel.init({}, { ...cx, spawn() {}, timer: { every: (ms, run) => intervals.push({ ms, run }) } });
+  panel.refreshPins = () => {};
+  for (let i = 0; i < 2; i++) {
+    panel.render(cx);
+    advance();
+    await settle();
+  }
+  const start = process.cpuUsage();
+  for (const { ms, run } of intervals) {
+    for (let t = ms; t <= 60_000; t += ms) run(cx);
+  }
+  await settle();
+  const { user, system } = process.cpuUsage(start);
+  console.log(`Idle callbacks per simulated minute: ${((user + system) / 1000).toFixed(2)} ms CPU`);
+  console.log(`Peak process RSS: ${(process.resourceUsage().maxRSS / 1024).toFixed(1)} MiB`);
+}

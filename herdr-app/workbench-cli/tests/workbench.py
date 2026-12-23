@@ -83,6 +83,9 @@ def fake(tool, args):
         return
     if tool == "codex" and args == ["app-server"]:
         name = Path(os.environ.get("CODEX_HOME", ".codex")).name.removeprefix(".codex-")
+        if "WORKBENCH_TEST_SERVERS" in os.environ:
+            with open(os.environ["WORKBENCH_TEST_SERVERS"], "a") as log:
+                print(name, file=log)
         used, title = {
             ".codex": (42, "Known Codex thread"),
             "reserve": (81, "Reserve thread"),
@@ -421,6 +424,54 @@ def test_list_repos(home, env, direct, installed, fake_tool):
     ]
 
 
+def test_session_batch(home, env, direct):
+    """Exact folders share a Codex server per available account and keep their own limits."""
+    folders = [home / f"notes {n}" for n in range(9)] + [home / "notes-0"]
+    folders[3] = home / "notes]3"
+    for folder in folders:
+        folder.mkdir(parents=True)
+    primary, reserve = home / ".codex", home / ".codex-reserve"
+    primary.mkdir()
+    reserve.mkdir()
+    probes = home / "servers"
+    env = {
+        **env,
+        "HOME": str(home),
+        "CODEX_HOME": str(reserve),
+        "WORKBENCH_TEST_CWD": str(folders[3]),
+        "WORKBENCH_TEST_SERVERS": str(probes),
+    }
+
+    def save(folder, account, session):
+        slug = re.sub(r"[^a-zA-Z0-9]", "-", str(folder))
+        path = home / account / "projects" / slug / f"{session}.jsonl"
+        transcript(path, folder, f"Title {session}")
+        return str(path)
+
+    # Two folders have the same Claude slug. Two profiles have the same conversation ID.
+    for n in range(32):
+        save(folders[0], ".claude", f"recent-{n}")
+    for folder in folders[1:]:
+        save(folder, ".claude", folder.name)
+    copy = save(folders[3], ".claude", "shared")
+    save(folders[3], ".claude-work", "shared")
+    sessions = home / ".claude-work/sessions"
+    sessions.mkdir()
+    (sessions / "active.json").write_text(json.dumps({"pid": os.getpid(), "sessionId": "shared"}))
+    rows = direct(
+        "-f", HELPERS / "workbench-data.zsh", "sessions-batch", *folders,
+        cwd=home, env=env, command="/bin/zsh",
+    )
+    assert sorted(probes.read_text().splitlines()) == [".codex", "reserve"]
+    for folder in folders:
+        items = [row for row in rows if row[5] == str(folder) and row[0] == "r"]
+        assert len(items) == (30 if folder == folders[0] else 2 if folder == folders[3] else 1), items
+    assert [row[1] for row in rows if row[1].endswith("/shared.jsonl")] == [copy]
+    assert sorted(row[3] for row in rows if row[0] == "x") == ["codex", "codex-reserve"]
+    listed = direct("--list", "sessions", cwd=folders[3], env=env)
+    assert [row[1] for row in listed if row[1].endswith("/shared.jsonl")] == [copy]
+
+
 def test_worker_sessions(home, env, direct, case):
     """The list and picker mark only coordinator assignments in the first message."""
     folder = home / ".local/src/acme/api/main"
@@ -601,7 +652,7 @@ def test(root):
 
     # A running session has no resume row, also beside a sessions file that does
     # not parse, and a pid that is not positive names no running session.
-    sessions = home / ".claude/sessions"
+    sessions = profile / "sessions"
     sessions.mkdir()
     (sessions / "0.json").write_text('{"pid": 1, "sessionId": "')
     resume = ["r", str(project / "claude-id.jsonl")]
@@ -977,6 +1028,8 @@ def test(root):
     (bin_dir / "codex").unlink()
     unavailable()
     (bin_dir / "codex").symlink_to(fake_tool)
+
+    test_session_batch(root / "downloads/batch", env, direct)
 
     # Both homes have the same thread ID in the same checkout. The title starts
     # with the Codex mark, and ACCT names only the reserve account.

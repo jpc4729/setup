@@ -9,12 +9,15 @@ const storage = new Map();
 globalThis.localStorage = {
   getItem(key) {
     if (app.readError) throw Error("Cannot read notes");
+    if (key.startsWith("stickies:")) app.stackReads++;
     return storage.get(key) ?? app.missing;
   },
   setItem(key, value) {
     if (app.writeError === true || app.writeError === key) throw Error("Disk full");
+    app.writes.push({ key, bytes: Buffer.byteLength(value) });
     storage.set(key, value);
   },
+  removeItem(key) { storage.delete(key); },
   flush: () => app.flush?.(),
 };
 const host = `
@@ -84,12 +87,22 @@ const { repository } = await import("../herdr-app/mods/repo-notes/discovery.js")
 
 const tasks = [];
 const cx = {
-  notify() {}, stop_propagation() {}, spawn(fn) { tasks.push(fn(cx)); },
+  notify() { app.redraws++; }, stop_propagation() {}, spawn(fn) { tasks.push(fn(cx)); },
   async sleep() {},
   focus_handle: () => ({ focus() { app.focus = this; } }),
 };
 async function settle() {
   while (tasks.length) await Promise.all(tasks.splice(0));
+}
+function delayFirstFlush() {
+  const gate = Promise.withResolvers();
+  const stats = { calls: 0, active: 0, peak: 0, finish: gate.resolve };
+  app.flush = async () => {
+    stats.peak = Math.max(stats.peak, ++stats.active);
+    if (++stats.calls === 1) await gate.promise;
+    stats.active--;
+  };
+  return stats;
 }
 function block(part) {
   app.props = { part };
@@ -104,8 +117,10 @@ function block(part) {
   return view;
 }
 const element = (row, id) => row.name === id ? row : row.filter(Array.isArray).map((child) => element(child, id)).find(Boolean);
+const fields = (row) => row.flat(Infinity).filter((v) => v?.edit);
+const values = (row) => fields(row).map((input) => input.value());
 // The current checkout is the only worktree expanded by default.
-const editor = (row) => (element(row, "worktrees") ?? row).flat(Infinity).find((v) => v?.edit);
+const editor = (row) => fields(element(row, "worktrees") ?? row)[0];
 const label = (row) => row.flat(Infinity).filter((v) => typeof v === "string").join(" ");
 async function render(view) {
   view.render(cx);
@@ -121,7 +136,7 @@ async function test(name, fn) {
     width: 1720, height: 690, zoom: 1, focus: null, revealed: null, tools: { id: "repo-tools", size: { px: 208 } },
     sidebar: { id: "sidebar", size: { px: 363 } }, panel: { id: "panel", hidden: true, children: [{ id: "panel-body", active: "files" }] },
     commands: [], notices: [], shared: {}, machine: null, checking: false, readError: false, writeError: false, flush: null,
-    worktrees: singleTree, missing: null,
+    worktrees: singleTree, missing: null, writes: [], redraws: 0, stackReads: 0,
     exec: async (cmd, args, { cwd }) => {
       if (args[2] === "worktree") {
         assert.deepEqual([cmd, args], ["env", ["LC_ALL=C", "git", "worktree", "list", "--porcelain", "-z"]]);
@@ -301,6 +316,10 @@ await test("a failed save keeps the draft through checkout changes and offers a 
   const notes = block();
   const first = editor(await render(notes));
   app.writeError = true;
+  first.edit("Remove", cx);
+  app.redraws = 0;
+  first.edit("", cx);
+  assert.equal(app.redraws, 1, "the empty note hint must return even when saving fails");
   first.edit("Keep this", cx);
   await settle();
   app.pane.cwd = "/elsewhere";
@@ -309,11 +328,14 @@ await test("a failed save keeps the draft through checkout changes and offers a 
   const again = await render(notes);
   assert.equal(editor(again).value(), "Keep this");
   assert.match(label(again), /Not saved/);
+  app.redraws = 0;
+  editor(again).edit("Keep this too", cx);
+  assert.equal(app.redraws, 0);
   app.writeError = false;
   element(again, "retry-save").click({}, cx);
   await settle();
   assert.match(label(notes.render(cx)), /Saved/);
-  assert.equal(editor(await render(block())).value(), "Keep this");
+  assert.equal(editor(await render(block())).value(), "Keep this too");
 });
 
 async function expectVersions(saved, ...copies) {
@@ -418,19 +440,65 @@ await test("Retry after a failed write protects another editor's newer note", as
   await expectVersions("Newer", "Local");
 });
 
+await test("rapid edits save the latest note and sticky without a flush or redraw per keystroke", async () => {
+  const notes = block();
+  const note = editor(await render(notes));
+  async function type(input, name, redraws) {
+    app.writes = [];
+    app.stackReads = 0;
+    app.redraws = 0;
+    const flush = delayFirstFlush();
+    for (let i = 1; i <= 100; i++) input.edit(`Revision ${i}`, cx);
+    flush.finish();
+    await settle();
+    const bytes = app.writes.reduce((total, write) => total + write.bytes, 0);
+    if (process.env.VERBOSE) console.log(name, { flushes: flush.calls, peak: flush.peak, redraws: app.redraws, bytes, stackReads: app.stackReads });
+    assert.equal(app.stackReads, 0, "typing should not read the full stack");
+    assert.equal(flush.calls, 2);
+    assert.equal(flush.peak, 1);
+    assert.equal(app.redraws, redraws);
+    assert.equal(new Set(app.writes.map((write) => write.key)).size, 1);
+    return bytes;
+  }
+  await type(note, "note", 2);
+  assert.equal(storage.get("/repo/main"), "Revision 100");
+  const sizes = [];
+  for (const count of [1, 100]) {
+    const key = "stickies:/repo/main";
+    const legacy = Array.from({ length: count }, (_, i) => ({
+      id: "card" + i, title: "Title", body: "x".repeat(512), folded: false, color: 0,
+    }));
+    storage.clear();
+    storage.set(key, JSON.stringify(legacy));
+    const view = stickies();
+    const body = fields(await render(view))[1];
+    sizes.push(await type(body, `${count} stickies`, 0));
+    assert.equal(storage.get(key), JSON.stringify(legacy));
+    assert.equal(fields(view.render(cx))[1], body);
+    const restored = values(await render(stickies()));
+    assert.deepEqual(restored, legacy.flatMap((item, i) => [item.title, i ? item.body : "Revision 100"]));
+  }
+  assert.equal(sizes[1], sizes[0], "writing one card must not write other cards");
+});
+
 await test("closing during a pending flush never writes a stale edit over another window", async () => {
   const notes = block();
   const input = editor(await render(notes));
   let finish;
   app.flush = () => new Promise((resolve) => { finish = resolve; });
+  input.edit("Earlier", cx);
   input.edit("Pending", cx);
   const pending = tasks.shift();
   app.flush = null;
   const other = block();
   editor(await render(other)).edit("Newer", cx);
-  await notes.close();
+  let flushes = 0;
+  app.flush = () => { flushes++; };
+  const closing = notes.close();
+  assert.equal(flushes, 0);
   finish();
-  await pending;
+  await Promise.all([pending, closing]);
+  assert.equal(flushes, 1);
   await expectVersions("Newer", "Pending");
 });
 
@@ -545,8 +613,6 @@ function stickies() {
   return block("stickies");
 }
 const cards = (row) => element(row, "sticky-list") ?? [];
-const fields = (row) => row.flat(Infinity).filter((v) => v?.edit);
-const values = (row) => fields(row).map((input) => input.value());
 function click(row, id) {
   const button = element(row, id);
   assert.ok(button, `Missing ${id}`);
@@ -824,7 +890,12 @@ await test("Stickies keeps separate General, repository and old checkout stacks 
   assert.deepEqual(values(await render(again)), ["Main", "here"]);
   assert.deepEqual(values(choose(again, "repo")), ["Repo", "together"]);
   assert.deepEqual(values(choose(again, "general")), ["Personal", "everywhere"]);
-  assert.deepEqual([...storage.keys()], ["stickies:/repo/main", "stickies:repo:/repo/main", "stickies:/repo/wt", "stickies:general"]);
+  const paths = ["/repo/main", "repo:/repo/main", "/repo/wt", "general"];
+  assert.deepEqual([...storage.keys()], paths.flatMap((path) => {
+    const key = `stickies:${path}`;
+    const [{ id }] = JSON.parse(storage.get(key));
+    return [`sticky-list:${path}`, key, `sticky:${JSON.stringify([path, id])}`];
+  }));
 });
 
 await test("General works without a local pane, hides remotely and leaves plain folder keys intact", async () => {
@@ -1119,7 +1190,9 @@ await test("a fold from the previous render keeps a failed edit for Retry", asyn
   const row = cards(view.render(cx))[0];
   app.writeError = true;
   body.edit("draft", cx);
+  app.redraws = 0;
   action(row, "fold");
+  assert.equal(app.redraws, 1, "folding must still hide the editor while writes fail");
   app.writeError = false;
   action(cards(view.render(cx))[0], "retry");
   const reopened = stickies();
@@ -1148,6 +1221,20 @@ await test("submitting a sticky title moves focus only to a visible body", async
   title.focus();
   title.submit({}, cx);
   assert.equal(app.focus === title, true, "A folded sticky must keep focus on its title");
+});
+
+await test("a burst of title edits refreshes the sticky action labels once", async () => {
+  const view = stickies();
+  const body = await add(view, "Before", "text");
+  const [title] = fields(view.render(cx));
+  app.redraws = 0;
+  title.edit("A", cx);
+  title.edit("After", cx);
+  body.edit("Latest", cx);
+  await settle();
+  assert.equal(app.redraws, 1);
+  const card = cards(view.render(cx))[0];
+  assert.equal(element(card, card.name.replace("sticky-", "remove-")).tip, "Delete After…");
 });
 
 await test("folding a stale sticky reflects a newer edit or deletion without recovering it", async () => {
@@ -1201,6 +1288,28 @@ await test("a failed deletion offers Retry and never deletes a newer edit on ret
   assert.deepEqual(values(await render(b)), ["Review", "changed"]);
 });
 
+await test("an unchanged Retry button saves the newest edit but cannot retry a later deletion", async () => {
+  const view = stickies();
+  const input = await add(view, "Review", "original");
+  app.writeError = true;
+  input.edit("one", cx);
+  const first = cards(view.render(cx))[0];
+  app.redraws = 0;
+  input.edit("two", cx);
+  assert.equal(app.redraws, 0);
+  app.writeError = false;
+  action(first, "retry");
+  assert.deepEqual(values(await render(stickies())), ["Review", "two"]);
+  app.writeError = true;
+  input.edit("three", cx);
+  const failed = cards(view.render(cx))[0];
+  action(failed, "remove");
+  action(cards(view.render(cx))[0], "delete");
+  app.writeError = false;
+  action(failed, "retry");
+  assert.deepEqual(values(await render(stickies())), ["Review", "two"]);
+});
+
 await test("failed sticky saves keep drafts through checkout changes and retry against the latest version", async () => {
   const view = stickies(), other = stickies();
   const input = await add(view, "Conflict", "before");
@@ -1223,6 +1332,25 @@ await test("failed sticky saves keep drafts through checkout changes and retry a
   assert.deepEqual(values(await render(stickies())), ["Conflict", "mine", "New", "another draft", "Conflict", "theirs"]);
   app.pane.cwd = "/repo/linked";
   assert.deepEqual(values(await render(stickies())), ["Linked", "separate"]);
+});
+
+await test("a failed sticky edit stays recoverable after another window deletes it and the scope reloads", async () => {
+  const view = stickies(), other = stickies();
+  const input = await add(view, "Title", "before");
+  const card = cards(await render(other))[0];
+  app.writeError = true;
+  input.edit("mine", cx);
+  choose(view, "general");
+  app.writeError = false;
+  action(card, "remove");
+  action(cards(other.render(cx))[0], "delete");
+  await settle();
+  assert.deepEqual([...storage.keys()], ["sticky-list:/repo/main", "stickies:/repo/main"]);
+  const failed = cards(choose(view, "tree"))[0];
+  action(failed, "retry");
+  const recovered = await render(stickies());
+  assert.deepEqual(values(recovered), ["Title", "mine"]);
+  assert.match(label(recovered), /Copy/);
 });
 
 await test("out-of-order sticky flushes cannot clear newer errors and final flush failures are reported", async () => {
@@ -1276,9 +1404,13 @@ await test("closing while a flush is pending respects a later confirmed deletion
   action(cards(row)[0], "remove");
   action(cards(other.render(cx))[0], "delete");
   await settle();
-  await view.close();
+  let flushes = 0;
+  app.flush = () => { flushes++; };
+  const closing = view.close();
+  assert.equal(flushes, 0);
   finish();
-  await pending;
+  await Promise.all([pending, closing]);
+  assert.equal(flushes, 1);
   assert.deepEqual(values(await render(stickies())), []);
 });
 
@@ -1320,6 +1452,14 @@ await test("unreadable or malformed stickies cannot be overwritten even by a pen
     assert.equal(storage.get(key), bad);
   }
   storage.set(key, saved);
+  const cardKey = [...storage.keys()].find((name) => name.startsWith("sticky:"));
+  const card = storage.get(cardKey);
+  const wrong = JSON.stringify({ ...JSON.parse(card), id: "different" });
+  storage.set(cardKey, wrong);
+  assert.equal(fields(await render(stickies())).length, 0);
+  text.edit("draft", cx);
+  assert.equal(storage.get(cardKey), wrong);
+  storage.set(cardKey, card);
   await view.close();
   app.readError = true;
   const reloaded = stickies(), failed = await render(reloaded);

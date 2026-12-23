@@ -25,10 +25,11 @@ const read = { messages: [message(12)], offset: 12, more: false };
 const cursor = (offset, reverse = false) => ({ offset, byte: 0, reverse });
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 
-function setup(handle) {
+function setup(handle, inline = false) {
   const calls = [], runs = [], tasks = [];
   const cx = {
-    spawn(fn) { tasks.push(Promise.resolve().then(() => fn(cx))); },
+    async sleep() {},
+    spawn(fn) { tasks.push(inline ? fn(cx) : Promise.resolve().then(() => fn(cx))); },
     notify() {},
     async settle() { while (tasks.length) await Promise.all(tasks.splice(0)); },
   };
@@ -122,6 +123,103 @@ test("cached rows arrive before refresh, and old query, refresh and closed-view 
   late.resolve(page([hit("late")]));
   await cx.settle();
   assert.deepEqual(search.rows, []);
+});
+
+test("rapid edits dispatch only the settled query even when spawn starts inline and another query stalls", async () => {
+  const stalled = Promise.withResolvers(), refresh = Promise.withResolvers();
+  const { cx, calls, search } = setup(({ op, q }) => {
+    if (op === "refresh") return refresh.promise;
+    return q === "stalled" ? stalled.promise : page([hit(q)]);
+  }, true);
+  const queries = () => calls.filter((c) => c.op === "query").map((c) => c.q);
+  let wait = Promise.withResolvers();
+  cx.sleep = () => wait.promise;
+  search.open(cx, "cached");
+  await tick();
+  assert.equal(search.rows[0].name, "cached");
+  search.update(cx, "stalled");
+  assert.deepEqual(search.rows, []);
+  assert.equal(search.selected, "");
+  assert.equal(search.loading, true);
+  refresh.resolve({ changed: false });
+  await tick();
+  assert.deepEqual(queries(), ["cached"], "a refresh must not bypass the pending edit");
+  wait.resolve();
+  await tick();
+  assert.deepEqual(queries(), ["cached", "stalled"]);
+  wait = Promise.withResolvers();
+  for (let i = 1; i <= 20; i++) {
+    search.update(cx, "a".repeat(i));
+    await Promise.resolve();
+  }
+  assert.equal(queries().length, 2);
+  wait.resolve();
+  await tick();
+  assert.deepEqual(queries(), ["cached", "stalled", "a".repeat(20)]);
+  assert.equal(search.rows[0].name, "a".repeat(20));
+  assert.equal(search.loading, false);
+  stalled.resolve(page([hit("late")]));
+  await cx.settle();
+  assert.equal(search.rows[0].name, "a".repeat(20));
+});
+
+test("typing into the inactive sidebar coalesces the opening edit with the rest of the word", async () => {
+  const wait = Promise.withResolvers(), refresh = Promise.withResolvers();
+  const { cx, calls, search } = setup(({ op, q }) => op === "refresh" ? refresh.promise : page([hit(q)]), true);
+  cx.sleep = () => wait.promise;
+  search.update(cx, "t");
+  search.update(cx, "test");
+  await tick();
+  assert.equal(search.loading, true);
+  assert.equal(calls.filter((c) => c.op === "query").length, 0);
+  wait.resolve();
+  await tick();
+  assert.deepEqual(calls.filter((c) => c.op === "query").map((c) => c.q), ["test"]);
+  assert.equal(search.rows[0].name, "test");
+  refresh.resolve({ changed: false });
+  await cx.settle();
+  assert.deepEqual(calls.filter((c) => c.op === "query").map((c) => c.q), ["test", "test"]);
+});
+
+test("a machine removed while an edit settles cannot supply a result or warning", async () => {
+  const { app, cx, calls, search } = setup(({ op, q }) => op === "refresh" ? {} : page([hit(q)]), true);
+  app.machines = () => [ready, studio];
+  search.open(cx);
+  await cx.settle();
+  calls.length = 0;
+  const wait = Promise.withResolvers();
+  cx.sleep = () => wait.promise;
+  search.update(cx, "new");
+  app.machines = () => [ready];
+  search.sync(cx);
+  wait.resolve();
+  await cx.settle();
+  assert.equal(calls.length, 1);
+  assert.deepEqual(search.warnings, []);
+  assert.deepEqual(search.rows.map((r) => r.name), ["new"]);
+});
+
+test("filters and sorts use the new text immediately and closing cancels any remaining edits", async () => {
+  const wait = Promise.withResolvers();
+  const { cx, calls, search } = setup(({ op, q }) => op === "refresh" ? {} : page([hit(q)]), true);
+  cx.sleep = () => wait.promise;
+  search.open(cx);
+  await cx.settle();
+  calls.length = 0;
+  search.update(cx, "filter");
+  search.update(cx, "filter", "running");
+  search.update(cx, "sort");
+  search.update(cx, "sort", "running", "recent");
+  assert.deepEqual(calls.map((c) => [c.q, c.state, c.sort]), [
+    ["filter", "running", "best"], ["sort", "running", "recent"],
+  ]);
+  search.update(cx, "closed");
+  search.close();
+  wait.resolve();
+  await cx.settle();
+  assert.equal(calls.length, 2);
+  assert.deepEqual(search.rows, []);
+  assert.equal(search.loading, false);
 });
 
 test("second-stage history can finish while the first stage is searchable", async () => {

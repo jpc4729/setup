@@ -52,6 +52,15 @@ enabled = false
 trace_upload = false
 mixpanel_enabled = false
 
+# Crash reports follow telemetry when unset; pinned false for the same reason.
+[diagnostics]
+error_reporting = false
+
+# No session sync. requirements.toml turns off the history upload, which Grok
+# does not read from this file.
+[relay]
+enabled = false
+
 # Match the codex/claude 120s foreground shell timeout.
 [toolset.bash]
 timeout_secs = 120.0

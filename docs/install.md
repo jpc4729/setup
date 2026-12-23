@@ -62,6 +62,7 @@ Run `./install.sh` to install, or `./install.sh --guard` to enable the [optional
 - Merges `codex/config.toml` separately into `~/.codex`, `~/.codex-reserve` and each `~/.codex-<name>` whose `AGENTS.md` links to the primary file. The installer backs up conflicting paths as `<name>.bak-<UTC time>` before linking `AGENTS.md`, `agents`, `rules`, `requirements.toml`, `hooks.json` and `mcp-oauth-locks` to their counterparts in `~/.codex`. Herdr can install the primary hook file later.
 - Requires a separate directory for each named Codex account. Each `auth.json` and `config.toml` must be a regular file with no other links. If a link prevents installation, inspect it before moving it to a backup. Keep the original shared files in `~/.codex`. Do not copy `auth.json` between accounts.
 - Merges settings for Claude Code, Codex and Grok. Repo values win for managed keys. Claude Code retains local permission hooks. Codex retains personal skill rules in order and puts managed rules last. Only [reserve](#codex-reserve) also gets settings from the primary Codex account. The installer removes retired keys such as `personality` and the name-keyed `apps.figma` and `apps.google_drive` in Codex. It clears permission lists in Claude and Grok, and prints a notice when the merge drops Claude rules. It does not count guard rules while the guard is on or being removed. With the [optional guard](#optional-guard) on, it then adds the guard lists to the Claude settings. It removes the old Claude command and review hooks from settings. It keeps unrelated hook commands.
+- Turns off telemetry, crash reports and feedback in Claude Code, Codex and Grok. In Claude Code this also stops [features that need feature flags](../claude/README.md#settings), such as `/ship`. `grok/requirements.toml` keeps Grok session history on your machine and replaces your own `~/.grok/requirements.toml`, with a `.bak`.
 - Disables bundled Codex system skills. Explicit connector approvals can survive the merge and pass from the primary account to [reserve](#codex-reserve). Check the `apps` entries in both configurations.
 - On macOS, writes the managed-hooks-only policy from `codex/requirements.toml` as an ordinary preference. [Codex requires a forced preference](https://github.com/openai/codex/blob/rust-v0.177.4/codex-rs/config/src/loader/macos.rs#L161-L187) to enforce it.
 
@@ -118,7 +119,7 @@ done
 claude/            → ~/.claude             the reference: rules, settings, nine agents, status line
 codex/             → ~/.codex              rules, config, eight agents, policy
                    → ~/.codex-<name>       shared instructions, separate Codex login and config
-grok/              → ~/.grok               rules, config, eight agents
+grok/              → ~/.grok               rules, config, eight agents, requirements
 guard/             → ~/.claude, ~/.codex   optional, only with --guard: Git approval prompts and tool blocks
 skills/my-skills/  → ~/.agents/skills      skills I wrote or adapted
 skills/vendored/   → ~/.agents/skills      vendored skills, pinned in skills-lock.json

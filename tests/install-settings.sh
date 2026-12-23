@@ -966,7 +966,7 @@ if apply normal; then fail 'invalid source TOML was accepted'; fi
 cp "$repo/codex/config.toml" "$fixture/codex/"
 cp "$repo/codex/AGENTS.md" "$fixture/codex/"
 cp "$repo/claude/settings.json" "$fixture/claude/"
-cp "$repo/grok/config.toml" "$fixture/grok/"
+cp "$repo"/grok/{config,requirements}.toml "$fixture/grok/"
 cat > "$fixture_home/.claude/settings.json" << 'JSON'
 {
   "permissions": {"allow":["old"], "ask":["old"], "deny":["old"], "defaultMode":"acceptEdits", "additionalDirectories":["local"]},
@@ -1007,6 +1007,9 @@ grep -Fq 'the merge drops Claude permission rules' "$log" || fail 'no notice aft
 yq -p toml -o json '.' "$fixture_home/.grok/config.toml" | jq -e '
   .ui.permission_mode == "always-approve" and .ui.yolo and .permission == {local:true}
 ' > /dev/null || fail 'Grok kept old rules or lost local settings'
+# Grok does not start if it cannot parse this file.
+yq -p toml -o json -e '.features.writeback == false' "$fixture_home/.grok/requirements.toml" > /dev/null ||
+  fail 'Grok session history upload is not off'
 for home in "$primary" "$reserve"; do
   yq -p toml -o json '.' "$home/config.toml" | jq -e '.developer_instructions | contains("A request to commit and push on main targets main directly.")' > /dev/null ||
     fail "missing Codex Git instructions in $home"

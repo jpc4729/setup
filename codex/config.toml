@@ -33,6 +33,9 @@ enabled = false
 [analytics]
 enabled = false
 
+[feedback]
+enabled = false
+
 [features]
 hooks = true
 memories = false

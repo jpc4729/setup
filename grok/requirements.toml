@@ -1,0 +1,5 @@
+# Grok reads this key only from requirements.toml. Keep the file valid: Grok
+# does not start if it cannot parse it.
+[features]
+# Keep session history on this machine, not on code.grok.com.
+writeback = false

@@ -370,7 +370,7 @@ cmp "$tmp/logs/custom-cs" "$installed_bin/cs" || fail 'installer replaced a cust
 [[ "$(state "$reserve/config.toml")" == "$initial_reserve" && -z "$(find "$reserve" -name '*.bak*')" ]] ||
   fail 'first rerun changed reserve settings or backed up a correct link'
 
-for revision in b951399 5ca347f8d84e48fd1971402b1b201816dd78587a 59c9cf29c83fff3fbc2ead18b91a1f79bc0bb9b0 63e23eb779213542102a5c68ca6f2aeb6491b2f9 c865ba23ddee3f9219534884eaf50c678ff7c1f9 c78549ae33cb5af2f3401779f468fce5f4f8e45f; do
+for revision in b951399 5ca347f8d84e48fd1971402b1b201816dd78587a 59c9cf29c83fff3fbc2ead18b91a1f79bc0bb9b0 63e23eb779213542102a5c68ca6f2aeb6491b2f9 c865ba23ddee3f9219534884eaf50c678ff7c1f9 c78549ae33cb5af2f3401779f468fce5f4f8e45f 6fd5e14; do
   legacy="$revision:skills/my-skills/workbench"
   git -C "$repo" cat-file -e "$legacy" 2> /dev/null || continue
   rm -r "$skills/workbench"
@@ -972,20 +972,23 @@ cat > "$fixture_home/.claude/settings.json" << 'JSON'
   "permissions": {"allow":["old"], "ask":["old"], "deny":["old"], "defaultMode":"acceptEdits", "additionalDirectories":["local"]},
   "hooks": {
     "SessionStart":[{"hooks":[{"command":"restore"}]}],
-    "PermissionRequest":[{"matcher":"Bash","hooks":[{"command":"local-check"}]}],
+    "PermissionRequest":[{"matcher":"Bash","hooks":[{"command":"local-check"},{"type":"command","command":"jq -c 'select(.permission_mode == \"bypassPermissions\" and (.tool_input.command // \"\" | test(\"\\\\b(rm|rmdir)\\\\b\"))) | {hookSpecificOutput: {hookEventName: \"PermissionRequest\", decision: {behavior: \"deny\", message: \"Refused without a prompt. Claude Code would ask the user about this Bash command, because it may remove a critical path such as ~, / or the working folder, or it cannot rule out a dangerous rm. Retry only in a safer form: a literal path, a ${VAR:?} guard on each variable in an rm path, or simpler commands in separate calls. If the task still needs this removal, continue the rest of the task and give the user the exact command to run.\"}}}'","timeout":10}]}],
     "PreToolUse":[{"matcher":"Bash","hooks":[{"command":"~/.claude/hooks/bash-reads.sh"},{"command":"~/own/bash-reads.sh"}]}],
     "Stop":[{"hooks":[{"command":"~/.claude/hooks/review-gate.sh"}]}],
     "SubagentStop":[{"hooks":[{"command":"~/.claude/hooks/worker-report.sh"}]}]
   }
 }
 JSON
+# An edited copy of the retired prompt hook is the user's own.
+jq '.hooks.PermissionRequest[0].hooks |= . + [.[1] | .timeout = 30]' "$fixture_home/.claude/settings.json" > "$tmp/logs/edited.json"
+cp "$tmp/logs/edited.json" "$fixture_home/.claude/settings.json"
 printf '%s\n' '[permission]' 'allow = ["old"]' 'ask = ["old"]' 'deny = ["old"]' 'local = true' > "$fixture_home/.grok/config.toml"
 cp "$repo/herdr/config.toml" "$fixture/herdr/"
 printf '%s\n' '[ui]' 'local = true' 'tab_bar_right = [{type = "hostname"}]' > "$herdr/config.toml"
 for tool in claude codex grok; do
   cp -R "$repo/$tool/agents" "$fixture/$tool/"
 done
-for name in context-doctor build-plan finish review-work; do
+for name in context-doctor build-plan finish review-work worktree; do
   cp -R "$repo/skills/my-skills/$name" "$fixture/skills/my-skills/"
 done
 skill="$fixture_home/.agents/skills/context-doctor"
@@ -996,12 +999,12 @@ printf '%s\n' 'model = "old"' 'review_model = "old"' 'model_reasoning_effort = "
   '[plugins."paper-desktop@paper"]' 'enabled = false' '[projects.personal]' 'trust_level = "trusted"' > "$live"
 printf '%s\n' '[projects.reserve]' 'trust_level = "untrusted"' '[[skills.config]]' 'name = "local"' 'enabled = true' > "$reserve/config.toml"
 apply normal || fail 'agent upgrade failed'
-jq -e --slurpfile src "$repo/claude/settings.json" '
-  .permissions == {defaultMode:"bypassPermissions",additionalDirectories:["local"]} and
-  .skipDangerousModePermissionPrompt and .statusLine.command == "~/.claude/statusline-command.sh" and
-  ($src[0].hooks.PermissionRequest | length == 1) and
+jq -e '
+  .hooks.PermissionRequest[0].hooks[1] as $edited | $edited.timeout == 30 and
+  .permissions == {defaultMode:"bypassPermissions",deny:["Agent(isolation:worktree)"],additionalDirectories:["local"]} and
+  .enableWorkflows == false and .skipDangerousModePermissionPrompt and .statusLine.command == "~/.claude/statusline-command.sh" and
   .hooks == {SessionStart:[{hooks:[{command:"restore"}]}],PreToolUse:[{matcher:"Bash",hooks:[{command:"~/own/bash-reads.sh"}]}],
-    PermissionRequest:([{matcher:"Bash",hooks:[{command:"local-check"}]}] + $src[0].hooks.PermissionRequest)}
+    PermissionRequest:[{matcher:"Bash",hooks:[{command:"local-check"},$edited]}]}
 ' "$fixture_home/.claude/settings.json" > /dev/null || fail 'Claude kept old gates or lost local settings'
 grep -Fq 'the merge drops Claude permission rules' "$log" || fail 'no notice after removing Claude permission rules'
 yq -p toml -o json '.' "$fixture_home/.grok/config.toml" | jq -e '
@@ -1041,10 +1044,22 @@ yq -p toml -o json '.' "$reserve/config.toml" | jq -e '
 before_codex="$(state "$live")"
 before_reserve="$(state "$reserve/config.toml")"
 before_herdr="$(state "$herdr/config.toml")"
-for name in build-plan finish review-work; do
+! grep -Fq 'skill or link left alone' "$log" || fail 'left a workflow skill alone on a first install'
+for name in build-plan finish review-work worktree; do
   diff -r "$repo/skills/my-skills/$name" "$skills/$name" || fail "missing workflow skill $name"
   [[ "$(readlink "$links/$name")" == "../../.agents/skills/$name" ]] || fail "missing Claude link for $name"
 done
+release=6fd5e14
+if git -C "$repo" cat-file -e "$release" 2> /dev/null; then
+  for name in build-plan finish review-work; do
+    git -C "$repo" archive "$release:skills/my-skills/$name" | tar -xf - -C "$skills/$name"
+  done
+  apply normal || fail 'workflow skill upgrade failed'
+  for name in build-plan finish review-work; do
+    diff -r "$repo/skills/my-skills/$name" "$skills/$name" || fail "old $name skill stayed after an upgrade"
+  done
+  ! grep -Fq 'the merge drops Claude permission rules' "$log" || fail 'notice shown for the shipped deny rule'
+fi
 before_plan="$(state "$skills/build-plan/SKILL.md")"
 echo personal > "$skills/finish/notes.md"
 rm "$links/review-work"
@@ -1095,14 +1110,12 @@ apply normal --gaurd || rc=$?
 [[ "$rc" == 2 ]] || fail "unknown option exited $rc, not 2"
 apply normal -n --guard || fail 'guard dry run failed'
 [[ ! -e "$guard_file" && ! -e "$guard_rules" ]] || fail 'guard dry run wrote files'
-# A user can add a command to the installed Bash registration.
-jq '.hooks.PermissionRequest |= (.[0].hooks += .[1].hooks | .[:1])' "$claude_settings" > "$tmp/logs/shared.json"
-cp "$tmp/logs/shared.json" "$claude_settings"
+jq '.hooks.PermissionRequest' "$claude_settings" > "$tmp/logs/local-hooks.json"
 for args in --guard ''; do
   apply normal ${args:+"$args"} || fail "guard install failed with '$args'"
-  jq -e --slurpfile guard "$repo/guard/claude.json" '
+  jq -e --slurpfile guard "$repo/guard/claude.json" --slurpfile hooks "$tmp/logs/local-hooks.json" '
     .permissions == ($guard[0].permissions + {defaultMode:"bypassPermissions",additionalDirectories:["local"]}) and
-    .hooks.PermissionRequest == [{matcher:"Bash",hooks:[{command:"local-check"}]}]
+    .hooks.PermissionRequest == $hooks[0]
   ' "$claude_settings" > /dev/null || fail "Claude did not keep the guard rules with '$args'"
   cmp "$repo/guard/codex/guard.rules" "$guard_rules" || fail "Codex did not keep the guard rules with '$args'"
   ! grep -Fq "$notice" "$log" || fail "notice shown for guard rules with '$args'"
@@ -1120,9 +1133,9 @@ jq -e '.permissions.ask | index("Bash(mine *)") == null' "$claude_settings" > /d
 apply normal -n --no-guard || fail 'guard removal dry run failed'
 [[ -e "$guard_file" && -e "$guard_rules" ]] || fail 'guard removal dry run deleted files'
 apply normal --no-guard || fail 'guard removal failed'
-jq -e --slurpfile src "$repo/claude/settings.json" '
-  .permissions == {defaultMode:"bypassPermissions",additionalDirectories:["local"]} and
-  .hooks.PermissionRequest == ([{matcher:"Bash",hooks:[{command:"local-check"}]}] + $src[0].hooks.PermissionRequest)
+jq -e --slurpfile hooks "$tmp/logs/local-hooks.json" '
+  .permissions == {defaultMode:"bypassPermissions",deny:["Agent(isolation:worktree)"],additionalDirectories:["local"]} and
+  .hooks.PermissionRequest == $hooks[0]
 ' "$claude_settings" > /dev/null || fail 'Claude did not restore the unguarded settings'
 [[ ! -e "$guard_file" && ! -e "$guard_rules" ]] || fail 'guard files survived --no-guard'
 ! grep -Fq "$notice" "$log" || fail 'notice shown when --no-guard removed only guard rules'
@@ -1135,6 +1148,17 @@ cp "$repo/guard/codex/guard.rules" "$tmp/logs/guard-linked-rules/"
 apply normal --no-guard || fail 'guard removal with a linked guard.rules failed'
 grep -Fq 'guard.rules not removed' "$log" && [[ -f "$tmp/logs/guard-linked-rules/guard.rules" ]] ||
   fail 'removed guard.rules through a linked rules folder, or gave no warning'
+# A shipped deny rule outlives a guard list that omits it.
+for edit in '.permissions.deny -= ["Agent(isolation:worktree)"]' 'del(.permissions.deny)' 'del(.permissions.ask)'; do
+  jq "$edit" "$repo/guard/claude.json" > "$fixture/guard/claude.json"
+  apply normal --guard || fail "install with an edited guard failed: $edit"
+  jq -e --slurpfile guard "$fixture/guard/claude.json" '
+    ($guard[0].permissions | {ask: [], deny: []} + .) as $want
+    | .permissions.ask == $want.ask and (.permissions.deny | sort) == ($want.deny + ["Agent(isolation:worktree)"] | unique)
+  ' "$claude_settings" > /dev/null || fail "wrong rules with an edited guard: $edit"
+done
+cp "$repo/guard/claude.json" "$fixture/guard/"
+apply normal --no-guard || fail 'removal of an edited guard failed'
 mv "$fixture/guard" "$tmp/logs/guard-source"
 apply normal || fail 'default install needed the optional guard folder'
 mv "$tmp/logs/guard-source" "$fixture/guard"

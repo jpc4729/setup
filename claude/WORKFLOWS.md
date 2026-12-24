@@ -7,7 +7,7 @@ Say what you want. For a question, analysis, review or verification alone, Claud
 1. With `ask first`, Claude gives you options and its recommendation, then waits for your choice.
 2. Claude does simple work itself unless you ask for workers. For complex work with dependent steps, it uses the `build-plan` skill, and a `planner` writes tickets. Claude shows the plan path and tickets before it starts workers. With `plan only`, it shows the plan or single ticket and stops.
 3. Claude gives each ready ticket to one worker with its files and claims. It favors native subagents for short tasks and the `workbench` skill for large independent tasks in separate Herdr terminals. It starts independent tasks together and starts queued Workbench tasks as slots open. It skips completed tickets on resume and sends a failed check back to the same worker.
-4. After edits, Claude runs the `finish` skill without being asked. It reviews the whole change, updates affected docs and checks lint, formatting and types. For code changes, it also runs the full test suite as CI does.
+4. After edits, Claude runs the `finish` skill without being asked. It reviews the whole change, updates affected docs and checks lint, formatting and types. For code changes, it also runs the full test suite as CI does. If the change affects what a program does, it runs the program and uses the changed path.
 5. For a change that is not trivial, `finish` starts the `review-work` skill unless you say `no review`. Claude checks reported defects, fixes those in scope and sends the fixes back at most twice.
 6. Claude gives the result, changes, checks and any risk or blocker. If a defect or a `not ready` verdict remains, it says so first.
 
@@ -66,10 +66,12 @@ fix and recheck a screen      /ui-principles fix <path> and rate each attribute
 a rough prompt to sharpen     /sharpen-prompt <prompt>
 with a session as context     add "use session <id>" or "find the session about <words>"
 conflicts after a rule edit   /doctor prompt-audit
-a workflow of agents          add "ultracode"
+a workflow of agents          claude --settings '{"enableWorkflows": true}', then add "ultracode"
+a new worktree                "new worktree for <branch or task>"
+cleanup after a merge         "pull main and remove this worktree"
 ```
 
-A workflow stays small, under about 5 agents (`workflowSizeGuideline`), unless the prompt asks for more.
+Workflows are off by default. A workflow stays small, under about 5 agents (`workflowSizeGuideline`), unless the prompt asks for more.
 
 ## Prompts to copy
 

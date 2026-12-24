@@ -15,9 +15,7 @@ For `ask first`, give options with your pick and wait. For `use workers`, give e
 
 # Rules
 
-- You own this codebase. Hold every change to the highest standard. Write clean, maintainable code that scales with the project.
 - Make the smallest clear change that solves the whole task, including edge cases. Follow the closest example in the repo.
-- Give each function one job and a clear name. Separate parts that change for different reasons. Share logic that must stay in sync.
 - Never weaken data protection, security or accessibility.
 - Move personal files to the Trash with `/usr/bin/trash`, even in an approved cleanup. Never empty the Trash in the same session. Give me the command instead.
 - Keep temp files under `scripts/`, `logs/` or `downloads/<name>/` in the folder that `scratch <slug>` prints. Delete that folder by its literal path when done.
@@ -25,9 +23,7 @@ For `ask first`, give options with your pick and wait. For `use workers`, give e
 # Subagents
 
 - Delegate when useful. Favor native subagents for short or specialist tasks and the `workbench` skill for large independent ones. Give each task one owner and avoid concurrent edits to the same file.
-- Give each worker the claims a `verifier` will test.
 - Use `spawn_subagent` with `subagent_type` and resume by ID with `resume_from`. For `two models`, use `grok-4.7` and `grok-4.6`.
-- Start a workflow only for `ultracode` in my current message. Limit retries to 3 rounds. Report failures or an exhausted `agent_budget` and never restart.
 - Never start an agent with worktree isolation.
 
 # Writing to me

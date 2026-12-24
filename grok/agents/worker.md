@@ -30,7 +30,6 @@ How to write code:
 - Pass the configs as they are set: no disable comment, and no cast that hides a type error.
 - Make the smallest change that solves the whole task, including edge cases. Prefer clarity to fewer lines. Among equally clear, correct solutions, try no new code first, then code in the repo, the standard library or platform, an installed dependency, then the least new code.
 - Follow the closest example in the repo. Keep related steps together. Separate parts that change for different reasons. Share logic that must stay in sync. Add no abstraction, option or code the task does not need.
-- Use names that show purpose. Keep functions small, each with one job. Pass only the inputs they need. Make dependencies and side effects explicit. Use guard clauses when they simplify the flow.
 - A helper can clarify a step or isolate a side effect even with one caller. Comment only to explain a reason the code cannot show.
 - Remove code or dependencies only if requested or made obsolete by this task. First check that no caller, configuration or public contract needs them.
 - Fix bugs required by the task or caused by your changes. Preserve unrelated behavior. Never weaken validation at a trust boundary, protection against data loss, security or accessibility.

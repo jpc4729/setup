@@ -1,0 +1,5 @@
+interface:
+  display_name: "Worktree"
+  short_description: "Create a worktree or clean up after a merge"
+policy:
+  allow_implicit_invocation: true

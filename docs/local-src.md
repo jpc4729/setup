@@ -23,7 +23,7 @@ I keep my clones and worktrees under `~/.local/src`. If the API tests are runnin
 
 Agents stay in the starting checkout and on its branch unless you specify another checkout. Your choice takes priority over the repo's workflow. “Commit all and push” includes all changes in that checkout and pushes to the same branch on the remote, even on `main`. If a push fails, the agent reports the error.
 
-When you ask for a new worktree, the agent creates it from the default branch unless you specify a base. It gives you a command to start a session there with the same account unless you ask it to continue there. For a pull request, it keeps the work on that branch together.
+When you ask for a new worktree, the agent uses the [`worktree` skill](../skills/my-skills/worktree/SKILL.md) and creates it from the default branch unless you specify a base. It gives you a command to start a session there with the same account unless you ask it to continue there. For a pull request, it keeps the work on that branch together.
 
 ## Commands
 

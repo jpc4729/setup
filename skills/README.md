@@ -1,6 +1,6 @@
 # skills
 
-Every skill in this setup. `./install.sh` copies each skill folder into `~/.agents/skills`, and links it into `~/.claude/skills`, so one copy serves every tool. The installer leaves a conflicting personal copy or link of `build-plan`, `finish`, `review-work` or `workbench` in place and prints a warning. Check any warning before you use the workflow. This README stays in the repo.
+Every skill in this setup. `./install.sh` copies each skill folder into `~/.agents/skills`, and links it into `~/.claude/skills`, so one copy serves every tool. The installer leaves a conflicting personal copy or link of `build-plan`, `finish`, `review-work`, `workbench` or `worktree` in place and prints a warning. Check any warning before you use the workflow. This README stays in the repo.
 
 ## my-skills
 
@@ -11,7 +11,7 @@ Skills that I wrote, or that I adapted, changed or took ideas from another skill
 - [`context-doctor`](my-skills/context-doctor/SKILL.md) reviews only project-owned `AGENTS.md` files and skips all `.<tool>/rules/` trees. It asks which mistake each instruction prevents, cites evidence for its findings and uses sentence case for headings. The default `checkup` proposes cuts without editing. Use `treat` to trim existing guidance or `scaffold` to fill a proven gap.
 - `diagnose`: finds a bug's cause from a command that shows the failure. Inspired by [diagnosing-bugs](https://github.com/mattpocock/skills/tree/main/skills/engineering/diagnosing-bugs) from Matt Pocock's skills, MIT.
 - `figma-ux`: does UX and UI design work in Figma and FigJam through the Figma MCP server, the way a product designer works, from research to handoff. Its `scripts/contrast.py` measures WCAG contrast.
-- [`finish`](my-skills/finish/SKILL.md) checks the full change after edits, updates docs and runs the required tests before a completion report or a requested commit.
+- [`finish`](my-skills/finish/SKILL.md) checks the full change after edits, updates docs, uses the changed path of the program and runs the required tests before a completion report or a requested commit.
 - `handoff`: turns a conversation into a handoff document and a kickoff prompt. Adapted from [handoff](https://github.com/mattpocock/skills/tree/main/skills/productivity/handoff) from Matt Pocock's skills, MIT.
 - `intent`: writes intent trees, then checks the code against them.
 - [`paper-use`](my-skills/paper-use/SKILL.md) builds, mirrors and audits Paper files. It can turn frames into components, edit a single instance, check which screens a shared change affects and sync verified code exports. See the [JSX example](my-skills/paper-use/references/component-example.md).
@@ -25,6 +25,7 @@ Skills that I wrote, or that I adapted, changed or took ideas from another skill
 - `verify-setup`: writes a repo's `.claude/skills/verify/SKILL.md`, the recipe that agents follow to prove a change in the real app. Inspired by `create-verification-skill` from poteto's [pstack](https://github.com/cursor/plugins/tree/main/pstack), MIT.
 - `wayfinder`: settles the open decisions of a big idea, one per session. Adapted from [wayfinder](https://github.com/mattpocock/skills/tree/main/skills/engineering/wayfinder) from Matt Pocock's skills, MIT.
 - [`workbench`](my-skills/workbench/SKILL.md) coordinates Claude Code, Codex, and Grok workers and reviewers in separate Herdr terminals. Start with the [parallel task example](../README.md#an-example-request). The [coordination guide](../docs/agents.md#running-workbench) covers ownership, reports, handoffs, and recovery. [Orca’s orchestration skill](https://github.com/stablyai/orca/blob/c81c8d6d/src/cli/skills/guides/orchestration.md) informed the retry and cleanup rules. See [references and credits](../README.md#references-and-credits) for the other projects I studied.
+- [`worktree`](my-skills/worktree/SKILL.md) creates a Git worktree, or cleans up after a merge, only when you ask.
 - `wtf-pr`: explains what a GitHub PR does, of any size, in plain words and a fixed layout, so a person can decide on it. It does not review the code.
 
 ## vendored
@@ -40,7 +41,7 @@ Skills from upstream, pinned in [`../skills-lock.json`](../skills-lock.json), ea
 
 ## Start rules
 
-- All three tools can start `build-plan`, `finish`, `review-work` and `workbench` automatically. Codex uses `policy.allow_implicit_invocation: true` in `agents/openai.yaml`. See [the checks for settings that block these skills](../docs/agents.md#skills-and-checks).
+- All three tools can start `build-plan`, `finish`, `review-work`, `workbench` and `worktree` automatically. Codex uses `policy.allow_implicit_invocation: true` in `agents/openai.yaml`. See [the checks for settings that block these skills](../docs/agents.md#skills-and-checks).
 - The main session can run up to 3 live Workbench workers or reviewers directly across all runs. Each can run 1 live Workbench child. The child cannot start another Workbench agent. Native subagents cannot use the skill and do not count toward these limits.
 - The other skills in `my-skills` and `grilling` start only when you type their name. They set `disable-model-invocation: true` for Claude Code and Grok, and `policy.allow_implicit_invocation: false` in `agents/openai.yaml` for Codex. This policy differs from `[[skills.config]]` in `~/.codex/config.toml`, which can turn a skill off entirely.
 - The model can start `agent-browser`, the four `ponytail` skills and `security-audit` by itself. Claude Code loads only their names.

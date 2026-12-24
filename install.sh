@@ -42,11 +42,12 @@ merged="claude/settings.json codex/config.toml grok/config.toml"
 
 # Delete retired settings. A user hook can share a matcher with a retired hook.
 claude_drop='del(.advisorModel, .cleanupPeriodDays, .env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, .env.CLAUDE_CODE_PLUGIN_DIRS,
-    .modelSettings["claude-fable-5-1", "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5"], .permissions.allow, .permissions.ask, .permissions.deny)
+    .modelSettings["claude-fable-5-1", "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5"], .permissions.allow, .permissions.ask)
   | if .hooks then
     .hooks |= with_entries(
       .value |= map(
         .hooks |= map(select((.command // "") | test("^~/\\.claude/hooks/(bash-reads|block-dangerous-git|block-worktree|nested-agents|plan-tickets|review-gate|session-plans|verifier-report|worker-report)\\.sh$") | not))
+        | .hooks -= [$retired]
         | select(.hooks | length > 0))
       | select(.value | length > 0))
     | if .hooks == {} then del(.hooks) else . end
@@ -154,30 +155,26 @@ merge_settings() {
       yq -p toml -o toml eval-all "$filter" "$2" "$3"
       ;;
     claude/settings.json)
-      # Rebuild the guard lists from the repo after claude_drop clears them.
-      # Report dropped rules, except guard rules while it is on or being removed.
+      # Shipped deny rules stay with or without the guard.
+      # Report dropped rules, except shipped rules, and guard rules while it is on or being removed.
       # The default install never reads guard/.
-      local guard_on=false guard_lists='{"ask":[],"deny":[]}'
+      local retired guard_on=false guard_lists='{"ask":[],"deny":[]}'
       [[ ! -f "$guard_marker" ]] || guard_on=true
       if [[ "$guard_on" == true || "$guard" == off ]]; then
-        guard_lists="$(jq -c '.permissions' "$repo/guard/claude.json")" || return 1
+        guard_lists="$(jq -c '{ask: [], deny: []} + .permissions' "$repo/guard/claude.json")" || return 1
       fi
-      jq -e --argjson guard "$guard_lists" '
-        [(.permissions.ask // [])[], (.permissions.deny // [])[]] - ($guard.ask + $guard.deny) | length > 0
-      ' "$2" > /dev/null 2>&1 &&
+      jq -es --argjson guard "$guard_lists" '
+        (.[1].permissions.deny // []) as $shipped
+        | .[0] | [(.permissions.ask // [])[], (.permissions.deny // [])[]] - ($guard.ask + $guard.deny + $shipped) | length > 0
+      ' "$2" "$3" > /dev/null 2>&1 &&
         echo "install.sh: the merge drops Claude permission rules; it keeps only the optional guard (./install.sh --guard)" >&2
-      # Keep the guard's prompts for commands such as git rm.
-      jq -s --argjson guard "$guard_lists" --argjson guard_on "$guard_on" '
-        .[0] as $live | .[1] as $managed | $live * $managed
-        | if $managed.hooks.PermissionRequest then
-            (($live.hooks.PermissionRequest // []) | map(
-              .matcher as $matcher
-              | .hooks -= [$managed.hooks.PermissionRequest[] | select(.matcher == $matcher) | .hooks[]]
-            )) as $local
-            | .hooks.PermissionRequest |= ($local + (if $guard_on then [] else . end))
-          else . end
+      # Match the whole hook that older versions shipped, so an edited copy stays.
+      retired='{"type":"command","command":"jq -c \u0027select(.permission_mode == \"bypassPermissions\" and (.tool_input.command // \"\" | test(\"\\\\b(rm|rmdir)\\\\b\"))) | {hookSpecificOutput: {hookEventName: \"PermissionRequest\", decision: {behavior: \"deny\", message: \"Refused without a prompt. Claude Code would ask the user about this Bash command, because it may remove a critical path such as ~, / or the working folder, or it cannot rule out a dangerous rm. Retry only in a safer form: a literal path, a ${VAR:?} guard on each variable in an rm path, or simpler commands in separate calls. If the task still needs this removal, continue the rest of the task and give the user the exact command to run.\"}}}\u0027","timeout":10}'
+      jq -s --argjson guard "$guard_lists" --argjson guard_on "$guard_on" --argjson retired "$retired" '
+        .[0] * .[1]
         | '"$claude_drop"'
-        | if $guard_on then .permissions += $guard else . end' "$2" "$3"
+        | if $guard_on then .permissions.ask = $guard.ask
+          | .permissions.deny = $guard.deny + ((.permissions.deny // []) - $guard.deny) else . end' "$2" "$3"
       ;;
     *) jq -s '.[0] * .[1]' "$2" "$3" ;;
   esac
@@ -820,15 +817,45 @@ known_skill() (
   cd "$old" || return 1
   shopt -s dotglob nullglob
   local files=(* agents/* references/* scripts/*)
-  [[ -f SKILL.md && -f agents/openai.yaml && -f scripts/herd.py ]] || return 1
+  [[ -f SKILL.md && -f agents/openai.yaml ]] || return 1
   for file in "${files[@]}"; do
     [[ ! -L "$file" ]] || return 1
   done
+  if [[ ${#files[@]} == 3 ]]; then
+    # 6fd5e14
+    case "$1" in
+      build-plan) shasum -a 256 -c - > /dev/null 2>&1 << 'HASHES' ;;
+1dcb32b054b49a268869061ed373534b7f0ba290daca7d8cc6a36a1773300a43  SKILL.md
+b48a6ba375b9511d2a7e8be341958b8b1d0dd13db35042f3a4634c7720b39092  agents/openai.yaml
+HASHES
+      finish) shasum -a 256 -c - > /dev/null 2>&1 << 'HASHES' ;;
+8b7fd5d0713cf31c51a511fe1f444a18f3c6609271a3563586804c9e0b292bf4  SKILL.md
+5d4733598e99332327384ec059e20ed35f9032239bb89529fb2e78992da30e4e  agents/openai.yaml
+HASHES
+      review-work) shasum -a 256 -c - > /dev/null 2>&1 << 'HASHES' ;;
+fb72aa1f57c57168d824b5773332b7f252dcde724f9192ceb825d475e7f905c0  SKILL.md
+d237a4cd509a9153296064b5a11ffa6035efcbff2ad1ec814b3c591b990d7367  agents/openai.yaml
+HASHES
+      *) return 1 ;;
+    esac
+    return
+  fi
+  [[ -f scripts/herd.py ]] || return 1
   for file in references/*; do
     [[ -f "$file" ]] || return 1
   done
   if [[ "$1" == workbench && ${#files[@]} == 11 ]]; then
-    # Workbench c78549a includes five references.
+    # Workbench 6fd5e14 and c78549a include five references.
+    shasum -a 256 -c - > /dev/null 2>&1 << 'HASHES' && return 0
+4dfbea166f606a012c3ea32308e8f89afe605a5c5d2ea15ef38cc2f929bde2b2  SKILL.md
+3ea119c1402a1e094ba209d689ddc075ba419ffc3d6f69ef082766c74d088909  agents/openai.yaml
+26ffd429ce55122c6a848e4faa3d0b24c756b3bc3418584beb7d5452d74972ac  references/depth-1.md
+5a32c87803ffccced72e8328cd12dcab3eebe4a0702e3568422e19bdc1253c14  references/handoff.md
+f86ebae1d9b34e23ce263589083c35dabd1dace1175107b353c70667c31d0d4c  references/limits.md
+114ce866c9c0e8258476114666b941028ec572bb34e43a5a82758b227494743d  references/recovery.md
+30bfa2d11eafd3b89707f12c1b0ada5ead601b1351533b9f71260d19718bd619  references/start-options.md
+06122448c1ae3f9d29cca6bb45b5f78be48a8a54b3c6ecfda1eb7eaf8f0a6e44  scripts/herd.py
+HASHES
     shasum -a 256 -c - > /dev/null 2>&1 << 'HASHES'
 22db4de8eb90bf1ba4fd804b9c935c0e07fc59e62c4c906a05e213d836652498  SKILL.md
 3ea119c1402a1e094ba209d689ddc075ba419ffc3d6f69ef082766c74d088909  agents/openai.yaml
@@ -915,13 +942,13 @@ for dir in "$repo"/skills/vendored/*/ "$repo"/skills/my-skills/*/; do
   name="$(basename "$dir")"
   home="$HOME/.agents/skills"
   link="$HOME/.claude/skills/$name"
-  if [[ "$name" =~ ^(workbench|build-plan|finish|review-work)$ &&
+  if [[ "$name" =~ ^(workbench|build-plan|finish|review-work|worktree)$ &&
     (-e "$home/$name" || -L "$home/$name" || -e "$link" || -L "$link") ]]; then
     if [[ -d "$home/$name" && ! -L "$home/$name" ]] && points_to "$link" "$home/$name" &&
       diff -qr "$dir" "$home/$name/" > /dev/null; then
       [[ "$name" != workbench ]] || retire_herd
       continue
-    elif [[ "$name" != workbench ]] || ! known_skill workbench; then
+    elif ! known_skill "$name"; then
       echo "install.sh: existing $name skill or link left alone" >&2
       continue
     fi

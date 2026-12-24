@@ -8,7 +8,9 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SKILLS = ("build-plan", "review-work", "finish", "workbench")
+STEPS = ("build-plan", "review-work", "finish", "workbench")
+# src/AGENTS.md names worktree, not the main rules files.
+SKILLS = (*STEPS, "worktree")
 RULES = ("claude/CLAUDE.md", "codex/AGENTS.md", "grok/AGENTS.md")
 
 
@@ -25,7 +27,7 @@ def check_sources():
     for rules in RULES:
         path = ROOT / rules
         text = path.read_text()
-        for name in SKILLS:
+        for name in STEPS:
             assert f"`{name}` skill" in text, (rules, name)
         assert "/usr/bin/trash" in text, rules
         roles = path.parent / "agents"
@@ -33,6 +35,7 @@ def check_sources():
         assert "## Claims" in (roles / f"planner{suffix}").read_text(), rules
         assert "/usr/bin/trash" in (roles / f"worker{suffix}").read_text(), rules
     assert "/usr/bin/trash" in (ROOT / "claude/agents/clerk.md").read_text()
+    assert "`worktree` skill" in (ROOT / "src/AGENTS.md").read_text()
     disabled = yq(ROOT / "grok/config.toml", "-p=toml")["skills"]["disabled"]
     for name in SKILLS:
         folder = ROOT / "skills/my-skills" / name

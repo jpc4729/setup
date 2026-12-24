@@ -90,9 +90,9 @@ browser     Sonnet 5.6 · high     GPT-6.3 Astra · high    grok-4.7 · high
 - Use the smallest clear change that meets the request. Protect data, security and accessibility.
 - Answer questions and report reviews or verification without edits. Give findings with evidence in ASD-STE100 Simplified Technical English.
 - Ask for approval before irreversible data loss, spending money or paid quota, changing production or shared systems, sending or publishing as the user, or changing credentials, keys or access. Move personal files to the Trash with `/usr/bin/trash`. Never empty it in the same session.
-- After edits, check the full diff before a completion report or a requested commit. Update affected docs. Run lint, formatting and type checks on affected files and the full CI test suite for code changes. Skip checks that passed on the same content.
+- After edits, check the full diff before a completion report or a requested commit. Update affected docs. If the change affects what a program does, run it and use the changed path. Run lint, formatting and type checks on affected files and the full CI test suite for code changes. Skip checks that passed on the same content.
 - Follow the repo's test rules, including for fixes after review. If it has none, test each bug fix and new branch through public behavior. Mock only external code.
-- Claude Code and Grok start a workflow only when the current request contains `ultracode`. They allow up to three retry rounds. They report a failed workflow and leave it stopped.
+- Workflows are off in Claude Code and Grok to save context. Turn them on for one session with `claude --settings '{"enableWorkflows": true}'` or `GROK_WORKFLOWS=1`. In Claude Code, also put `ultracode` in the request. This also brings back `/deep-research`. While they are off, Grok's `/goal` uses its older driver.
 - Codex creates a goal, scheduled task or cloud task only on request. It marks a goal blocked after three consecutive turns with the same blocker and waits for a request to resume.
 
 ### Git

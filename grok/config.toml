@@ -65,6 +65,12 @@ enabled = false
 [toolset.bash]
 timeout_secs = 120.0
 
+# As in Claude Code: a workflow starts many agents, and its tool uses context.
+# While this is off, /deep-research is gone and /goal uses its older driver.
+# GROK_WORKFLOWS=1 turns workflows on for one session.
+[workflows]
+enabled = false
+
 [ui]
 permission_mode = "always-approve"
 yolo = true
@@ -75,7 +81,8 @@ yolo = true
 # (see [plugins] below) and the permission rules in Claude's settings.json.
 #
 # Home and project `.claude/settings.json` permission rules merge with Grok's
-# (Skill() prefixes skip). Generic top-level CLAUDE.md still loads; home
+# (Skill() prefixes skip, and so does Claude's Agent(isolation:worktree): Grok
+# matches Agent only as a whole tool). Generic top-level CLAUDE.md still loads; home
 # ~/.claude/Claude.md does not, because agents is false.
 [compat.claude]
 skills = false    # ignore ~/.claude/skills/ and <cwd>/.claude/skills/

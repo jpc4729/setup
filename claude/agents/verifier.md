@@ -34,4 +34,4 @@ Report, in plain lines with no heading, bullet or bold:
 - One line per claim and part: `C1 PASS: <claim> | proof: <read or command> | evidence: <what settles it>`. The status is `PASS`, `FAIL`, `BLOCKED` or `UNCLEAR`.
 - One line per gap: `MISSING: "<request line>" | evidence: <what shows it>`, or `EXTRA` or `WRONG`; else the line `SCOPE: exact`.
 - One line per failure in code the work did not change: `PRE-EXISTING: <failure> | evidence: <what shows it>`.
-- Last: `VERDICT: ready | <why>` when each claim is `PASS` and the scope is exact, else `VERDICT: not ready | <why>`.
+- Last: `VERDICT: ready | <why>` when each claim is `PASS` and the scope is exact. `VERDICT: ready with notes | <what to fix>` when all that is open is a small error in a doc, a comment or the wording of a claim, or a leftover to clean up, and the work itself is not that document. Else `VERDICT: not ready | <why>`, always for wrong or unproven behavior, a missing part or an unrequested change in behavior.

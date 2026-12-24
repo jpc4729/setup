@@ -1,10 +1,6 @@
-# Delivery notice
+# Create once
 
-Use this example to distinguish a prop edit, a slot edit and a shared change. It assumes a requested component and two instances on a design-owned board. Substitute actual ids and the project's tokens. Check for an existing definition, instances and slot content before each insert, including after an interrupted call.
-
-## Create once
-
-Pass this module as `jsx` to `write_jsx_component({ fileId, jsx })` only for a new definition. Save `createdComponents[0].id`. Nothing has been placed yet.
+Call `write_jsx_component({ fileId, jsx })` with this module and save `createdComponents[0].id`. This places nothing.
 
 ```tsx
 export default function DeliveryNotice({
@@ -50,9 +46,9 @@ export default function DeliveryNotice({
 }
 ```
 
-## Place two instances
+# Place two instances
 
-Use the id in both imports. Pass each snippet separately as `jsx` to `write_jsx({ fileId, targetNodeId, mode: "insert-children", jsx })` on the intended container. Confirm the instance ids from the resulting tree. The first uses the default detail. The second supplies its own layer.
+Pass each snippet to its own `write_jsx` call with `mode: "insert-children"`. After an interrupted call, check for an existing instance first.
 
 ```tsx
 import DeliveryNotice from "paper:components/<componentId>";
@@ -68,9 +64,9 @@ import DeliveryNotice from "paper:components/<componentId>";
 </DeliveryNotice>;
 ```
 
-## Change only the second instance
+# Change only the second instance
 
-To change the status and return to regular spacing, pass this to `update_props`. Editing the rendered status with `set_text_content` would mask future changes to `title`.
+Pass this to `update_props`. `set_text_content` on the rendered status would mask later changes to `title`.
 
 ```json
 {
@@ -85,7 +81,7 @@ To change the status and return to regular spacing, pass this to `update_props`.
 }
 ```
 
-To fill the empty icon slot, pass this to `write_jsx`. To change “Left at reception”, edit that supplied layer in place.
+Pass this to `write_jsx` to fill the empty icon slot. To change "Left at reception", edit that supplied layer in place.
 
 ```json
 {
@@ -97,10 +93,10 @@ To fill the empty icon slot, pass this to `write_jsx`. To change “Left at rece
 }
 ```
 
-Read both instances back with `get_jsx`. Check `overriddenLayerIds` in the `update_props` result and compare before and after screenshots. Only the second should show “Collected”, the mark and its supplied detail. Both should have 16px padding. If a text override still shows the old status, [inspect it before a reset](components.md#preserve-overrides).
+Check that only the second instance changed and that `overriddenLayerIds` is empty.
 
-## Change the shared layout
+# Change every instance
 
-If asked to widen the space between the status and detail everywhere, [check every use](components.md#check-every-use). Read fresh source with `get_jsx_component`. Change only the inner gap from 4 to 6 and submit the full module with its existing `$id` values and `componentId` to `write_jsx_component`.
-
-Verify the 6px gap on both instances unless an override masks it. Confirm the first still shows the default content and the second keeps its title and both supplied slots. Report any masked changes. Finish with `finish_working_on_nodes` on the affected artboards.
+To widen the gap between status and detail everywhere, check every use first (`components.md`).
+Read fresh source with `get_jsx_component`, change the inner `gap` from 4 to 6, and send the full module with its `$id` values and the `componentId` to `write_jsx_component`.
+Check that both instances show the 6px gap, that the second keeps its title and slots, and report any override that masks it.

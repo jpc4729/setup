@@ -1,98 +1,40 @@
-# Typography
+# Scale
 
-Laws 14 and 15 rule the scale and the type. This sheet carries their numbers: ratios, roles, measure, leading, tracking, figures, wrapping, the icons that sit with text for Laws 17 and 22, and the WCAG floors.
+Use the product's scale first. A value that differs from this file is not a finding by itself.
+Fallback as size, line height, weight: display `2.25rem` `1.1` `600`, title `1.5rem` `1.2` `600`, heading `1.125rem` `1.3` `600`, body `1rem` `1.5` `400`, caption `0.8125rem` `1.4` `400`.
+One ratio rarely covers both ends. Try 1.125 for UI sizes and 1.333 to 1.5 above them, rounded to `0.0625rem`.
+Set a heading apart from body by weight. Tell heading levels apart by size or space.
+Fluid size is `clamp(min, intercept + slope * 1vw, max)`, with a `rem` intercept. From `1.5rem` at 320px to `2.25rem` at 960px it is `clamp(1.5rem, 1.125rem + 1.875vw, 2.25rem)`. Check it at 200% zoom, because a fluid rule can counteract zoom.
+Use unitless line heights. Leave more space above a heading than below it, such as `1.5em` and `0.75em`.
 
-## Scale
+# Measure
 
-- A scale is one ratio applied repeatedly from a base of `1rem`, which is the browser default of 16px until the reader changes it.
-- Useful ratios: 1.125 major second, 1.2 minor third, 1.25 major third, 1.333 perfect fourth, 1.5 perfect fifth. Below 1.125 adjacent steps stop reading as different; above 1.5 the middle of the scale empties out.
-- One ratio rarely covers both ends. A common split runs about 1.125 through the UI sizes and 1.333 to 1.5 above them, as the table below does, so small steps stay usable and display steps stay separated.
-- Five to seven steps cover a product surface. Each step carries a size, a line-height and a weight, so picking a role is one decision rather than three.
+Start long prose near `65ch` and count rendered lines. Above 80 characters, narrow the text but leave tables, code and logs wide. Report a line under 80 only for a visible reading problem. Under 45 is normal on a phone.
 
-| Role    | Size               | Line-height | Weight |
-| ------- | ------------------ | ----------- | ------ |
-| Display | `2.25rem` (36px)   | `1.1`       | `600`  |
-| Title   | `1.5rem` (24px)    | `1.2`       | `600`  |
-| Heading | `1.125rem` (18px)  | `1.3`       | `600`  |
-| Body    | `1rem` (16px)      | `1.5`       | `400`  |
-| Caption | `0.8125rem` (13px) | `1.4`       | `400`  |
+# Floors
 
-- Round every computed step to `0.0625rem`, which is 1px at the default root. An unrounded `1.2601rem` renders at a subpixel and buys nothing.
-- Headings map to descending steps. Two adjacent levels may share a step at the small end when weight or tracking keeps them apart.
-- Emphasis inside a role is a weight change, `400` to `600`. It is not a size change.
-- Fluid steps use `clamp(min, intercept + slope * 1vw, max)`. Slope is `(max − min) / (maxViewport − minViewport)` expressed in `vw`; intercept is `min − slope × minViewport`.
-- Worked: `1.5rem` at a 320px viewport up to `2.25rem` at 960px is `clamp(1.5rem, 1.125rem + 1.875vw, 2.25rem)`.
-- Include a font-relative term and verify the result at larger text sizes. A fluid rule can counteract zoom as the effective viewport narrows.
+Start long-form body at 16px and interface text near 14px. Use 12 and 13px for short labels only. Never set an error, price or instruction the task depends on smaller than the interface text around it.
+Start mobile text entry near `1rem`, and never scale the control down to fit.
+SC 1.4.12, AA: lose no content at line height 1.5, paragraph spacing of 2 times the font size, `letter-spacing: 0.12em` and `word-spacing: 0.16em`. Fixed-height rows fail first.
+Size in `rem`, and never set `html { font-size: 16px }`, which overrides the reader's setting.
+Prefer real text to images of text, except for essential presentations such as logotypes. Use `user-select: none` only on drag or gesture surfaces.
 
-## Measure and leading
+# Details
 
-- For long prose, try 60 to 75 characters per line. Start near `max-inline-size: 65ch` and count a few rendered lines. The width of the zero glyph only approximates the width of ordinary text.
-- At a `1rem` body size that range lands near 560px to 680px, and it moves when the family or the size moves. Recheck it after either changes.
-- Display and headings run shorter, 20 to 40 characters, which is one to three balanced lines.
-- Line-height falls as size rises, and the values are unitless so they scale with `font-size`. A fixed `24px` does not.
-- `2rem` and above: `1.05` to `1.15`. `1.5rem` to `2rem`: `1.2`. `1.125rem` to `1.5rem`: `1.3`. Body at `1rem`: `1.5` to `1.6`. Captions at `0.8125rem`: `1.4`.
-- Any text that wraps to three or more lines takes at least `1.4`, whatever its size and however tight the row.
-- Paragraph gap is roughly one line: `margin-block-end: 1em` measured in the paragraph's own em, so it tracks the size.
-- Start with more space above a heading than below it, for example `1.5em` above and `0.75em` below. Compare the visible gaps after wrapping and with fallback fonts. Account for line height and any margins the parent already supplies.
+Tighten tracking only if the font does not do it at large sizes: `-0.03em` to `-0.02em` from `3rem`, `-0.02em` to `-0.01em` from `1.5rem`. Keep body at `0`.
+Keep uppercase to short labels, with `0.04em` to `0.08em` of tracking, through `text-transform` so the stored text keeps its case.
+Keep weights 100 to 300 for display sizes.
+Set `font-weight`, `font-stretch` and `font-optical-sizing`, not `font-variation-settings`, which does nothing in a fallback font. Keep it for axes with no property of their own, such as `FILL` and `GRAD`.
+Use `font-variant-numeric`, never `font-feature-settings`, which resets every feature it does not repeat.
+Use `tabular-nums` for values that change or are compared, and align them and their header to the end. Keep proportional figures in prose, phone numbers and IDs. Use `slashed-zero` in codes.
+If precision varies, align the decimal separators and keep the significant digits.
+Prefer `font-synthesis-weight` and `font-synthesis-style` to `font-synthesis: none`, which also removes small caps, superscript and subscript.
+`text-box`, `text-wrap: balance`, `text-wrap: pretty` and `text-align: <string>` have uneven support, so the layout must work without them.
+`hyphens: auto` needs a correct `lang`. `orphans` and `widows` do nothing in continuous flow.
+Join a number to its unit with U+00A0, and use U+2212 for a negative number.
+Set `lang`, set `dir` where direction changes, and isolate mixed-direction values with `<bdi>`.
 
-## Weight, tracking and optical size
+# Icons beside text
 
-- Tracking tightens as size rises. `3rem` and above: `-0.03em` to `-0.02em`. `1.5rem` to `3rem`: `-0.02em` to `-0.01em`. `1rem` to `1.5rem`: `-0.01em` to `0`.
-- Body at reading sizes takes `0`. Negative tracking on a wrapping paragraph costs legibility and returns nothing.
-- Uppercase belongs to two places: a pane's small section label and a chip's tag of four characters or fewer. A heading, a button and a sentence stay in sentence case.
-- Uppercase labels below `0.875rem` take `0.04em` to `0.08em`, commonly `0.05em`, because uppercase forms carry no lowercase sidebearings.
-- Weight below `1.125rem` (18px) stays at `400` or heavier. Weights `100` to `300` are display-only at `1.75rem` (28px) and up, and they still need checking against the background there.
-- A pairing of `400` body with `600` headings separates cleanly. `400` against `500` does not, and reads as a rendering accident.
-- Set common axes through their properties: `font-weight: 650` for `wght`, `font-optical-sizing: auto` for `opsz`, `font-stretch` for `wdth`, `font-style: oblique 10deg` for `slnt`.
-- A property survives a non-variable fallback. `font-variation-settings: "wght" 650` silently does nothing there, so reserve raw tags for custom axes such as `"GRAD" 80`.
-- `opsz` is what makes one family cover both ends: the same file thickens hairlines and opens spacing at text sizes, then refines both at display sizes. Families without the axis ship the split as separate Text and Display files.
-- Inter — SIL OFL 1.1 — exposes `wght` and `opsz` only, which is typical; a font supports the axes its designer drew and no others.
-- Kerning is on by default and adjusts specific pairs. `font-kerning: none` is a deliberate act, not a reset.
-- Prefer the `font-synthesis-weight` and `font-synthesis-style` longhands over `font-synthesis: none`. The shorthand also kills small-cap, superscript and subscript synthesis, which erases emphasis instead of reporting it.
-
-## Figures and tables
-
-- `font-variant-numeric: tabular-nums` (OpenType `tnum`) fixes every digit to one advance width. Apply it to any value that changes or that sits in a compared column: timers, counters, prices, percentages, table cells.
-- Proportional figures are the default and belong in prose, where fixed digit widths open visible gaps. A phone number, a postcode, a version or an ID is read as a string, not compared by place value, so it keeps them too.
-- `font-variant-numeric: lining-nums` (`lnum`) keeps digits at cap height for interface text. `oldstyle-nums` (`onum`) lets them sit on the baseline with ascenders and descenders, which suits running editorial prose only.
-- `font-variant-numeric: slashed-zero` (`zero`) separates `0` from `O` in IDs, codes, hashes and license keys.
-- `font-variant-numeric: diagonal-fractions` (`frac`) draws a real fraction instead of stacking a slash between two full-size digits.
-- Reach a numeric feature through `font-variant-numeric`, never `font-feature-settings`, because each `font-feature-settings` declaration replaces every feature it does not repeat.
-- Compared numbers hang from the end edge: `text-align: end` on the cell and on its header together, so the header never drifts off its column.
-- When precision is fixed by the task, format consistently for the locale and end-align the figures. If precision varies, keep the significant digits and align the decimal separators without rounding away a difference.
-- A monospace family gives equal digit widths when the text family ships no `tnum`. It changes the voice of the column, so it is a fallback, not a first move.
-
-## Wrapping and punctuation
-
-- Try `text-wrap: balance` for short headings and `text-wrap: pretty` for paragraphs. Inspect the actual breaks and fallback behavior at narrow widths.
-- The CSS `orphans` and `widows` properties default to `2` but apply only to fragmented contexts — print, paged media, multicol. They do nothing in continuous flow.
-- `overflow-wrap: break-word` keeps a long URL, token or ID inside its container. `white-space: nowrap` keeps a label or badge on one line.
-- `hyphens: auto` needs a correct `lang` attribute or the browser has no dictionary to break against. `hyphenate-limit-chars: 6 3 3` stops two-letter fragments.
-- `&shy;` (U+00AD) marks where one long word may break. `&#8209;` (U+2011) is a non-breaking hyphen for a compound that must stay whole.
-- `&nbsp;` (U+00A0) joins a number to its unit, a figure to its currency, and a short final word to the one before it.
-- Punctuation by code point: en dash U+2013 for ranges, em dash U+2014 for an aside, single ellipsis U+2026 rather than three periods, minus sign U+2212 for a negative number, curly quotes U+2018 U+2019 U+201C U+201D in prose.
-- Straight quotes stay in code, where the character is the syntax.
-- `text-transform` presents a case change without rewriting the stored string, so the value a search index, a screen reader and a translation see stays in natural case.
-- `text-align: justify` stretches word spaces until both edges line up, and with no hyphenation it opens rivers through the measure Law 15 caps.
-- Truncation is `text-overflow: ellipsis` with `overflow: hidden` and `white-space: nowrap` for one line, `line-clamp` for several. Both hide content, so the full value stays reachable.
-
-## Icons beside text
-
-- An icon takes its size from the text it sits with, `1em` to `1.25em` of it, drawn on the family's native grid of 16, 20 or 24 so strokes land on whole pixels.
-- Stroke tracks the weight of that text, in units of a 24-unit viewBox: `1.5` beside regular `400` text, `2` beside `500` to `600`, `2.5` beside `700`. One family at one grid stays one family across all three.
-- Outline is the resting form and filled the active one, where the set ships both. That pair is a state, not a second family.
-- A glyph's ink, not its box, sets the padding. Beside a label inside a button, the icon side takes about 2px less padding than the text side. A play triangle shifts about 2px toward its point; better, the SVG draws it centered by mass.
-
-## Floors
-
-- Long-form body starts at `1rem` (16px). Interface text starts near `0.875rem` (14px), captions at `0.8125rem` (13px), and rarely goes below `0.75rem` (12px).
-- Start mobile text entry near `1rem` and check the actual size with the keyboard open. Keep text and hit areas legible at focus and after zoom. Avoid scaling the control down to fit.
-- Use the text and non-text AA requirements in the Contrast section of `color.md`. For AAA text contrast, SC 1.4.6 raises the thresholds to 7:1 for normal text and 4.5:1 for large text.
-- [Resize text](https://www.w3.org/WAI/WCAG22/Understanding/resize-text.html) through 200%. Verify actual text growth and continued access to content and controls across breakpoints. Test system text settings separately as described in `states.md`.
-- SC 1.4.12 requires no loss of content at `line-height: 1.5`, paragraph spacing of 2× the font size, `letter-spacing: 0.12em` and `word-spacing: 0.16em`. A fixed-height row fails it before anything else does.
-- Sizing in `rem` inherits the reader's setting. `html { font-size: 16px }` overrides it and removes the preference from the page.
-- `user-select: none` removes selection. A drag or gesture surface needs it; running text loses the reader's ability to copy, quote and look up.
-- Prefer real text for readability, selection, translation and resizing. Check the applicable exceptions for images of text, including essential presentations such as logotypes.
-- `lang` drives hyphenation, quote marks and pronunciation. `dir` set at the boundary where direction changes, with `<bdi>` isolating a mixed-direction value, keeps digit order intact.
-
-Two cautions. Every value on this sheet is a starting point checked against a rendered page, never a substitute for one: wrapping, widows, truncation and the real character count only appear at real content lengths, and a computed style proves none of them. And support is uneven at the edges — `text-box` misses Firefox, `text-wrap: pretty` and `balance` differ in how many lines each engine will treat, and `text-align: <string>` exists only on paper, so each is progressive enhancement over a layout that already holds without it.
+Size an icon at `1em` to `1.25em` of its text, on the family's native 16, 20 or 24 grid.
+In a 24-unit box, try stroke `1.5` beside weight 400, `2` beside 500 to 600 and `2.5` beside 700.

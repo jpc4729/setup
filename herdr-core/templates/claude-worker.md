@@ -1,6 +1,6 @@
 ---
 description: Claude Code worker agent for the workbench skill. Its task names a brief file, a report file and the coordinator.
-command: claude --dangerously-skip-permissions --agent worker
+command: claude --dangerously-skip-permissions --agent worker --effort medium
 ---
 
 # Workbench

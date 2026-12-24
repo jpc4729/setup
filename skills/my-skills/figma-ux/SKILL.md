@@ -58,9 +58,9 @@ R4. Structure carries the intent.
 - Order: one section per flow, and frames in reading order, left to right.
 - Size: a page holds at most 200 frames. Past that, or when the user reports Figma's memory warning, propose a split by flow or platform. Replace a layer that only some variants show with a boolean property, because hidden layers cost memory.
 
-R5. Use States and Data edges in `~/.agents/skills/ui-principles/references/states.md` to identify the states the flow can produce. Include long content, pressed and selected states where supported, and each breakpoint and platform in scope. Report a missing required state.
+R5. Use States in `~/.agents/skills/ui-principles/references/states.md` to identify the states the flow can produce. Include long content, pressed and selected states where supported, and each breakpoint and platform in scope. Report a missing required state.
 
-R6. Design for WCAG 2.2 AA. Before the first design or review step, read Contrast in `~/.agents/skills/ui-principles/references/color.md` and Inputs and Floors in `~/.agents/skills/ui-principles/references/states.md`. Apply these checks to the design.
+R6. Design for WCAG 2.2 AA. Before the first design or review step, read Contrast in `~/.agents/skills/ui-principles/references/color.md` and Size and zoom, Targets and Keyboard and screen readers in `~/.agents/skills/ui-principles/references/states.md`. Apply these checks to the design.
 
 - No meaning carried by colour alone (1.4.1).
 - No focused element hidden by a sticky header, a sticky footer or an overlay (2.4.11).

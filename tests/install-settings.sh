@@ -370,7 +370,7 @@ cmp "$tmp/logs/custom-cs" "$installed_bin/cs" || fail 'installer replaced a cust
 [[ "$(state "$reserve/config.toml")" == "$initial_reserve" && -z "$(find "$reserve" -name '*.bak*')" ]] ||
   fail 'first rerun changed reserve settings or backed up a correct link'
 
-for revision in b951399 5ca347f8d84e48fd1971402b1b201816dd78587a 59c9cf29c83fff3fbc2ead18b91a1f79bc0bb9b0 63e23eb779213542102a5c68ca6f2aeb6491b2f9 c865ba23ddee3f9219534884eaf50c678ff7c1f9 c78549ae33cb5af2f3401779f468fce5f4f8e45f 6fd5e14; do
+for revision in b951399 5ca347f8d84e48fd1971402b1b201816dd78587a 59c9cf29c83fff3fbc2ead18b91a1f79bc0bb9b0 63e23eb779213542102a5c68ca6f2aeb6491b2f9 c865ba23ddee3f9219534884eaf50c678ff7c1f9 c78549ae33cb5af2f3401779f468fce5f4f8e45f 6fd5e14 07bdfc8; do
   legacy="$revision:skills/my-skills/workbench"
   git -C "$repo" cat-file -e "$legacy" 2> /dev/null || continue
   rm -r "$skills/workbench"
@@ -988,7 +988,7 @@ printf '%s\n' '[ui]' 'local = true' 'tab_bar_right = [{type = "hostname"}]' > "$
 for tool in claude codex grok; do
   cp -R "$repo/$tool/agents" "$fixture/$tool/"
 done
-for name in context-doctor build-plan finish review-work worktree; do
+for name in context-doctor build-plan finish review-work worktree write-skill; do
   cp -R "$repo/skills/my-skills/$name" "$fixture/skills/my-skills/"
 done
 skill="$fixture_home/.agents/skills/context-doctor"
@@ -1049,17 +1049,61 @@ for name in build-plan finish review-work worktree; do
   diff -r "$repo/skills/my-skills/$name" "$skills/$name" || fail "missing workflow skill $name"
   [[ "$(readlink "$links/$name")" == "../../.agents/skills/$name" ]] || fail "missing Claude link for $name"
 done
-release=6fd5e14
-if git -C "$repo" cat-file -e "$release" 2> /dev/null; then
-  for name in build-plan finish review-work; do
+for release in 6fd5e14 07bdfc8; do
+  git -C "$repo" cat-file -e "$release" 2> /dev/null || continue
+  names=(build-plan finish review-work)
+  [[ "$release" == 6fd5e14 ]] || names+=(worktree)
+  for name in "${names[@]}"; do
     git -C "$repo" archive "$release:skills/my-skills/$name" | tar -xf - -C "$skills/$name"
   done
   apply normal || fail 'workflow skill upgrade failed'
-  for name in build-plan finish review-work; do
+  for name in "${names[@]}"; do
     diff -r "$repo/skills/my-skills/$name" "$skills/$name" || fail "old $name skill stayed after an upgrade"
   done
   ! grep -Fq 'the merge drops Claude permission rules' "$log" || fail 'notice shown for the shipped deny rule'
+done
+
+# Install the last release of skills-claude as its installer left it, then replace it.
+old="$skills/skills-claude"
+backup="$fixture_home/.agents/skills-claude.bak"
+if git -C "$repo" cat-file -e 07bdfc8 2> /dev/null; then
+  settings="$fixture/claude/settings.json"
+  cp "$settings" "$tmp/logs/settings.json"
+  jq '.skillOverrides["skills-claude"] = "user-invocable-only"' "$tmp/logs/settings.json" > "$settings"
+  mkdir "$old"
+  git -C "$repo" archive 07bdfc8:skills/my-skills/skills-claude | tar -xf - -C "$old"
+  ln -s ../../.agents/skills/skills-claude "$links/skills-claude"
+  apply normal || fail 'install of the last skills-claude failed'
+  [[ -d "$old" ]] || fail 'moved skills-claude before its installed form'
+  cp "$tmp/logs/settings.json" "$settings"
+  jq '.skillOverrides["skills-claude"] = "user-invocable-only"' "$fixture_home/.claude/settings.json" > "$tmp/logs/live.json"
+  cp "$tmp/logs/live.json" "$fixture_home/.claude/settings.json"
+  cp -R "$old" "$tmp/logs/skills-claude"
+  echo mine >> "$old/SKILL.md"
+  apply normal || fail 'install beside an edited skills-claude failed'
+  [[ "$(tail -1 "$old/SKILL.md")" == mine && ! -e "$backup" ]] || fail 'moved an edited skills-claude'
+  cp "$tmp/logs/skills-claude/SKILL.md" "$old/"
+  apply normal || fail 'skills-claude upgrade failed'
+  [[ ! -e "$old" && ! -L "$links/skills-claude" && -f "$links/write-skill/SKILL.md" ]] || fail 'skills-claude is still discoverable'
+  jq -e '.skillOverrides | has("skills-claude") | not' "$fixture_home/.claude/settings.json" > /dev/null || fail 'kept the skills-claude setting'
+  apply normal || fail 'repeat skills-claude upgrade failed'
+  diff -r "$tmp/logs/skills-claude" "$backup" || fail 'lost the original skills-claude'
 fi
+
+# A personal write-skill stays as it is, and this setup's own copy still updates.
+mv "$skills/write-skill" "$tmp/logs/write-skill"
+mkdir "$skills/write-skill"
+printf '%s\n' --- 'name: write-skill' --- mine > "$skills/write-skill/SKILL.md"
+echo personal > "$skills/write-skill/notes.md"
+cp -R "$skills/write-skill" "$tmp/logs/personal-write-skill"
+apply normal || fail 'install beside a personal write-skill failed'
+diff -r "$tmp/logs/personal-write-skill" "$skills/write-skill" || fail 'changed a personal write-skill'
+grep -Fq 'existing write-skill skill or link left alone' "$log" || fail 'no warning for a personal write-skill'
+rm -r "$skills/write-skill"
+cp -R "$tmp/logs/write-skill" "$skills/write-skill"
+echo old >> "$skills/write-skill/SKILL.md"
+apply normal || fail 'write-skill update failed'
+diff -r "$tmp/logs/write-skill" "$skills/write-skill" || fail 'did not update write-skill'
 before_plan="$(state "$skills/build-plan/SKILL.md")"
 echo personal > "$skills/finish/notes.md"
 rm "$links/review-work"

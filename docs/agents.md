@@ -53,7 +53,7 @@ Each worker writes a report in `logs/<name>.a<attempt>.r<round>.md`. A new attem
 ### When a worker goes quiet
 
 1. Type `check worker reports` in the coordinator. It can use `herd.py runs` to find a run after a restart or `/clear`, then `herd.py status` to see each worker’s next step.
-2. If a send was interrupted, check the screen before asking the coordinator to resend. [Recovery](../skills/my-skills/workbench/references/recovery.md) covers `unconfirmed_message`, exit, and retry cases.
+2. If a send was interrupted, check the screen before asking the coordinator to resend. [Recovery](../skills/my-skills/workbench/references/recovery.md) covers uncertain sends, exits, and retries.
 3. To continue a worker yourself, ask the coordinator to [hand it over](../skills/my-skills/workbench/references/handoff.md). `herd.py keep` releases a live worker to you, but it still ends with its parent. If you need the session to survive the coordinator, request a handoff at launch.
 4. `idle_folders` can include runs whose reports another session is still reading. Before following a cleanup instruction, check the original folder’s `logs/run.md`. Clean only runs that belong to this session or that I explicitly name for cleanup. A missing run log or an unknown worker state blocks cleanup.
 
@@ -72,9 +72,9 @@ The main session owns the final result. The [Claude guide](../claude/README.md#a
 role        Claude Code          Codex                   Grok
 main        Opus 5.6 · high       GPT-6.3 Astra · xhigh   grok-4.7 · xhigh
 scout       Opus 5.6 · medium     GPT-6.3 Astra · high    grok-4.7 · high
-worker      Opus 5.6 · high       GPT-6.3 Astra · xhigh   grok-4.7 · xhigh
+worker      Opus 5.6 · medium     GPT-6.3 Astra · xhigh   grok-4.7 · xhigh
 verifier    Opus 5.6 · xhigh      GPT-6.3 Astra · xhigh   grok-4.7 · xhigh
-planner     Opus 5.6 · max        GPT-6.3 Astra · xhigh   grok-4.7 · xhigh
+planner     Opus 5.6 · xhigh      GPT-6.3 Astra · xhigh   grok-4.7 · xhigh
 clerk       Haiku 5.5 · high      none                    none
 researcher  Opus 5.6 · high       GPT-6.3 Astra · high    grok-4.7 · high
 designer    Opus 5.6 · high       GPT-6.3 Astra · high    grok-4.7 · high
@@ -82,6 +82,7 @@ reviewer    Opus 5.6 · high       GPT-6.3 Astra · xhigh   grok-4.7 · xhigh
 browser     Sonnet 5.6 · high     GPT-6.3 Astra · high    grok-4.7 · high
 ```
 
+- In Claude Code, a `worker` that must fix a bug in existing code starts at `high`.
 - Grok's subagents use its default model and set only the effort. A second verifier in a two-model check runs on `grok-4.6`.
 - Codex uses `gpt-6.3-astra` for all sessions, `/review` and subagents. Each new subagent gets a brief and starts at `high` by default. The main agent selects `xhigh` for planning, implementation, review and verification. The desktop app opens `/review` in a separate chat. Codex replies at low verbosity, has memories and analytics off, and its status line shows the folder, branch, model, effort, context left and usage limits.
 

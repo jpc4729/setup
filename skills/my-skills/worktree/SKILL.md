@@ -4,24 +4,17 @@ description: "Create a Git worktree, or pull the primary clone and remove a work
 argument-hint: "[new <branch or task> | after merge]"
 ---
 
-# Worktree
+Do only what the user asked. Read `~/.local/src/AGENTS.md` first for the folder and branch rules. If a step fails, stop and show the output. Never add `-y` to a `wt` command.
 
-Do only the actions that the user asked for. First read `~/.local/src/AGENTS.md` if it is not in context: it has the rules for folders, branch names and `wt remove`. Stop and show the output if a step fails. Never add `-y` to a `wt` command.
+# New worktree
 
-## New worktree
+Run `wt switch -c <branch> --no-cd --format json`, without `-c` for a branch that exists. A new branch starts from the default branch. For another base, add `--base <branch>`, or `--base @` for the current one. From the repo folder, add `-C <checkout>`. The user approves the repo's hooks.
+If the next session needs this conversation, write a handoff by `~/.agents/skills/handoff/SKILL.md`.
+Give one command that opens the new path with the same tool and account, then the kickoff prompt in a code block. For Claude Code with `CLAUDE_CONFIG_DIR` set, that is `cd <path> && CLAUDE_CONFIG_DIR=<its value> claude`. Leave the work to that session unless the user asks you to go on there.
 
-Create the worktree and leave its work to a new session there, unless the user explicitly asks you to continue there.
+# After a merge
 
-1. Use the requested branch name or choose one by the rules. A new branch starts from the default branch. For another base that the user names, add `--base <branch>`. For the current branch, add `--base @`.
-2. For an existing local branch, run `wt switch <branch> --no-cd --format json`. For a new branch, add `-c` before the branch name. From the repo folder `<owner>/<repo>/`, add `-C` with a checkout in it. Read the worktree path from the output. The user approves the repo's hooks.
-3. If the next session needs the task, decisions or findings from this conversation, write a handoff as directed by `~/.agents/skills/handoff/SKILL.md`.
-4. Give one command that starts the new session, then the kickoff prompt of the handoff in one fenced block. For Claude Code, use `cd <path> && claude` when `CLAUDE_CONFIG_DIR` is unset. When it is set, use `cd <path> && CLAUDE_CONFIG_DIR=<its value> claude`.
-
-## After a merge
-
-If the user asks for both a pull and a removal, pull first.
-
-1. The first path in `git worktree list` is the primary clone. Stop if this is that checkout. Do not switch this worktree to the default branch.
-2. Require `gh pr view <number> --repo <owner>/<repo> --json state` to show `MERGED`.
-3. For a pull, warn that it changes files under other sessions in the primary clone. Then run `git -C <primary clone> pull --ff-only`.
-4. For a removal, run `wt remove --foreground --no-delete-branch` here. Use `--delete-branch` in its place only if the user also asked to delete the local branch. Check the result. Then give one command that starts a session in the primary clone with the same account, by step 4 of New worktree.
+The primary clone is the first path in `git worktree list`. Stop if you are in it. Never switch this worktree to another branch.
+Go on only if `gh pr view <number> --repo <owner>/<repo> --json state` shows `MERGED`. Pull before you remove.
+To pull, warn that it changes files under other sessions there, then run `git -C <primary clone> pull --ff-only`.
+To remove, run `wt remove --foreground --no-delete-branch` here and check the result. Use `--delete-branch` instead only if the user asked to delete the local branch. Then give the command that opens the primary clone.

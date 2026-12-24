@@ -58,7 +58,7 @@ a short list of changes       /changelist, or add <PR, branch, commit or range>
 replies to send to others     /replies, or add <who and where>; /replies off
 Claude Code's bug review      /code-review
 simpler code                  /simplify
-write or fix a skill          /skills-claude
+write or fix a skill          /write-skill
 review project AGENTS.md      /context-doctor checkup
 choose a UX or UI flow        "Ask designer to compare ways to <task>."
 review changed UI             /ui-principles review --changed

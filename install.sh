@@ -42,7 +42,7 @@ merged="claude/settings.json codex/config.toml grok/config.toml"
 
 # Delete retired settings. A user hook can share a matcher with a retired hook.
 claude_drop='del(.advisorModel, .cleanupPeriodDays, .env.CLAUDE_CODE_AUTO_COMPACT_WINDOW, .env.CLAUDE_CODE_PLUGIN_DIRS,
-    .modelSettings["claude-fable-5-1", "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5"], .permissions.allow, .permissions.ask)
+    .modelSettings["claude-fable-5-1", "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5"], .permissions.allow, .permissions.ask, .skillOverrides["skills-claude"])
   | if .hooks then
     .hooks |= with_entries(
       .value |= map(
@@ -822,6 +822,25 @@ known_skill() (
     [[ ! -L "$file" ]] || return 1
   done
   if [[ ${#files[@]} == 3 ]]; then
+    # 07bdfc8
+    case "$1" in
+      build-plan) shasum -a 256 -c - > /dev/null 2>&1 << 'HASHES' && return 0 ;;
+5937d4a4b64f9bc804f40eca33e4f3f28566b95cea5a88784dc6fa788bbe0a76  SKILL.md
+b48a6ba375b9511d2a7e8be341958b8b1d0dd13db35042f3a4634c7720b39092  agents/openai.yaml
+HASHES
+      finish) shasum -a 256 -c - > /dev/null 2>&1 << 'HASHES' && return 0 ;;
+5c366ce8cc4701c73acd8e1aadc39ca2723c4f0feba005e87dba7547023e231a  SKILL.md
+5d4733598e99332327384ec059e20ed35f9032239bb89529fb2e78992da30e4e  agents/openai.yaml
+HASHES
+      review-work) shasum -a 256 -c - > /dev/null 2>&1 << 'HASHES' && return 0 ;;
+a4f19a93bd645ca795968e32d3565897c776ab4e0074313a588551b6522bc6a2  SKILL.md
+d237a4cd509a9153296064b5a11ffa6035efcbff2ad1ec814b3c591b990d7367  agents/openai.yaml
+HASHES
+      worktree) shasum -a 256 -c - > /dev/null 2>&1 << 'HASHES' && return 0 ;;
+dd8a52301571d5e71d0a47ae8e334cbcbfeaa7fc079d8d12958d87fd4ee05f4e  SKILL.md
+82a7d62809f8f9b3db7eef3b4eed9411b581d3a0f8cb09651c37d410fe0892e5  agents/openai.yaml
+HASHES
+    esac
     # 6fd5e14
     case "$1" in
       build-plan) shasum -a 256 -c - > /dev/null 2>&1 << 'HASHES' ;;
@@ -840,12 +859,31 @@ HASHES
     esac
     return
   fi
-  [[ -f scripts/herd.py ]] || return 1
   for file in references/*; do
     [[ -f "$file" ]] || return 1
   done
+  if [[ "$1" == skills-claude && ${#files[@]} == 5 ]]; then
+    # 07bdfc8, with the start flags that this installer adds.
+    shasum -a 256 -c - > /dev/null 2>&1 << 'HASHES'
+3ef803c6364ca82b1191a5bb3956afeb167d092fc6dbed9c193179ccea4baff8  SKILL.md
+7cd2066346349e10a55e870b6492fa0076d9b8894431191dbb42b799bf528192  agents/openai.yaml
+aad98c2a9d6cf2eceb194c7433162af120d4953d69631d2f0a187be3037ab9f4  references/frontmatter.md
+HASHES
+    return
+  fi
+  [[ -f scripts/herd.py ]] || return 1
   if [[ "$1" == workbench && ${#files[@]} == 11 ]]; then
-    # Workbench 6fd5e14 and c78549a include five references.
+    # Workbench 07bdfc8, 6fd5e14 and c78549a include five references.
+    shasum -a 256 -c - > /dev/null 2>&1 << 'HASHES' && return 0
+94456c29e797332aa21a6dcbc07dfe7b4aab329258a830c6f3d9fad6ddb7e0c1  SKILL.md
+3ea119c1402a1e094ba209d689ddc075ba419ffc3d6f69ef082766c74d088909  agents/openai.yaml
+26ffd429ce55122c6a848e4faa3d0b24c756b3bc3418584beb7d5452d74972ac  references/depth-1.md
+5a32c87803ffccced72e8328cd12dcab3eebe4a0702e3568422e19bdc1253c14  references/handoff.md
+f86ebae1d9b34e23ce263589083c35dabd1dace1175107b353c70667c31d0d4c  references/limits.md
+114ce866c9c0e8258476114666b941028ec572bb34e43a5a82758b227494743d  references/recovery.md
+30bfa2d11eafd3b89707f12c1b0ada5ead601b1351533b9f71260d19718bd619  references/start-options.md
+06122448c1ae3f9d29cca6bb45b5f78be48a8a54b3c6ecfda1eb7eaf8f0a6e44  scripts/herd.py
+HASHES
     shasum -a 256 -c - > /dev/null 2>&1 << 'HASHES' && return 0
 4dfbea166f606a012c3ea32308e8f89afe605a5c5d2ea15ef38cc2f929bde2b2  SKILL.md
 3ea119c1402a1e094ba209d689ddc075ba419ffc3d6f69ef082766c74d088909  agents/openai.yaml
@@ -923,9 +961,9 @@ HASHES
 )
 
 # Keep the whole directory outside skill discovery, including its permissions.
-retire_herd() (
-  local old="$HOME/.agents/skills/herd" link="$HOME/.claude/skills/herd" backup="$HOME/.agents/herd.bak"
-  known_skill herd || return 0
+retire_skill() (
+  local old="$HOME/.agents/skills/$1" link="$HOME/.claude/skills/$1" backup="$HOME/.agents/$1.bak"
+  known_skill "$1" || return 0
   if [[ -e "$backup" || -L "$backup" ]]; then
     echo "install.sh: $backup already exists. Left $old in place." >&2
     return
@@ -935,6 +973,15 @@ retire_herd() (
   mv "$old" "$backup"
   unlink "$link"
 )
+
+# A personal skill can already have the name write-skill. This setup's copy has
+# the display name from its agents/openai.yaml.
+personal_write_skill() {
+  local skill="$HOME/.agents/skills/write-skill" label
+  [[ -e "$skill" || -L "$skill" ]] || return 1
+  label="$(grep display_name: "$repo/skills/my-skills/write-skill/agents/openai.yaml")"
+  [[ -L "$skill" ]] || ! grep -Fqx -- "$label" "$skill/agents/openai.yaml" 2> /dev/null
+}
 
 # Codex and Grok read ~/.agents/skills. Claude gets one symlink per skill into
 # it. The workflow skills can collide with an existing personal skill.
@@ -946,12 +993,15 @@ for dir in "$repo"/skills/vendored/*/ "$repo"/skills/my-skills/*/; do
     (-e "$home/$name" || -L "$home/$name" || -e "$link" || -L "$link") ]]; then
     if [[ -d "$home/$name" && ! -L "$home/$name" ]] && points_to "$link" "$home/$name" &&
       diff -qr "$dir" "$home/$name/" > /dev/null; then
-      [[ "$name" != workbench ]] || retire_herd
+      [[ "$name" != workbench ]] || retire_skill herd
       continue
     elif ! known_skill "$name"; then
       echo "install.sh: existing $name skill or link left alone" >&2
       continue
     fi
+  elif [[ "$name" == write-skill ]] && personal_write_skill; then
+    echo "install.sh: existing $name skill or link left alone" >&2
+    continue
   fi
   [[ -n "$dry" ]] || mkdir -p "$home/$name"
   rsync -a ${dry:+"$dry"} --delete --exclude .DS_Store "$dir" "$home/$name/"
@@ -963,7 +1013,9 @@ for dir in "$repo"/skills/vendored/*/ "$repo"/skills/my-skills/*/; do
     mkdir -p "$HOME/.claude/skills"
     ln -sfn "../../.agents/skills/$name" "$link"
   fi
-  [[ "$name" != workbench ]] || retire_herd
+  [[ "$name" != workbench ]] || retire_skill herd
+  # write-skill replaces skills-claude.
+  [[ "$name" != write-skill ]] || retire_skill skills-claude
 done
 
 # The ui-refs skill reads two third-party skill sets from
@@ -1000,6 +1052,7 @@ fetch_pinned ui-ux-pro-max f823ab5fb970de820e5a0626a0786aba9aee0543 nextlevelbui
 # for Grok, `policy.allow_implicit_invocation` for Codex.
 while IFS= read -r name; do
   skill="$HOME/.agents/skills/$name"
+  [[ "$name" != write-skill ]] || ! personal_write_skill || continue
   if [[ -n "$dry" ]]; then
     echo "start $skill only by name"
     continue

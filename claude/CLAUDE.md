@@ -23,6 +23,9 @@ For `ask first`, give options with your pick and wait. For `use workers` or `use
 # Subagents
 
 - Delegate when useful. Favor native subagents for short or specialist tasks and the `workbench` skill for large independent ones. Give each task one owner and avoid concurrent edits to the same file.
+- A `worker` runs at `medium` effort. Start one that must fix a bug in existing code with `effort: high`.
+- Start a deep `reviewer` with `effort: xhigh`. Never override the model or effort of a `planner`.
+- Use `effort: max` only if I ask for max or `two models`, or if a defect is hard to test and costly to undo. Report why.
 
 # Writing to me
 

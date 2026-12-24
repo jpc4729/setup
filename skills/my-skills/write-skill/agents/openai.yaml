@@ -1,0 +1,5 @@
+interface:
+  display_name: "Write skill"
+  short_description: "Write, review or fix a skill to my guidelines"
+policy:
+  allow_implicit_invocation: false

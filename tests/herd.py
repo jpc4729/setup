@@ -531,7 +531,9 @@ def test_launch(bench):
 
 def fixed_args(tool, role):
     """The arguments that the template command of a tool and role gives its tool."""
-    return [arg.replace("{role}", role) for arg in TOOL_ARGS[tool][0]]
+    # --agent ignores the effort in the role file, so the worker template passes it.
+    effort = ["--effort", "medium"] if (tool, role) == ("claude", "worker") else []
+    return [arg.replace("{role}", role) for arg in TOOL_ARGS[tool][0]] + effort
 
 
 def test_start_modes(bench):
@@ -1269,8 +1271,8 @@ def test_discovery(bench):
     )
     check(
         "Workbench passes the plan claims to each worker",
-        "follows the `build-plan` skill" in skill
-        and "claims that name the ticket under `Done when`" in skill,
+        "follow the `build-plan` skill" in skill
+        and "For a plan ticket, give the plan path and its claims." in skill,
     )
     for path in ("claude/CLAUDE.md", "codex/AGENTS.md", "grok/AGENTS.md"):
         rules = (REPO / path).read_text(encoding="utf-8")
@@ -1393,12 +1395,8 @@ SHARED_RULES = {
     ),
 }
 # The rules that only the skill states in these words. A worker gets the
-# content of the first three from LOADED_RULES.
+# content of the first one from LOADED_RULES.
 SKILL_RULES = {
-    "The user permits isolated local headless browsers and traces for this task.": (
-        "SKILL.md",
-    ),
-    "Never use a personal browser profile.": ("SKILL.md",),
     "Native subagents do not count toward Workbench limits.": (
         "SKILL.md",
         "references/limits.md",
@@ -1409,7 +1407,7 @@ SKILL_RULES = {
         "references/recovery.md",
     ),
     "With `notes = false`, hc omits the `<hc from>` tags and automatic notes.": (
-        "SKILL.md",
+        "references/limits.md",
     ),
 }
 # What each worker must get, from its template or from a file that its tool loads.
@@ -1710,10 +1708,9 @@ def test_worker_start(bench):
         check(f"the first level gets {instruction}", instruction in rules, rules)
     child_reference = (SKILL / "references/depth-1.md").read_text(encoding="utf-8")
     for instruction in (
-        "Keep the child's run open",
-        "restart its background wait",
-        "`herd.py stop`",
-        "`herd.py clean`",
+        "keep the child open",
+        "start the background wait again",
+        "stop it and clean its run",
     ):
         check(
             f"the child reference says {instruction}",

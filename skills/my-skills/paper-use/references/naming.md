@@ -1,98 +1,59 @@
-# The naming grammar
+# File
 
-Five levels, one grammar each. Names are the only index the file has — `find_nodes` matches styles and text, not intent. Write the name at creation, for the person who arrives in six months.
+Use the project's name alone: no version, date, state, owner or platform.
+Name a token redesign clone `<Project> — <Initiative>`.
 
-Hard limit: names truncate at 50 characters. Write a label, not a sentence.
+# Pages
 
-## File
+Name a page `[NN · ][<Qualifier> — ]<Purpose>`, with a noun phrase for the purpose. Never use a status, person, date, version or activity.
+The qualifier is `Proto`, or a platform when layouts differ by platform, such as `10 · Web — Checkout`.
+Scale the set to the project: one flow needs one page, and up to five purposes need plain names.
+Prefix every page when the file has more than five pages or already uses prefixes. Leave gaps between bands.
+Make one page per flow, not per screen, state, breakpoint or status. Split by sub-flow at about forty boards.
+Add a page only for a new flow, file-wide content, a missing archive or explorations page, or a live initiative.
+Add the Index and the agent instructions page together, once a second page exists.
 
-```text
-<Project>
-```
+# The full set
 
-The name the project is known by — the repo name, or the product name as it ships. `Harbor`, `Ledger`, `orchard-admin`.
+`00 · Index`, icon `info`: one board with the purpose of the file, each page and its owner, the release shown, live prototype slugs, any token redesign file, the status words and links to the repo, tracker and product.
+`00 · Agent instructions`, icon `padlock`: see `agent-instructions.md`.
+`01 · Foundations`, icon `swatches`: token specimens, one page for all platforms.
+`02 · Components`, icon `design`: one sheet per component, from the moment a second flow reuses one.
+`10 · <Flow>` onward, no icon: the screens and states of one flow.
+`50 · Proto — <Initiative>`, icon `blueprint`: one live initiative.
+`80 · Explorations`, no icon: dated trials that nothing references.
+`90 · Archive`, icon `paper`: superseded boards, dated.
+List pages in prefix order. In a prefixed file, put one divider after the file-wide pages, after the flows and after the prototypes, never at an end or around an empty band.
+Set the icon in `create_page`. A file with its own icon map keeps it.
 
-Never: a version (`v2`, `2.0`), a date, a state (`final`, `WIP`, `new`), an owner, `copy`, a client name the project does not use, or a platform when the file covers all of them. Each is a symptom of a second file that should not exist (L1).
+# Owners
 
-The one exception is a token redesign file, `<Project> — <Initiative>`, declared in the main file's Index while it lives (`prototypes.md`).
+In a mirrored file, Foundations, Components and mirrored flows are code-owned.
+Prototypes, Explorations, the Index and the agent instructions are design-owned. A re-mirror writes only the release line of the Index.
+Nobody edits the Archive. The Index says who owns each page.
+In a file with no shipped product, every page is design-led.
 
-## Page
+# Boards
 
-```text
-[NN · ][<Qualifier> — ]<Purpose>
-```
+Name a board `NN · <Surface> — <state>`, such as `02 · Checkout — payment failed`. Keep both separators.
+Make ordinals two digits, unique on the page, without gaps and in reading order.
+Start each breakpoint or theme band at the next multiple of ten plus one: `01` to `07`, then `11`.
+End the state with the arrival date on the archive and explorations pages: `07 · Checkout — empty, 2026-09-24`.
+Put status in the board name, never in a page.
+Name a component sheet `NN · <Component> — sheet`. `review.md` has the names of review boards.
+Put every layer inside a board, never loose on the page.
 
-A noun phrase naming a purpose or a flow: `Checkout`, `Sign-in`, `Foundations`, `Components`. Prefix, icon and divider rules: `page-taxonomy.md`. A divider takes no name.
+# Layers
 
-- The qualifier is a platform word, only when the platforms' layouts diverge — `10 · Web — Checkout`, `30 · Mobile — Checkout` — or `Proto` for a prototype page.
-- A prototype page names its initiative, not a version: `50 · Proto — One-page checkout`.
+Name the role in the product's words, such as `Total row`. Never use `Frame 12`, a style or the layer's own text.
+Name a sheet cell by its code identity: component, prop values in the order of the prop definition, then the state, such as `Button · primary · lg · hover`. Leave out defaults.
 
-Never: `Page 3`, `Untitled`, a status, a person, a date alone, or a verb phrase describing an activity (`Fixing the header`).
+# Tokens
 
-## Artboard
-
-```text
-NN · <Surface> — <state>
-```
-
-- `NN` — zero-padded two-digit ordinal, unique within the page, gapless, and in agreement with reading order (left to right, then down).
-- A page with bands — breakpoints, themes — starts each band at the next multiple of ten, plus one, after the previous band's last ordinal: `01`–`07` for the default and `11`–`17` for the next; a default band of fourteen boards runs `01`–`14`, and the next band starts at `21`. Gapless within a band.
-- `·` separates the ordinal; `—` separates surface from state. Both separators are fixed, so a name splits mechanically in an audit.
-- On the archive and explorations pages, the state ends with the date the board arrived: `07 · Checkout — empty, 2026-09-24`.
-- `<state>` is the condition being shown, in the file's own language: `loading`, `empty`, `offline`, `too long`, `validation failed`, `read only`.
-
-Examples:
-
-```text
-01 · Checkout — loading
-02 · Checkout — payment failed
-07 · Order summary — ready to place
-```
-
-On a prototype page that holds a flow review (`review.md`), each flow's band numbers from its own ten: `11 · Audit — Checkout`, `12 · Notes — Checkout`, `13 · Notes — Checkout v2`, and `00 · Principles and decisions` beside the first band. A redesign takes a code instead of an ordinal: the flow's letter, unique on the page, and the screen's number, `C1 · Cart — redesign`. A second state takes the next letter, `C3b`; a new version adds ` v2`, `C1 v2 · Cart — redesign`. The notes boards use the same codes, and the principles board lists each flow's letter.
-
-On the components page, each component is one sheet, `NN · <Component> — sheet`, and each cell of it is named for its code identity: `Button · primary · lg · hover` (`components.md`).
-
-Never: `Artboard 1`, `Frame 427`, `Copy of 03`, a duplicate ordinal, a name over 50 characters, or the same name on two artboards in one page. Create with the final name; `rename_nodes` afterwards leaves a window where the file was wrong.
-
-## Layer
-
-The role, in the words the product uses:
-
-```text
-Header · Total row · Empty state · Photo grid · Sync banner
-```
-
-Set `layer-name` on meaningful JSX elements at write time (L4). Give groups a purpose. A sheet cell carries the code identity, such as `Button · primary · lg` (`components.md`). Use `·` between the component, its prop values and the state. Read a placed instance's identity and props from Paper even when its layer name differs.
-
-Never: `Frame 12`, `Group 4`, `div`, `Rectangle 245`, a style description (`Blue box`, `16px text`), or the text the node already contains — that name goes stale the moment the copy changes.
-
-## Token
-
-Namespaced by Paper's eleven types, semantic before palette. These namespaces are Paper's convention, from its guide, whatever the codebase uses; the code's own names live in the `code:` descriptions.
-
-```text
-color       --color-*          fontFamily   --font-*          fontSize    --text-*
-fontWeight  --font-weight-*    lineHeight   --leading-*       letterSpacing --tracking-*
-spacing     --spacing-*        radius       --radius-*        container   --container-*
-breakpoint  --breakpoint-*     opacity      --opacity-*
-```
-
-Examples:
-
-```text
---color-surface        --color-on-surface       --color-primary       --color-on-primary
---text-title-md        --leading-title-md       --tracking-label
---spacing-lg           --radius-md              --font-sans           --font-weight-medium
---opacity-muted
-```
-
-- A semantic name says the role (`surface`, `on-surface`, `outline`, `error`); a palette name says the value (`red-600`). Designs reference semantic tokens; semantic tokens alias palette tokens with `var(--…)`.
-- Give each role one name. Different roles can share a value, such as a gap and a radius that both measure 8px.
-- Create in the order `create_tokens` asks for: semantic colours first — neutral, primary, secondary, accent — then every other type smallest value first.
-- A token's `description` may carry its role or its source path, where the name alone does not say it.
-- Annotation is everything on the canvas that is not product: review markers and captions, component sheet labels, spec notes. It uses one family, created once per file and kept: `--color-annotation-marker`, `--color-annotation-ink`, `--color-annotation-muted`, `--color-annotation-rule`. It is neither product nor a prototype's. This line is the family's one definition.
-- In a mirrored file, a token's `description` starts with its code identity, `code: <path>#<name>` (`css-to-paper.md`).
-- A prototype's token puts `proto-` and a slug for its initiative right after the namespace: `--color-proto-checkout-accent`, `--spacing-proto-checkout-gutter`. The slug is one lowercase word taken from the initiative's name (`One-page checkout` → `checkout`), the same on every token of that prototype, unique across the file's live and past initiatives — check the Index before choosing it — and recorded next to the prototype page on the Index. `proto-` keeps prototype tokens apart from theme tokens and from any real token that contains the same word.
-- Check `--font-*` families with `get_font_family_info`. A family listed in `get_basic_info.fontFamilies` may display locally in a fallback font.
-- A token holds one value; Paper has no modes. A second theme is a second set of semantic tokens with the theme right after the namespace (`--color-dark-surface`, `--color-dark-on-surface`), aliasing the same palette. Its boards carry the theme in the state and take their own ordinal band: `11 · Checkout — empty, dark`.
+Use Paper's eleven namespaces, whatever the code uses: `--color-*`, `--font-*`, `--text-*` for size, `--font-weight-*`, `--leading-*`, `--tracking-*`, `--spacing-*`, `--radius-*`, `--container-*`, `--breakpoint-*` and `--opacity-*`.
+Designs use semantic names such as `--color-on-surface`, which alias palette tokens. Give each role one name.
+Create semantic colors first (neutral, primary, secondary, accent), then each other type from the smallest value.
+In a mirrored file, start each product token's description with `code: <path>#<name>`.
+A prototype token is `--<namespace>-proto-<slug>-<role>`, such as `--color-proto-checkout-accent`. The slug is one lowercase word, unique among past and live initiatives and listed on the Index.
+Annotation, meaning everything on the canvas that is not product, uses only `--color-annotation-marker`, `-ink`, `-muted` and `-rule`. Keep them.
+Paper has no modes. A second theme is a second semantic set, such as `--color-dark-surface`, with its own band of boards.

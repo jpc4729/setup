@@ -96,8 +96,8 @@
     "intent": "user-invocable-only",
     "paper-use": "user-invocable-only",
     "sharpen-prompt": "user-invocable-only",
-    "skills-claude": "user-invocable-only",
     "ui-principles": "user-invocable-only",
+    "write-skill": "user-invocable-only",
     "wtf-pr": "user-invocable-only",
 
     "agent-browser": "name-only",

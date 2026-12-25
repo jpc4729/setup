@@ -1,11 +1,12 @@
 // The toolbar, Notes panel and floating Stickies each have their own copy.
 import { View, div, svg } from "gpui-kit";
 import { Button, h_flex, v_flex } from "gpui-base";
-import { checking, layout, nextCommand, notify, panes, props, run, setShared, settings, shared, spaces, theme } from "herdr";
+import { checking, layout, nextCommand, notify, props, run, setShared, settings, shared, spaces, theme } from "herdr";
 import { checkout, repository } from "./discovery.js";
 import { openInsights } from "./insights.js";
 import { findNode as findLayoutNode } from "./layout.js";
 import { NotesPanel, errorMessage } from "./notes.js";
+import { activeTerminal } from "./last-terminal.js";
 import { ScopeMenu } from "./scope.js";
 import { Stickies, stickyIcon } from "./stickies.js";
 
@@ -16,10 +17,9 @@ const visibility = "repo-notes.stickies";
 
 function localPane() {
   const space = spaces().find((s) => s.active);
+  const terminal = activeTerminal(space); // also in a remote space, so that Files knows it later
   // Only a remote space hides General. An empty local workspace can use it.
-  if (space?.machine) return null;
-  const tab = space?.tabs.find((t) => t.active);
-  if (tab) return panes().find((p) => p.tab === tab.id && p.focused && p.terminal && p.cwd);
+  return space?.machine ? null : terminal;
 }
 
 /** @param {ReturnType<typeof findLayoutNode>} node */
@@ -79,7 +79,7 @@ export default class Notes extends View {
       this.content = stickies ? new Stickies() : new NotesPanel();
       return;
     }
-    // sheet-tabs restores a space's last panel only if its name is enabled.
+    // repo-tabs restores a space's last panel only if its name is enabled.
     const enabled = shared("workspace.panels") ?? ["files", "changes"];
     if (Array.isArray(enabled) && !enabled.includes("notes")) setShared("workspace.panels", [...enabled, "notes"]);
     cx.spawn(async () => {
@@ -97,8 +97,9 @@ export default class Notes extends View {
     // Use the whole tab bar to decide which labels fit. A short branch must
     // not keep the next, longer branch stuck at the previous button width.
     const available = checking() ? Infinity : window.viewport_size().width / zoom - visibleWidth(sidebar);
-    const limit = Math.max(124, Math.min(328, Math.floor(available / 4)));
-    const labels = limit >= (pane?.branch ? 280 : 198);
+    const limit = Math.max(138, Math.min(440, Math.floor(available / 3)));
+    // The branch name gets the room before the other labels do.
+    const labels = limit >= (pane?.branch ? 373 : 198);
     const visible = shared(visibility) === true;
     return h_flex().id("repo-tools").size_full().min_w(0).items_end().justify_end().text_size(12.5)
       .child(h_flex().id("toolbar-buttons").h(35).flex_none().max_w(limit).pr(10).items_center()
@@ -107,24 +108,22 @@ export default class Notes extends View {
           if (px > 0 && px !== findLayoutNode(root, "repo-tools")?.size?.px) run("layout.resize", { id: "repo-tools", px });
         })
         .when(Boolean(pane?.branch), (row) => row.child(
-          button("repo-finish", `Commit or push ${pane.branch}\n${pane.cwd}`, t).min_w(0).pl(2)
+          button("repo-finish", `Commit or push ${pane.branch}\n${pane.cwd}`, t).min_w(0)
             .on_click((_e, cx) => openBranchActions(pane, cx))
             .child(svg("mods/workspace-chrome/git-branch.svg").size(14).flex_none())
-            .when(limit >= 184, (el) => el.child(div().min_w(0).truncate().child(pane.branch))
+            .when(limit >= 203, (el) => el.child(div().min_w(0).truncate().child(pane.branch))
               .child(svg("mods/workspace-chrome/chevron-down.svg").size(12).flex_none()))))
         .child(button("panel-notes", "Notes", t).flex_none()
-          .when(!labels, (el) => el.px(7))
           .when(open, (el) => el.bg(t.selected).text_color(t.foreground))
           .on_click(() => toggleNotes(open))
           .child(svg("mods/workspace-chrome/file-text.svg").size(14))
           .when(labels, (el) => el.child("Notes")))
         .child(button("toggle-stickies", "Stickies", t).flex_none()
-          .when(!labels, (el) => el.px(7))
           .when(visible, (el) => el.bg(t.selected).text_color(t.foreground))
           .on_click(() => setShared(visibility, !visible))
           .child(stickyIcon())
           .when(labels, (el) => el.child("Stickies")))
-        .child(button("prompt-insights", "Prompt Insights", t).px(7).flex_none()
+        .child(button("prompt-insights", "Prompt Insights", t).flex_none()
           .on_click(() => openInsights())
           .child(svg("mods/prompt-insights/chart.svg").size(14))));
   }

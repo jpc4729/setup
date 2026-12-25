@@ -1,0 +1,1 @@
+{ "place": "none", "title": "Repo tabs", "palette": [{ "title": "Open file…", "command": "repo-tabs.open-file", "words": "edit pick tab" }] }

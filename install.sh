@@ -740,7 +740,7 @@ install_desktop() {
       [[ -L "$file" ]] || continue
       target="$(readlink "$file")"
       source="$app/mods/${target#../}"
-      [[ ("$target" == "../repo-spaces/${file##*/}" || "$target" == "../repo-agents/${file##*/}") && ! -L "${source%/*}" && -f "$source" && ! -L "$source" ]] ||
+      [[ "$target" =~ ^\.\./repo-(agents|editor|files|spaces|tabs)/"${file##*/}"$ && ! -L "${source%/*}" && -f "$source" && ! -L "$source" ]] ||
         workbench_error "invalid shared module $file"
       shared+=("$source")
     done
@@ -763,7 +763,7 @@ elif [[ -f "$herdr_main" ]]; then
     def top: node("sidebar-top") | select(.type == "block" and .content.mod? == "sheet-side" and .content.props.part? == "top");
     def side: .. | objects | select(.children | type == "array") | select(any(.children[]; .id? == "sidebar-footer"));
     def tabs: node("tabs") | select(.type == "block" and .content.mod? == "sheet-tabs" and .size);
-    def terminal: recurse(.children[]?) | select(.id == "main" and .type == "block" and .content.tab? == "active");
+    def terminal: recurse(.children[]?) | select(.id == "main" and .type == "block" and .content.tab? == "active" and .content.pane.header.content.mod? == "sheet-pane");
     def panels: node("panel") | .children[]? | select(.id == "panel-body" and .type == "stack")
       | select(any(.children[]?; .id == "files" and .content.mod? == "files"))
       | select(any(.children[]?; .id == "changes" and .content.mod? == "changes"));
@@ -775,7 +775,7 @@ elif [[ -f "$herdr_main" ]]; then
     elif ([node("sidebar-footer")] | length != 1) or ([side] | length != 1) then invalid("needs one sidebar-footer in a children array")
     elif [tabs] | length != 1 then invalid("needs one sheet-tabs block")
     elif [panels] | length != 1 then invalid("needs one panel-body stack with Files and Changes")
-    elif ([node("main")] | length != 1) or ([terminal] | length != 1) then invalid("needs one active terminal block named main")
+    elif ([node("main")] | length != 1) or ([terminal] | length != 1) then invalid("needs one active terminal block named main with sheet-pane headers")
     elif [node("workbench-tabs"), node("repo-tools"), node("notes"), node("vitals"), node("stickies")] | length != 0 then invalid("already uses a Workbench id")
     else
       (part("spaces") | .content) = {mod: "repo-spaces"}
@@ -784,12 +784,16 @@ elif [[ -f "$herdr_main" ]]; then
       | (side | .children) |= map(if .id? == "sidebar-footer" then {id: "vitals", type: "block", size: {px: 26}, content: {mod: "vitals"}}, . else . end)
       # Give the tab bar its own saved panel choices. The stock layout has no Notes.
       | tabs |= {id: "workbench-tabs", type: "row", resizable: false, size: .size, children: [
-          (.size = {weight: 1} | .content.props.workbench = true),
+          (.size = {weight: 1} | .content.mod = "repo-tabs" | .content.props.workbench = true),
           {id: "repo-tools", type: "block", size: {px: 208}, window_drag: true,
            content: {mod: "repo-notes", props: {part: "tools"}}}
         ]}
       | (panels | .children) += [{id: "notes", type: "block", content: {mod: "repo-notes"}}]
+      # panels finds the stack by its stock mods, so change them last and together.
+      | (panels | .children) |= map(if .id == "files" or .id == "changes" then .content.mod = "repo-" + .id else . end)
       | (terminal | .floating) += [{id: "stickies", edge: "right", align: "start", content: {mod: "repo-notes", props: {part: "stickies"}}}]
+      # terminal finds the block by its stock header, so change that last.
+      | (terminal | .content.pane.header.content.mod) = "repo-pane"
       | (.. | objects | select(has("terminal_padding")) | .terminal_padding) = [4, 4]
       | .terminal_padding = [4, 4]
     end' "$herdr_main" > "$layout_tmp"; then

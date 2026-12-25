@@ -6116,6 +6116,17 @@ await testAsync("the tab and palette use only the active local checkout, includi
   git(a, ["add", "f"]);
   const here = space("a", [[{ cwd, branch: "main", focused: true }]], { active: true });
   await withSpaces([here], [], async () => {
+    // Beside a file's tab, whose pane has no folder, the space's terminal counts.
+    here.s.tabs[0].active = here.ps[0].focused = false;
+    here.s.tabs.push({ id: "file-tab", active: true });
+    here.ps.push({ tab: "file-tab", pane: "file-pane", mod: "repo-editor", terminal: null, cwd: null, focused: true, name: `f · ${a}/f` });
+    engine.finishCommand("finish-current", cx);
+    await cx.settle();
+    assert.deepEqual(app.overlays.map((o) => [o.mod, o.props.branch]), [["repo-finish", "main"]]);
+    app.overlays = [];
+    here.s.tabs.pop();
+    here.ps.pop();
+    here.s.tabs[0].active = here.ps[0].focused = true;
     const tab = (request) => {
       app.requests["repo-notes.finish"] = { path: a, branch: "main", at: Date.now(), ...request };
       engine.finishCommand("finish", cx);

@@ -18,11 +18,12 @@ I start with what I know about the task.
 - To see who needs an answer across projects, I choose [Sessions](herdr-app/docs/sessions.md#find-a-live-session) beside Spaces and select Blocked. I can also filter by Running or Completed. I can find a live subagent here without expanding its group in Spaces.
 - To find an old answer, I [search past conversations](herdr-app/docs/sessions.md#search-conversations) by name, prompt or reply. I read the matching message before I resume the session.
 - To find instructions I repeat, I open [Prompt Insights](herdr-app/docs/sessions.md#prompt-insights) beside Stickies. I can read each example in context before copying a suggested rule.
+- To check or fix one line, I click the file in [Files](herdr-app/docs/files.md). It opens in its own tab beside the terminal. `Cmd S` saves it.
 - I keep the Agents list below sorted by priority. It can show the tab name instead of the session title. In the screenshot, I click “Login redirect” under “Needs you” to answer “Fix login redirect”. “Settings” has an unread result for “Test dark mode”. “API” is still working on “Plan Postgres upgrade”.
 
 In Spaces, a folded repository still shows its most urgent state. Click the count to find the waiting session. From the keyboard, open the command palette with `Cmd Shift P` and choose “Agents: Go to next waiting”. It visits blocked agents before unread results.
 
-The [guide to all ten mods](herdr-app/README.md#what-each-mod-does) covers the menus, account limits, Git actions, notes, and the CPU, memory, and disk readings at the bottom.
+The [guide to all sixteen mods](herdr-app/README.md#what-each-mod-does) covers the menus, file tabs, account limits, Git actions, notes, and the CPU, memory, and disk readings at the bottom.
 
 ## Worktrees
 
@@ -150,7 +151,8 @@ For automatic session recovery, put `~/.local/bin` on your `PATH` and add `sourc
 
 ## References and credits
 
-- [Herdr](https://github.com/herdrdev/herdr) provides the desktop layout and terminal interface. [Herdr Core](https://github.com/herdrdev/herdr-core) runs the terminals. I adapted Herdr’s [Agents panel and sort menu](herdr-app/mods/repo-agents/main.js) to group sessions by checkout and its [confirmation dialog](herdr-app/mods/repo-confirm/main.js) for Git actions.
+- [Herdr](https://github.com/herdrdev/herdr) provides the desktop layout and terminal interface. [Herdr Core](https://github.com/herdrdev/herdr-core) runs the terminals. I adapted Herdr’s [Agents panel and sort menu](herdr-app/mods/repo-agents/main.js) to group sessions by checkout and its [confirmation dialog](herdr-app/mods/repo-confirm/main.js) for Git actions. The [Files](herdr-app/mods/repo-files/main.js) and [Changes](herdr-app/mods/repo-changes/main.js) panels, the [tab bar](herdr-app/mods/repo-tabs/main.js), the [pane header](herdr-app/mods/repo-pane/main.js) and the [+ menu](herdr-app/mods/repo-menu/main.js) adapt Herdr’s own.
+- [Seti UI](https://github.com/jesseweed/seti-ui), the default icon theme of VS Code, provides the file icons.
 - [Herdr community mods](https://herdr.dev/gallery/?type=mods), the [layout examples](https://github.com/herdrdev/herdr-layout-examples), and [Awesome Herdr](https://github.com/yigitkonur/awesome-herdr) are useful places to find other approaches.
 - [Orca’s orchestration skill](https://github.com/stablyai/orca/blob/c81c8d6d/src/cli/skills/guides/orchestration.md) and [worker teardown guide](https://github.com/stablyai/orca/blob/c81c8d6d/src/cli/skills/guides/orchestration/references/worker-teardown.md) informed how Workbench separates retries, acknowledges reports, and handles workers whose state is unknown.
 - [Foreman](https://github.com/GenaroSalomone/foreman), [herdr-tui-orchestrator](https://github.com/xphiwork-dot/herdr-skills/blob/c1b8c1f/skills/herdr-tui-orchestrator/SKILL.md), and [herdr-swarm](https://github.com/arronKler/herdr-skills/blob/890f5be/skills/herdr-swarm/templates/leaf-brief.md) were references for short reports and briefs passed by file.
@@ -158,4 +160,4 @@ For automatic session recovery, put `~/.local/bin` on your `PATH` and add `sourc
 
 ## License
 
-My work is under the [MIT license](LICENSE). The adapted Herdr code retains the Apache 2.0 notices in [Agents](herdr-app/mods/repo-agents/LICENSE) and [Confirm](herdr-app/mods/repo-confirm/LICENSE). See also the [LobeHub notice for the picker assets](herdr-app/workbench-cli/assets/LICENSE-LobeHub.txt) and the [vendored skill licenses](skills/README.md#vendored).
+My work is under the [MIT license](LICENSE). The adapted Herdr code retains the Apache 2.0 notices in [Agents](herdr-app/mods/repo-agents/LICENSE), [Confirm](herdr-app/mods/repo-confirm/LICENSE), [Files](herdr-app/mods/repo-files/LICENSE), [Changes](herdr-app/mods/repo-changes/LICENSE), the [editor](herdr-app/mods/repo-editor/LICENSE), the [tab bar](herdr-app/mods/repo-tabs/LICENSE), the [pane header](herdr-app/mods/repo-pane/LICENSE) and the [+ menu](herdr-app/mods/repo-menu/LICENSE). The file icons keep the [MIT notice of Seti UI](herdr-app/mods/repo-files/icons/LICENSE). See also the [LobeHub notice for the picker assets](herdr-app/workbench-cli/assets/LICENSE-LobeHub.txt) and the [vendored skill licenses](skills/README.md#vendored).

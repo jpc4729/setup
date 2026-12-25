@@ -37,6 +37,7 @@ const host = `
       if (key === "w") row.width = arg;
       if (key === "line_height") row[0].lineHeight = arg;
       if (key === "max_h") row.bound = arg;
+      if (key === "max_w") row.most = arg;
       if (key === "overflow_y_scroll" || key === "overflow_y_scrollbar") row.scrollMode = key;
       if (key === "on_size_change") row.resize = arg;
       if (key === "when" && arg) fn(self);
@@ -75,7 +76,7 @@ const host = `
   export const openOverlay = (spec) => { app.overlay = spec; };
   export const nextCommand = () => new Promise(resolve => { app.send = resolve; });
   export const spaces = () => [{ id: "s1", active: true, machine: app.machine, tabs: [{id:"a", active:true}] }];
-  export const panes = () => [app.pane];
+  export const panes = () => [app.pane, ...app.others], focused = () => app.pane;
   export const exec = (...args) => app.exec(...args);
 `;
 registerHooks({
@@ -132,7 +133,7 @@ let cases = 0;
 async function test(name, fn) {
   storage.clear();
   Object.assign(app, {
-    pane: { pane: "p", terminal: "t", tab: "a", focused: true, cwd: "/repo/main/src", branch: "main" },
+    pane: { pane: "p", terminal: "t", tab: "a", focused: true, cwd: "/repo/main/src", branch: "main" }, others: [],
     width: 1720, height: 690, zoom: 1, focus: null, revealed: null, tools: { id: "repo-tools", size: { px: 208 } },
     sidebar: { id: "sidebar", size: { px: 363 } }, panel: { id: "panel", hidden: true, children: [{ id: "panel-body", active: "files" }] },
     commands: [], notices: [], shared: {}, machine: null, checking: false, readError: false, writeError: false, flush: null,
@@ -229,6 +230,19 @@ await test("the branch action carries the selected checkout and all buttons stil
   assert.ok(Math.abs(Date.now() - request.at) < 5000);
 });
 
+await test("a wide window gives a long branch name more room, up to a limit", () => {
+  const tools = block("tools"), limit = () => element(tools.render(cx), "toolbar-buttons").most;
+  app.sidebar.size.px = 268;
+  app.width = 1504;
+  assert.equal(limit(), 412);
+  app.width = 3000;
+  assert.equal(limit(), 440);
+  app.width = 268 + 1118;
+  assert.equal(label(tools.render(cx)), "main", "the branch name comes before the other labels");
+  app.width = 268 + 1119;
+  assert.match(label(tools.render(cx)), /main.*Notes.*Stickies/);
+});
+
 await test("a switch during Git discovery cancels the click and remote or detached panes have no branch action", async () => {
   const tools = block("tools");
   element(tools.render(cx), "repo-finish").click({}, cx);
@@ -240,6 +254,26 @@ await test("a switch during Git discovery cancels the click and remote or detach
   assert.equal(element(tools.render(cx), "repo-finish"), undefined);
   app.machine = null;
   app.pane.branch = null;
+  assert.equal(element(tools.render(cx), "repo-finish"), undefined);
+});
+
+await test("a file's tab keeps the branch button of the last terminal", async () => {
+  const tools = block("tools"), terminal = app.pane;
+  tools.render(cx);
+  app.others = [{ pane: "first", terminal: "t0", tab: "a", cwd: "/repo/other", branch: "other" }, { ...terminal, focused: false }];
+  app.pane = { pane: "e", terminal: null, mod: "repo-editor", tab: "a", focused: true, cwd: null };
+  element(tools.render(cx), "repo-finish").click({}, cx);
+  await settle();
+  assert.equal(app.shared["repo-notes.finish"].branch, "main");
+  const { location } = await import("../herdr-app/mods/repo-files/last-terminal.js");
+  app.machine = "remote";
+  app.pane = { ...terminal, pane: "far", cwd: "/repo/far" };
+  tools.render(cx);
+  app.others[1] = { ...app.pane, focused: false };
+  app.pane = { pane: "e", terminal: null, mod: "repo-editor", tab: "a", focused: true, cwd: null };
+  assert.equal(location().cwd, "/repo/far", "a remote space remembers its terminal too");
+  app.machine = null;
+  app.pane = { ...app.pane, mod: "prompt-insights" };
   assert.equal(element(tools.render(cx), "repo-finish"), undefined);
 });
 

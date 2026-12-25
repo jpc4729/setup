@@ -1,7 +1,8 @@
 // Coordinate Git operations and confirmation dialogs across copies of the sidebar.
 // All mutations, including worktree removal and finish, share these locks.
-import { spaces, panes, exec, notify, closeOverlay, home, checking, window, layout, shared, setShared, watchFolder } from "herdr";
+import { spaces, exec, notify, closeOverlay, home, checking, window, layout, shared, setShared, watchFolder } from "herdr";
 import { findNode } from "./layout.js";
+import { activeTerminal } from "./last-terminal.js";
 import { reviewFinish, runFinish } from "./finish.js";
 import { openPr, prTarget, refreshPrs } from "./prs.js";
 import { liveAgents, placeAt, shownPlace } from "./model.js";
@@ -84,13 +85,11 @@ async function copyFrom(what, read, cx) {
   }
 }
 
-// Use the same focused local terminal as repo-notes. A space's first
-// terminal can have a different checkout from the one beside the tabs.
+// Use the same local terminal as the branch button in repo-notes. A space's
+// first terminal can have a different checkout from the one beside the tabs.
 function finishPane() {
   const space = spaces().find((s) => s.active);
-  if (!space || space.machine) return null;
-  const tab = space.tabs.find((t) => t.active);
-  return panes().find((p) => p.tab === tab?.id && p.focused && p.terminal && p.cwd);
+  return space && !space.machine ? activeTerminal(space) : null;
 }
 
 /** @param {Selection} selected @param {Snapshot} source */

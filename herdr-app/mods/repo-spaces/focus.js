@@ -27,7 +27,7 @@ const FOLD_KEYS = new Map([["left", true], ["right", false]]);
 
 // Gives the keyboard to the pane that herdr says has the focus, else to its
 // layout terminal block.
-function giveKeyboardBack() {
+export function giveKeyboardBack() {
   const pane = focused();
   if (pane?.pane) run("pane.focus", { pane: pane.pane });
   else if (pane?.terminal) run("pane.focus", { terminal: pane.terminal });

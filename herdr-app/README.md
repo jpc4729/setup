@@ -2,7 +2,7 @@
 
 I use the desktop layout to keep a terminal, its Git checkout, and its notes together. A repository can have several checkouts. A checkout can have several terminals. I can leave a test running in one and open a second terminal in the same folder, all from the sidebar.
 
-[Enable the layout](#enable-the-layout) · [Use the sidebar](#find-the-right-terminal) · [All ten mods](#what-each-mod-does) · [Accounts](#accounts) · [Development](#change-workbench)
+[Enable the layout](#enable-the-layout) · [Use the sidebar](#find-the-right-terminal) · [All sixteen mods](#what-each-mod-does) · [Accounts](#accounts) · [Development](#change-workbench)
 
 ## Enable the layout
 
@@ -33,7 +33,7 @@ See the [status symbols and keyboard controls](docs/sessions.md#read-the-sidebar
 
 ## What each mod does
 
-The desktop layout uses ten mods from this repo. The links below open their source folders.
+The desktop layout uses sixteen mods from this repo. The links below open their source folders.
 
 ### Start and follow work
 
@@ -48,8 +48,16 @@ The desktop layout uses ten mods from this repo. The links below open their sour
 - [Prompt Insights](mods/prompt-insights/) opens from the chart beside Stickies or a verified search result. I can [browse prompts and check repeated instructions](docs/sessions.md#prompt-insights) across machines. Each machine updates its own pages. The local index keeps title matches and prompt patterns by session revision. The review preview shows the proposed request. Sending is disabled.
 - [Vitals](mods/vitals/) puts CPU use, memory use, and free disk space in the sidebar. When several builds slow down, I can check the Mac before restarting a job.
 
+### Read and edit files
+
+- [Files](mods/repo-files/) shows the folder of the focused terminal like VS Code’s explorer, with its Git colors and file icons. I click a file to [open it in a tab](docs/files.md).
+- [Editor](mods/repo-editor/) keeps one file per tab. Unsaved edits return when I open the file again, also after a restart.
+- [Tab bar](mods/repo-tabs/) shows files and terminals together, with a dot for unsaved edits. Its [+ menu](mods/repo-menu/) can open any other file on this Mac.
+- [Pane header](mods/repo-pane/) names the file and its folder above the text.
+
 ### Check and finish Git work
 
+- [Changes](mods/repo-changes/) lists changed files with the letters that Files uses. It stays on the last terminal’s repository while I read a file tab.
 - [Git](mods/repo-git/) shows command output and settings. I check whether a pull preference or auto-fetch change applies to one repository or all of them before changing it.
 - [Confirm](mods/repo-confirm/) shows the proposed action and its context when a Git operation needs confirmation. I can check the target and any warning about active work before proceeding.
 - [Finish](mods/repo-finish/) shows the branch, files, and staging state in one dialog. I can commit staged files, commit everything and push, or move changes to a new worktree for a pull request. [Check what each choice includes](docs/git.md#commit-changes).
@@ -64,9 +72,11 @@ To add a Claude Code or Codex account, select the connect row under the tool. St
 
 ## Change Workbench
 
-- The [installer](../install.sh) rebuilds Workbench from Herdr’s `main` layout. Save a copy of any local edits to `workbench.json` first. A successful rebuild can replace them without a backup. It needs Spaces, Agents, the sidebar footer, the tab bar, the active terminal and the Files and Changes panel. If rendering fails, the last good layout stays in place.
+- The [installer](../install.sh) rebuilds Workbench from Herdr’s `main` layout. Save a copy of any local edits to `workbench.json` first. A successful rebuild can replace them without a backup. It needs Spaces, Agents, the sidebar footer, the tab bar, the active terminal with its pane header and the Files and Changes panel. If rendering fails, the last good layout stays in place.
 - Herdr Core (`hc`) runs terminals and agents. This repo supplies [worker templates](../herdr-core/templates/). The [Workbench CLI](workbench-cli/README.md) discovers and launches sessions. The [search helper](workbench-cli/src/bin/workbench-search/) builds a private index on each machine. The [sidebar and popup](mods/repo-spaces/search.js) share the search code and keep separate queries.
-- The desktop [mods](mods/) provide the interface. [Spaces](mods/repo-spaces/) owns Git operations and shares sidebar and Git helpers through source links. The installer puts a regular file in each mod that uses one.
+- The desktop [mods](mods/) provide the interface. [Spaces](mods/repo-spaces/) owns Git operations. Mods share code through source links to the mod that owns it, and the installer puts a regular file in each mod that uses one.
+- [Files](mods/repo-files/), [Changes](mods/repo-changes/), the [tab bar](mods/repo-tabs/), the [pane header](mods/repo-pane/) and the [+ menu](mods/repo-menu/) are clones of the `files`, `changes`, `sheet-tabs`, `sheet-pane` and `new-menu` mods of Herdr 0.1.21. After a Herdr update, compare each with the new version, for example with `diff -r ~/.config/herdr-app/mods/changes herdr-app/mods/repo-changes`. Files draws only the rows on screen, because Herdr stops a mod that draws thousands.
+- The [editor](mods/repo-editor/) shows one file per tab. [Its opener](mods/repo-editor/open.js) names each pane after the file: its name, its machine if remote, and its real path. The mods find open files by that name. A file tab has no folder, so [one shared module](mods/repo-files/last-terminal.js) picks the terminal that Files, Changes, Notes, Stickies and the branch button use.
 - The [Git scheduler](mods/repo-spaces/git-reads.js) limits background scans. The [Start loader](mods/repo-start/loading.js) shares display hints between popups. Spaces checks current state before a Git operation.
 - [Layout helpers](mods/repo-spaces/layout.js) define the 200 px rail threshold and the row heights for Spaces (26 px), live sessions (48 px) and search results (64 px). The [sidebar](mods/repo-spaces/outline.js) orders all rows before it draws the [visible range](mods/repo-spaces/viewport.js). Keep a keyboard target for each selectable row, including rows outside that range.
 - Herdr rewrites `AGENTS.md` on launch. [AGENTS.local.md](AGENTS.local.md) directs agents to this source.

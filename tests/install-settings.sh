@@ -165,7 +165,10 @@ check_desktop() {
     mods/{prompt-insights,repo-notes,repo-spaces,repo-start}/insights.js \
     mods/prompt-insights/{mod.json,chart.svg,main.js,model.js,detail.js,patterns.js,place.js,review.js,review-panel.js,search.js,ui.js} \
     mods/repo-agents/{focus,live,place,status}.js mods/repo-finish/branch-name.js mods/repo-start/{branch-name,github,submodules}.js \
-    mods/{repo-agents,repo-notes,repo-spaces,vitals}/layout.js mods/repo-spaces/{git-reads,outline,search,sidebar,viewport}.js mods/repo-start/{finder,loading,place,search}.js; do
+    mods/repo-{changes,editor,files,menu,pane,tabs}/{LICENSE,mod.json,main.js} mods/repo-files/icons/{LICENSE,typescript.svg} \
+    mods/repo-{changes,files,notes,spaces}/last-terminal.js mods/repo-{changes,files}/tree.js mods/repo-{editor,files,pane,tabs}/open.js \
+    mods/repo-{pane,tabs}/{files,icons,icons-data}.js mods/repo-tabs/{changes.svg,sidebar.js} mods/repo-files/{focus,icons,icons-data}.js mods/repo-editor/{draft,syntax}.js \
+    mods/{repo-agents,repo-notes,repo-spaces,repo-tabs,vitals}/layout.js mods/repo-spaces/{git-reads,outline,search,sidebar,viewport}.js mods/repo-start/{finder,loading,place,search}.js; do
     [[ -f "$app/$file" && ! -L "$app/$file" && ! -e "$app/$file.bak" ]] || fail "missing, linked or replaced $file"
     cmp "$fixture/herdr-app/$file" "$app/$file" || fail "unexpected contents of $file"
   done
@@ -496,7 +499,7 @@ cat > "$tmp/logs/main.json" << 'JSON'
         {"id":"changes","type":"block","content":{"mod":"changes","props":{"bare":true}}}
       ]}
     ]},
-    {"id":"main","type":"block","content":{"tab":"active"},"floating":[{"id":"existing"}]}
+    {"id":"main","type":"block","content":{"tab":"active","pane":{"header":{"content":{"mod":"sheet-pane"}}}},"floating":[{"id":"existing"}]}
   ]
 }
 JSON
@@ -508,12 +511,13 @@ jq -e '
     [["sidebar-top", "repo-spaces", "top"], ["vitals", "vitals", null], ["sidebar-footer", "sheet-side", "foot"]] and
   .terminal_padding == [4, 4] and .panels[0].terminal_padding == [4, 4] and
   (.children[0] | .id == "workbench-tabs" and .type == "row" and .resizable == false and .size.px == 46 and
-    (.children[0] | .id == "tabs" and .window_drag and .content.mod == "sheet-tabs" and .content.props.workbench and .size.weight == 1) and
+    (.children[0] | .id == "tabs" and .window_drag and .content.mod == "repo-tabs" and .content.props.workbench and .size.weight == 1) and
     (.children[1] | .id == "repo-tools" and .window_drag and .content == {"mod":"repo-notes","props":{"part":"tools"}} and .size == {"px":208})) and
   (.children[1] | .hidden and .size.px == 368 and .min == 280 and .max == 900 and
     (.children[0] | .active == "files" and
       [.children[] | [.id, .content.mod, .content.props.bare]] ==
-        [["files","files",true], ["changes","changes",true], ["notes","repo-notes",null]])) and
+        [["files","repo-files",true], ["changes","repo-changes",true], ["notes","repo-notes",null]])) and
+  .children[2].content.pane.header.content.mod == "repo-pane" and
   .children[2].floating == [{"id":"existing"}, {"id":"stickies","edge":"right","align":"start","content":{"mod":"repo-notes","props":{"part":"stickies"}}}]
 ' "$layouts/workbench.json" > /dev/null ||
   fail "unexpected Workbench layout: $(< "$layouts/workbench.json")"
@@ -526,7 +530,7 @@ cmp "$layouts/workbench.json" "$tmp/logs/workbench.json" || fail 'repeat install
 for change in '.panels[0].content.mod = "spaces"' 'del(.panels[1])' '.panels += [.panels[1]]' '.panels[1].content.mod = "agents"' \
   'del(.panels[3])' 'del(.panels[3].children[0])' '.panels[3].children[0].content.mod = "top"' '.children[0].content.mod = "tabs"' '.children += [.children[0]]' \
   '.children[1].children[0].type = "row"' 'del(.children[1].children[0].children[1])' '.children += [{"id":"notes"}]' \
-  'del(.children[2])' '.children[2].content.tab = "inactive"' '.children += [.children[2]]' \
+  'del(.children[2])' '.children[2].content.tab = "inactive"' '.children[2].content.pane.header.content.mod = "pane"' '.children += [.children[2]]' \
   '.children[2].floating += [{"id":"stickies"}]' '.children += [{"id":"vitals"}]' '., .'; do
   jq "$change" "$tmp/logs/main.json" > "$layouts/main.json"
   if apply normal; then fail "the layout rendered after $change"; fi

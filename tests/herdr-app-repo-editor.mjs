@@ -69,8 +69,8 @@ const host = `
     };
   } };
   export const Editor = { new: (state) => div().child(state) };
-  export const theme = () => ({ ansi5: "#5", dim: "#d" }), props = () => app.props, checking = () => app.checking, home = () => "/home/me";
-  export const settings = () => ({ font_family: "Mono", font_size: 15 });
+  export const theme = () => ({ foreground: "#f" }), props = () => app.props, checking = () => app.checking, home = () => "/home/me";
+  export const settings = () => ({ font_family: "Mono", font_size: 15, dark: true });
   export const window = () => ({ active: app.active });
   export const shared = (key) => app.shared[key];
   export const setShared = (key, value) => { app.shared[key] = value; app.shares.push(key); };
@@ -90,7 +90,7 @@ const mod = "../herdr-app/mods/repo-editor";
 const { default: FileEditor } = await import(`${mod}/main.js`);
 const { DIRTY, EDITOR, errorMessage, fileKey, isKey, keyPath, keyPlace, openFile } = await import(`${mod}/open.js`);
 const { readDraft, removeDraft, writeDraft } = await import(`${mod}/draft.js`);
-const { indentOf, languageOf } = await import(`${mod}/syntax.js`);
+const { indentOf, syntaxOf } = await import(`${mod}/syntax.js`);
 
 // Timers and sleeps run in order of their time, only when a test advances it.
 let now = 0, timers = [];
@@ -345,8 +345,8 @@ await test("the editor shows the file with its font, language and indent, and ta
   const ui = await start();
   assert.equal(ui.field.value(), "a {\n\tb {\n\t\tc\n");
   const { language, soft_wrap, readonly, tab_size, hard_tabs, syntax } = ui.field.options;
-  assert.deepEqual({ language, soft_wrap, readonly, tab_size, hard_tabs }, { language: "js", soft_wrap: false, readonly: false, tab_size: 4, hard_tabs: true });
-  assert.equal(syntax.keyword, "#5");
+  assert.deepEqual({ language, soft_wrap, readonly, tab_size, hard_tabs }, { language: "go", soft_wrap: false, readonly: false, tab_size: 4, hard_tabs: true });
+  assert.deepEqual([syntax.keyword, syntax.variable, syntax.punctuation], ["#c586c0", "#d2a8ff", "#f"]);
   const box = ui.draw().find((child) => child.font);
   assert.deepEqual([box.font, box.size, box.label], ["Mono", 15, "Text of main.ts"]);
   assert.equal(app.focus, ui.field);
@@ -387,15 +387,42 @@ await test("the keyboard also goes to a pane that has no name yet, and to a tab 
   assert.equal(app.focus, ui.field);
 });
 
-await test("indents and languages come from the content and the name", () => {
+await test("the indent comes from the content", () => {
   assert.deepEqual(indentOf("a\n  b\n    c\nd\n  e\n"), { tab_size: 2 });
   assert.deepEqual(indentOf("a\n    b\n        c\r\n"), { tab_size: 4 });
   assert.deepEqual(indentOf("/**\n * a\n */\n"), {});
   assert.deepEqual(indentOf(""), {});
-  assert.equal(languageOf("a.b.TSX"), "js");
-  assert.equal(languageOf("Makefile"), "txt");
-  assert.equal(languageOf("a.js", 20_000), "js");
-  assert.equal(languageOf("a.js", 20_001), "txt", "colors make typing slow in a large file");
+});
+
+await test("the language comes from the name, then from the first line", () => {
+  const language = (name, text = "") => syntaxOf(name, text, true, "#f").language;
+  for (const [expected, ...names] of [
+    ["go", "a.b.TSX", "a.d.ts", "main.go"], ["js", "a.mjs"], ["py", "a.py"], ["rs", "a.rs"], ["rb", "Gemfile", "Cargo.toml", "Dockerfile", "Dockerfile.dev"],
+    ["sh", ".zshrc", ".gitignore", ".envrc"], ["properties", ".env", ".env.local"], ["json", "bun.lock", "a.js.map"], ["makefile", "Makefile", "justfile"],
+    ["hs", "a.hs"], ["txt", "LICENSE", "go", "a.", ""],
+  ]) for (const name of names) assert.equal(language(name), expected, name);
+  assert.equal(language("run", "#!/usr/bin/env -S python3.12 -I\nimport os"), "py");
+  assert.equal(language("run", "#!/bin/bash\r\n"), "sh");
+  assert.equal(language("a.sh.tmpl", "#!/bin/sh"), "sh", "the name says nothing");
+  assert.equal(language("run", "text\n#!/bin/bash"), "txt", "only the first line counts");
+  for (const name of ["a.rs", "a.pl"]) assert.equal(language(name, "#!/bin/sh"), name.slice(2), "the name wins");
+  assert.equal(language("icon", "<?xml version='1.0'?>"), "xml");
+  assert.equal(language("a.js", "x".repeat(20_000)), "js");
+  assert.equal(language("a.js", "x".repeat(20_001)), "txt", "colors make typing slow in a large file");
+});
+
+await test("each language has VS Code's colors for a dark and a light theme", () => {
+  const syntax = (name, dark) => syntaxOf(name, "", dark, "#f").syntax;
+  assert.deepEqual([syntax("a.rs", true).keyword, syntax("a.rs", false).keyword], ["#ff7b72", "#cf222e"]);
+  assert.deepEqual([syntax("a.py", true).keyword, syntax("a.py", false).keyword], ["#c586c0", "#af00db"]);
+  assert.equal(syntax("a.css", true).type, "#9cdcfe");
+  assert.equal(syntax("a.md", true).heading, "#79c0ff");
+  assert.deepEqual([syntax("a.vue", true).keyword, syntax("a.vue", true).function], ["#ff7b72", "#d2a8ff"], "scripts, not only CSS");
+  // A wrong color name would silently become the color of the text.
+  for (const [name, plain] of [["a.hs", "punctuation variable"], ["a.go", "punctuation"], ["a.html", "punctuation variable"], ["a.md", "emphasis punctuation strong variable"]]) {
+    const groups = Object.entries(syntax(name, true)).filter(([, color]) => color === "#f").map(([group]) => group);
+    assert.equal(groups.sort().join(" "), plain, name);
+  }
 });
 
 await test("the largest file that opens has a draft too, soon after an edit", async () => {

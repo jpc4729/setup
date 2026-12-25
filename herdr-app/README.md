@@ -50,7 +50,7 @@ The desktop layout uses sixteen mods from this repo. The links below open their 
 
 ### Read and edit files
 
-- [Files](mods/repo-files/) shows the folder of the focused terminal like VS Code’s explorer, with its Git colors and file icons. I click a file to [open it in a tab](docs/files.md).
+- [Files](mods/repo-files/) shows the folder of the focused terminal like VS Code’s explorer, with its Git colors and file icons. I click a file to [open it in a tab](docs/files.md), where its code has VS Code’s colors.
 - [Editor](mods/repo-editor/) keeps one file per tab. Unsaved edits return when I open the file again, also after a restart.
 - [Tab bar](mods/repo-tabs/) shows files and terminals together, with a dot for unsaved edits. Its [+ menu](mods/repo-menu/) can open any other file on this Mac.
 - [Pane header](mods/repo-pane/) names the file and its folder above the text.

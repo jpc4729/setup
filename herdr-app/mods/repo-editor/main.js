@@ -6,7 +6,7 @@ import { Button, Editor, EditorState, h_flex, v_flex } from "gpui-base";
 import { checking, exec, nextCommand, notify, panes, props, readTextFile, run, setShared, settings, shared, spaces, theme, window as appWindow, writeTextFile } from "herdr";
 import { readDraft, removeDraft, writeDraft } from "./draft.js";
 import { DIRTY, EDITOR, baseName, errorMessage, fileKey, isKey, keyPlace } from "./open.js";
-import { indentOf, languageOf, syntaxColors } from "./syntax.js";
+import { indentOf, syntaxOf } from "./syntax.js";
 
 /** @import { AsyncContext, Color, Context } from "gpui-kit" */
 /** @import { Draft } from "./draft.js" */
@@ -145,8 +145,8 @@ export default class FileEditor extends View {
   /** @param {string} value */
   edit(value) {
     const editor = EditorState.new({
-      value, language: languageOf(baseName(this.path), value.length), readonly: Boolean(this.on), soft_wrap: false,
-      syntax: syntaxColors(theme()), ...indentOf(value),
+      value, readonly: Boolean(this.on), soft_wrap: false, ...indentOf(value),
+      ...syntaxOf(baseName(this.path), value, Boolean(settings().dark), theme().foreground),
     });
     editor.on("change", (_e, cx) => { if (this.editor === editor) this.update(cx); });
     this.editor = editor;

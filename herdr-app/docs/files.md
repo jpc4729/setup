@@ -29,6 +29,13 @@ Press `Cmd S` or choose Save. A dot on the tab marks unsaved edits.
 
 The colors and icons are the defaults of VS Code.
 
+In an open file, as in VS Code, the file's name picks the language, such as TypeScript, Python or Rust. If the name says nothing, the first line can pick it, such as `#!/bin/bash`. The colors are those of VS Code's themes Dark 2026 and Light 2026. Herdr colors fewer kinds of words than VS Code, so these differ:
+
+- Quotes, the marks of comments, HTML tags and some names have the color of plain text. JSON and YAML keys have the color of strings.
+- Herdr has no grammar for TypeScript, TOML, Swift, Dart, SCSS and Dockerfiles. They use the closest one, so some words stay plain. In TypeScript and React files, an apostrophe or a backtick inside text or a regular expression can color what follows it as a string.
+- Languages without a close grammar, such as PowerShell, have no syntax colors.
+- An open file keeps its colors when you switch between a dark and a light theme. Close it and open it again.
+
 | Letter | State                                                 |
 | ------ | ----------------------------------------------------- |
 | M      | Modified                                              |

@@ -101,8 +101,9 @@ export class Patterns {
   /** @param {UI} ui @param {Insights} m @param {(row: Row, i: number) => Element} example */
   render(ui, m, example) {
     const p = m.pattern, { t } = ui;
-    const panel = v_flex().flex_1().min_w(0).min_h(0).p(14).gap(10);
-    if (!p) return panel.child(div().font_medium().text_size(15).child("Select an item to inspect its examples"))
+    const panel = v_flex().flex_1().min_w(0).min_h(0).p(p ? 14 : 22).gap(p ? 10 : 12);
+    if (!p) return panel.child(div().font_medium().text_size(14)
+      .child(m.loading || m.patterns.length ? "Select an item to inspect its examples" : "How a pattern becomes a recommendation"))
       .child(div().whitespace_normal().text_color(t.muted)
         .child("A phrase counts once per prompt. A rule needs three independent sessions on one machine, with no conflicting instructions."));
     if (m.patternError) return panel

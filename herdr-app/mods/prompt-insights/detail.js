@@ -381,14 +381,14 @@ export class Detail {
     if (!page) return root.child(div().role("status").child("Loading message…"));
     root.child(this.heading(ui));
     const { message: m, messageCount: count, promptCount: prompts } = page;
-    const warnings = [
-      page.stale && "Stale history", !page.ordered && "Order unknown",
+    const limits = [
+      !page.ordered && "Order unknown",
       count && prompts === count && "Replies unavailable",
       count && !prompts && "No indexed user prompt · Review unavailable",
       m?.role === "user" && (m.origin === null ? "Origin unknown" : m.origin && m.origin !== this.row.sourceKey && "Inherited prompt"),
-    ];
-    const warning = warnings.filter(Boolean).join(" · ");
-    if (warning) root.child(div().role("status").flex_none().whitespace_normal().text_color(t.blocked).child(warning));
+    ].filter(Boolean).join(" · ");
+    if (page.stale) root.child(div().role("status").flex_none().text_color(t.blocked).child("Stale history"));
+    if (limits) root.child(div().role("status").flex_none().whitespace_normal().text_color(t.muted).child(limits));
     if (!count) root.child("Title only · No indexed messages");
     if (this.labels) return root.child(this.body(ui, this.labels, "Session details"));
     if (!m) return root;

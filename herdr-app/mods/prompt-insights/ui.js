@@ -1,10 +1,10 @@
-import { div } from "gpui-kit";
+import { div, svg } from "gpui-kit";
 import { EditorState, h_flex } from "gpui-base";
 import { theme } from "herdr";
 
 /** @import { Color, Context, Element, KeyEvent, Role } from "gpui-kit" */
 /** @typedef {(cx: Context) => void} Action */
-/** @typedef {{tooltip?: string, primary?: boolean, disabled?: boolean, role?: Role, input?: Pick<import("gpui-base").InputState, "focus" | "on">, group?: string, reveal?: () => void}} Options */
+/** @typedef {{tooltip?: string, primary?: boolean, disabled?: boolean, role?: Role, input?: Pick<import("gpui-base").InputState, "focus" | "on">, group?: string, reveal?: () => void, icon?: string, menu?: boolean}} Options */
 
 export function readerState(value = "") {
   return EditorState.new({ value, readonly: true, soft_wrap: true, line_numbers: false, folding: false, font_size: 13 });
@@ -19,6 +19,8 @@ export class UI {
   }
 
   focused = "";
+  // Draw the focus ring only while the keyboard is in use. Text fields always show it.
+  keyboard = false;
   fields = new WeakSet();
   /** @type {Map<string, Options & {action: Action}>} */
   controls = new Map();
@@ -41,13 +43,13 @@ export class UI {
   bind(id, element, action, options = {}) {
     const { t } = this;
     const { input, disabled, tooltip, role } = options;
-    element.id(id).border_1().border_color(this.focused === id && !disabled ? t.accent : input ? t.input : "#00000000")
+    const ring = this.focused === id && !disabled && (this.keyboard || !!input);
+    element.id(id).border_1().border_color(ring ? t.accent : input ? t.input : "#00000000")
       .on_mouse_down("left", (_e, cx) => {
         cx.stop_propagation();
-        if (!disabled && this.controls.has(id)) {
-          this.focus(id);
-          cx.notify();
-        }
+        this.keyboard = false;
+        if (!disabled && this.controls.has(id)) this.focus(id);
+        cx.notify();
       });
     if (tooltip) element.accessibility_label(tooltip).tooltip(tooltip);
     if (!input) element.role(role ?? "button");
@@ -77,10 +79,13 @@ export class UI {
   /** @param {string} id @param {string} label @param {Action} action @param {Options} [options] */
   button(id, label, action, options = {}) {
     const { t } = this;
-    const primary = options.primary && !options.disabled;
-    const button = h_flex().min_w(0).h(29).px(9).items_center().justify_center().rounded(6).text_size(12.5)
-      .bg(primary ? t.solid : t.raised).text_color(primary ? t.solid_foreground : t.foreground)
-      .child(div().min_w(0).truncate().child(label));
+    const { icon, menu, disabled } = options, primary = options.primary && !disabled;
+    const color = disabled ? t.muted : primary ? t.solid_foreground : t.foreground;
+    const button = h_flex().min_w(0).h(29).px(9).gap(5).items_center().justify_center().rounded(6).text_size(12.5)
+      .bg(primary ? t.solid : t.raised).text_color(color)
+      .when(!!icon, (el) => el.child(svg(icon).size(13).flex_none().text_color(color)))
+      .when(!!label, (el) => el.child(div().min_w(0).truncate().child(label)))
+      .when(!!menu, (el) => el.child(svg("mods/workspace-chrome/chevron-down.svg").size(12).flex_none().text_color(t.muted)));
     return this.bind(id, button, action, { tooltip: label, ...options });
   }
 

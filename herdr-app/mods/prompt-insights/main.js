@@ -42,9 +42,9 @@ function preview(row, width) {
   const chars = [...row.excerpt];
   const at = row.excerptAt ?? 0;
   const size = Math.max(10, Math.floor((width - 48) / 8));
+  // Start near the match. The row truncates the end at its real width.
   const start = chars.length > size ? Math.max(0, at - 5) : 0;
-  const text = chars.slice(start, start + size).join("").replace(/\s+/gu, " ");
-  return (start ? "…" : "") + text + (start + size < chars.length ? "…" : "");
+  return (start ? "…" : "") + chars.slice(start).join("").replace(/\s+/gu, " ").trim();
 }
 
 export default class PromptInsights extends View {
@@ -67,7 +67,7 @@ export default class PromptInsights extends View {
 
   /** @param {unknown} _props @param {Context} cx */
   init(_props, cx) {
-    this.opening = { width: 1040, height: 720 };
+    this.opening = { width: 1040, height: 760 };
     this.ui = new UI(cx);
     this.review = new Review(this.detail, this.ui, this.model);
     this.ui.focused = "view-overview";
@@ -104,8 +104,10 @@ export default class PromptInsights extends View {
         const cmd = await nextCommand();
         if (this.closed) break;
         if (cmd === "back") this.back(cx);
-        else if (cmd === "focus") this.ui.focus(this.ui.focused);
-        else if (isView(cmd)) this.changeView(cx, cmd);
+        else if (cmd === "focus") {
+          this.ui.keyboard = true;
+          this.ui.focus(this.ui.focused);
+        } else if (isView(cmd)) this.changeView(cx, cmd);
         cx.notify();
       }
     });
@@ -246,9 +248,14 @@ export default class PromptInsights extends View {
   /** @param {KeyEvent} e @param {Context} cx */
   key(e, cx) {
     if (this.closed) return;
+    const shown = this.ui.keyboard;
+    this.ui.keyboard = true;
     if (e.key === "escape") {
       if (!e.is_held) this.back(cx);
-    } else if (!this.ui.key(e, cx)) return;
+    } else if (!this.ui.key(e, cx)) {
+      if (!shown) cx.notify();
+      return;
+    }
     cx.stop_propagation();
     cx.notify();
   }
@@ -321,9 +328,9 @@ export default class PromptInsights extends View {
       .child(svg("mods/prompt-insights/chart.svg").size(17).flex_none().text_color(t.accent))
       .child(div().flex_1().min_w(0).truncate().text_size(15).font_medium().child("Prompt Insights"))
       .when(busy, (el) => el.child(div().role("status").text_color(t.muted).child(status)))
-      .when(!this.menu && this.canBrowse && !this.review.active, (el) => el.child(ui.button("refresh", "↻", (cx) => m.refreshAll(cx), {
-        tooltip: "Refresh saved history", disabled: busy,
-      }).flex_none().text_size(17).px(6)))
+      .when(!this.menu && this.canBrowse && !this.review.active, (el) => el.child(ui.button("refresh", "", (cx) => m.refreshAll(cx), {
+        tooltip: "Refresh saved history", disabled: busy, icon: "mods/repo-spaces/icons/refresh-cw.svg",
+      }).flex_none().w(29).px(0)))
       .child(ui.bind("close", h_flex().size(29).flex_none().rounded(6).items_center().justify_center()
         .child(svg("mods/workspace-chrome/x.svg").size(15)), () => this.dismiss(), { tooltip: "Close Prompt Insights" }));
   }
@@ -332,13 +339,14 @@ export default class PromptInsights extends View {
   navigation(width) {
     const ui = this.ui, { t } = ui, m = this.model;
     const row = h_flex().h(44).flex_none().items_center().gap(8).px(this.compact ? 12 : 20).border_b_1().border_color(t.border);
-    if (this.menu || this.entry || m.view !== "overview" || m.selected) {
-      row.child(ui.button("back", "‹ Back", (cx) => this.back(cx), { tooltip: "Back · Esc" }).flex_none());
-    }
+    const back = () => ui.button("back", "Back", (cx) => this.back(cx),
+      { tooltip: "Back · Esc", icon: "mods/workspace-chrome/chevron-left.svg" }).flex_none();
+    const tabs = !this.menu && this.canBrowse && !this.compact;
+    if (!tabs && (this.menu || this.entry || m.view !== "overview" || m.selected)) row.child(back());
     if (this.menu) return row.child(div().font_medium().child(MENUS[this.menu]));
     if (!this.canBrowse) return row;
     if (this.compact) {
-      row.child(ui.button("views", VIEWS[m.view] + "  ▾", () => this.openMenu("views"), { tooltip: "Change view" }));
+      row.child(ui.button("views", VIEWS[m.view], () => this.openMenu("views"), { tooltip: "Change view", menu: true }));
       if (m.selected || m.pattern) return row;
       const range = dateRange(m.scope.days);
       const filtered = m.scope.machine !== "*" || m.scope.tool || m.scope.project;
@@ -346,16 +354,17 @@ export default class PromptInsights extends View {
         .child(width < 380 ? "" : (width > 550 ? "Sessions updated · " : "") + range))
         .child(ui.button("filters", filtered ? "Filters •" : "Filters", () => this.openMenu("filters")).flex_none());
     }
-    return row.role("tab_list").accessibility_label("Views")
+    // Back follows the tabs so that they stay in place when a row opens.
+    return row.child(h_flex().flex_1().min_w(0).h_full().gap(8).role("tab_list").accessibility_label("Views")
       .children(Object.entries(VIEWS).map(([key, label]) => {
         const selected = m.view === key;
-        const button = h_flex().h(37).items_center().px(7).rounded(5).font_medium().aria_selected(selected)
+        const button = h_flex().h(28).items_center().px(7).rounded(5).font_medium().aria_selected(selected)
           .text_color(selected ? t.foreground : t.muted).child(label);
-        return div().border_b(2).border_color(selected ? t.accent : "#00000000")
+        return h_flex().h_full().items_center().border_b(2).border_color(selected ? t.accent : "#00000000")
           .child(ui.bind("view-" + key, button, (cx) => this.changeView(cx, /** @type {Section} */ (key)), {
             role: "tab", group: "tabs", tooltip: label,
           }));
-      }));
+      }))).when(!!(this.entry || m.selected || m.pattern), (el) => el.child(back()));
   }
 
   filters() {
@@ -366,7 +375,7 @@ export default class PromptInsights extends View {
       .children(Object.entries(values).map(([key, value]) => {
         const name = /** @type {keyof typeof FILTERS} */ (key);
         const label = FILTERS[name], text = name === "project" && s.project ? folder(s.project) : value;
-        const button = ui.button(name, text + "  ▾", () => this.openMenu(name), { tooltip: label + "\n" + value });
+        const button = ui.button(name, text, () => this.openMenu(name), { tooltip: label + "\n" + value, menu: true });
         if (this.compact) return v_flex().gap(4).child(div().text_color(ui.t.muted).child(label)).child(button);
         if (name === "days") return h_flex().flex_none().gap(8).items_center()
           .child(div().text_size(12).text_color(ui.t.muted).child(label)).child(button);
@@ -398,18 +407,30 @@ export default class PromptInsights extends View {
     const note = outside === "undated" ? "Undated · Outside current filters"
       : outside === "dates" ? "Outside the last " + this.model.scope.days + " days · " + updated(selected.time)
       : outside && "Outside current filters";
-    return [note, ...warnings, c.stale && count(c.stale, "session") + " with stale data",
-      c.unordered && count(c.unordered, "session") + " with uncertain order",
-      c.withoutReplies && count(c.withoutReplies, "session") + " without replies",
-      c.titleOnly && count(c.titleOnly, "session") + " with titles only"].filter(Boolean);
+    // Only these need attention. The rest describe limits of the saved history.
+    const problems = [...warnings, c.stale && count(c.stale, "session") + " with stale data"];
+    /** @type {{label: string, help?: string, problem?: boolean}[]} */
+    const lines = [{ label: note || "" }, ...problems.map((label) => ({ label: label || "", problem: true })),
+      { label: c.unordered ? count(c.unordered, "session") + " with uncertain order" : "",
+        help: "The order of the messages could not be confirmed. You can read and search them. They cannot support a recommendation." },
+      { label: c.withoutReplies ? count(c.withoutReplies, "session") + " without replies" : "",
+        help: "Only your prompts were saved. They still count in the totals." },
+      { label: c.titleOnly ? count(c.titleOnly, "session") + " with only a title" : "",
+        help: "No messages were saved. A title adds one session and no prompts to the totals." }];
+    return lines.filter((line) => line.label);
   }
 
-  /** @param {string[]} lines */
+  /** @param {ReturnType<PromptInsights["coverage"]>} lines */
   notice(lines) {
     const ui = this.ui, { t } = ui, m = this.model;
-    const note = lines.join(" · ");
+    const note = lines.map((line) => line.label).join(" · ");
+    const part = (/** @type {boolean} */ problem) => lines.filter((line) => !!line.problem === problem).map((line) => line.label).join(" · ");
+    const problems = part(true), limits = part(false);
     return h_flex().flex_none().h(36).px(this.compact ? 12 : 20).gap(6).items_center()
-      .child(div().role("status").min_w(0).flex_1().truncate().text_color(t.blocked).tooltip(note).child(note))
+      .child(h_flex().role("status").min_w(0).flex_1().text_size(12).tooltip(note)
+        .when(!!problems, (el) => el.child(div().min_w(0).truncate().text_color(t.blocked).child(problems)))
+        // The limits get only the width that the problems leave.
+        .when(!!limits, (el) => el.child(div().min_w(0).flex_1().truncate().text_color(t.muted).child((problems && " · ") + limits))))
       .child(ui.button("status", "Details", () => this.openMenu("status")).flex_none())
       .when(Boolean(m.warnings.length), (el) => el.child(ui.button("retry", "Retry", (cx) => m.retry(cx),
         { disabled: m.loading }).flex_none()));
@@ -419,7 +440,9 @@ export default class PromptInsights extends View {
   menuPage(menu) {
     const ui = this.ui, { t } = ui, m = this.model;
     const pane = v_flex().id("menu").flex_1().min_h(0).p(16).gap(6).overflow_y_scrollbar().track_scroll(this.menuScroll);
-    if (menu === "status") return pane.children(this.coverage().map((line) => div().whitespace_normal().child(line)));
+    if (menu === "status") return pane.gap(12).children(this.coverage().map(({ label, help, problem }) =>
+      v_flex().flex_none().gap(3).child(div().whitespace_normal().text_color(problem ? t.blocked : t.foreground).child(label))
+        .when(!!help, (el) => el.child(div().whitespace_normal().text_size(12).text_color(t.muted).child(help)))));
     if (menu === "filters") return pane.child(this.filters()).child(ui.button("done", "Done", (cx) => this.back(cx)));
     const project = menu === "project";
     if (project) pane.child(ui.bind("path", div().h(34).px(8).flex_none().rounded(6)
@@ -451,7 +474,7 @@ export default class PromptInsights extends View {
     return h_flex().gap(8).flex_none().children(Object.entries(values).map(([key, label]) => {
       const field = /** @type {keyof typeof values} */ (key);
       const value = m.known ? String(m.counts[field]) : "—";
-      const item = v_flex().min_w(0).flex_1().gap(3).rounded(6).px(6).py(5)
+      const item = v_flex().min_w(0).flex_1().gap(3).rounded(6).px(8).py(5)
         .child(div().min_w(0).truncate().text_size(13).text_color(ui.t.muted).child(label))
         .child(div().min_w(0).truncate().font_medium().text_size(width < 460 ? 22 : 28).child(value));
       if (field === "projects") return item.tooltip("Distinct paths on each machine").border_1().border_color("#00000000");
@@ -461,11 +484,12 @@ export default class PromptInsights extends View {
     }));
   }
 
-  chart() {
+  /** @param {number} [inset] Aligns the chart with the text around it. */
+  chart(inset = 0) {
     const m = this.model, { t } = this.ui;
     const tools = [...TOOLS].filter(([key]) => !m.scope.tool || key === m.scope.tool);
     const max = Math.max(1, ...tools.map(([key]) => m.tools[key]?.prompts ?? 0));
-    return v_flex().min_w(0).gap(12).flex_none().border_t_1().border_color(t.border).px(6).py(14)
+    return v_flex().min_w(0).gap(12).flex_none().border_t_1().border_color(t.border).px(inset).py(14)
       .child(this.heading("Prompts by tool"))
       .children(tools.map(([key, label]) => {
         const n = m.tools[key]?.prompts ?? 0, value = m.known ? String(n) : "—";
@@ -483,6 +507,7 @@ export default class PromptInsights extends View {
     const filtered = q || machine !== "*" || tool || project;
     const busy = m.loading || m.refreshing;
     const title = busy ? "Loading history…" : !m.known ? "History unavailable"
+      : this.grouped && !filtered && m.counts.sessions ? "No " + m.view + " yet"
       : filtered || m.counts.sessions ? "No matches" : days ? "No recent history" : "No saved history";
     return v_flex().flex_1().min_h(0).items_center().justify_center().gap(8).p(12)
       .child(this.heading(title).role("status"))
@@ -502,7 +527,7 @@ export default class PromptInsights extends View {
     const project = folder(row.cwd), tool = TOOLS.get(row.tool) ?? row.tool;
     const machine = host(row.machine), date = updated(row.time);
     const id = [...row.id].slice(-7).join("");
-    const identity = (prompt ? "Turn " + (row.at + 1) + "  ·  " : "") + id + "  ·  " + machine;
+    const identity = (prompt ? "Turn " + (row.at + 1) + " · " : "") + id + " · " + machine;
     const tip = [title, prompt && row.excerpt, identity, row.id, row.cwd, tool, date, summary,
       Number.isInteger(row.score) && "Model estimate · " + row.model + " · " + row.rubric].filter(Boolean).join("\n");
     const item = v_flex().flex_none().rounded(7).gap(3).px(8).py(7).aria_selected(selected)
@@ -540,14 +565,14 @@ export default class PromptInsights extends View {
       .child(h_flex().min_w(0).flex_none().gap(8).children(GROUPS.map((view) =>
         ui.button("browse-" + view, VIEWS[view] + "  ›", (cx) => this.changeView(cx, view),
           { reveal: () => this.overviewScroll.scroll_to_item(1) }).flex_1())))
-      .child(v_flex().flex_none().gap(6).child(this.chart()).children((local?.ratings ?? [])
+      .child(v_flex().flex_none().gap(6).child(this.chart(9)).children((local?.ratings ?? [])
         .filter((sample) => sample.rated > 0 && Number.isInteger(sample.median)).map((sample) => {
           const summary = "Local model estimate · " + sample.model + " · rubric " + sample.rubric;
-          return v_flex().min_w(0).gap(3).px(6).child(div().truncate().text_color(ui.t.muted).tooltip(summary).child(summary))
+          return v_flex().min_w(0).gap(3).px(9).child(div().truncate().text_color(ui.t.muted).tooltip(summary).child(summary))
             .child(div().whitespace_normal().child("Median " + (sample.median / 10).toFixed(1) + " / 10 · " +
               sample.rated + " of " + local.counts.prompts + " local prompts rated"));
         })))
-      .child(h_flex().flex_none().items_center().justify_between().px(6).pt(10).border_t_1().border_color(ui.t.border)
+      .child(h_flex().flex_none().items_center().justify_between().px(9).pt(10).border_t_1().border_color(ui.t.border)
         .child(this.heading("Recent sessions"))
         .child(ui.button("sessions", "All sessions  ›", (cx) => this.changeView(cx, "sessions"), {
           reveal: () => this.overviewScroll.scroll_to_item(3),
@@ -576,10 +601,10 @@ export default class PromptInsights extends View {
       : "English instructions from at least 3 independent sessions on one machine.";
     return v_flex().flex_none().w(width).min_h(0).px(10)
       .when(!this.compact, (el) => el.border_r_1().border_color(t.border))
-      .child(h_flex().h(36).flex_none().items_center().justify_between().px(8)
+      .child(h_flex().h(36).flex_none().items_center().justify_between().px(9)
         .child(this.heading(title))
         .when(!this.grouped, (el) => el.child(div().text_color(t.muted).text_size(12).child("Recent"))))
-      .when(this.grouped, (el) => el.child(div().flex_none().px(8).pb(8).whitespace_normal().text_size(12).text_color(t.muted).child(note)))
+      .when(this.grouped, (el) => el.child(div().flex_none().px(9).pb(8).whitespace_normal().text_size(12).text_color(t.muted).child(note)))
       .when(!size, (el) => el.child(this.empty()))
       .when(!!size, (el) => el.child(v_flex().id("results").role("list_box").accessibility_label(title)
         .flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.listScroll).gap(2).pr(4)
@@ -676,7 +701,11 @@ export default class PromptInsights extends View {
         .when(notice, (line) => line.child(this.notice(coverage))));
     const above = ui.controls.has(ui.focused);
     root.child(v_flex().h(reviewing ? Math.max(490, height - 46) : body).flex_none().min_w(0)
-      .on_mouse_down("left", (_e, cx) => cx.stop_propagation())
+      .on_mouse_down("left", (_e, cx) => {
+        cx.stop_propagation();
+        ui.keyboard = false;
+        cx.notify();
+      })
       .child(reviewing ? reviewPanel(this.review) : this.menu ? this.menuPage(this.menu) : this.browser(width, body)))
       .when(!reviewing, (el) => el.child(this.footer(width)));
     if (!ui.controls.has(ui.focused)) {

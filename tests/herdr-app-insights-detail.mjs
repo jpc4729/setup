@@ -15,7 +15,7 @@ const host = `
       return self;
     },
   });
-  export const h_flex = div, v_flex = div;
+  export const h_flex = div, v_flex = div, svg = div;
   export const EditorState = { new: (options = {}) => ({
     options, text: options.value ?? "",
     value() { return this.text; },

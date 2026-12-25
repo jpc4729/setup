@@ -25,7 +25,7 @@ const host = `
   })}, EditorState = InputState;
   export const ScrollHandle = {new: () => ({scroll_to_item(i) { this.index = i; }, release() {}})};
   export const checking = () => false, props = () => globalThis.app.props,
-    theme = () => ({ accent: "#d2fcff" }), settings = () => ({zoom: globalThis.app.zoom}),
+    theme = () => ({ accent: "#d2fcff", ...globalThis.app.colors }), settings = () => ({zoom: globalThis.app.zoom}),
     machines = () => globalThis.app.machines, spaces = () => globalThis.app.spaces,
     nextCommand = () => new Promise(resolve => globalThis.app.command = resolve),
     closeOverlay = id => globalThis.app.closed = id, home = () => "/fixture",
@@ -633,6 +633,8 @@ test("assistant and title hits open Sessions, including an undated title-only se
     assert.equal(read.at, title ? undefined : 2);
     assert.equal(read.role, title ? undefined : "assistant");
     assert.equal(read.turn, hit.turn);
+    assert.equal(find(root, "back").styles.border_color, "#00000000", "no ring after the click that opened the window");
+    s.press("shift");
     await s.activate("back");
     assert.deepEqual(s.app.actions, [["window", "repo-spaces.return-search"]]);
   }
@@ -748,6 +750,11 @@ test("view menu, filters and row keyboard focus follow the measured width and zo
   const { view, app } = s;
   await tick();
   assert.equal(app.focus, view.ui.handle);
+  s.resize(1040);
+  assert.equal(find(s.draw(), "view-overview").styles.border_color, "#00000000", "no ring before a key press");
+  s.press("tab");
+  s.press("tab", true);
+  s.tabTo("view-overview");
   for (const width of [420, 719, 720, 780, 900, 959, 960, 1040]) {
     const root = s.resize(width, width === 1040 ? 720 : 640, 2);
     assert.equal(!!find(root, "views"), width < 960);
@@ -782,6 +789,74 @@ test("view menu, filters and row keyboard focus follow the measured width and zo
     await tick();
     s.draw();
   }
+});
+
+test("a click hides the focus ring and the next key shows it on the same control", async () => {
+  const s = setup();
+  await tick();
+  s.resize(1040);
+  s.tabTo("browse-prompts");
+  const ring = () => find(s.draw(), "browse-prompts").styles.border_color;
+  let redraws = 0;
+  s.cx.notify = () => redraws++;
+  // Disabled Clear leaves the focus where it was.
+  for (const id of ["browse-prompts", "clear"]) {
+    redraws = 0;
+    find(s.draw(), id).styles.on_mouse_down({}, s.cx);
+    assert.equal(redraws, 1);
+    assert.equal(ring(), "#00000000");
+    s.press("shift");
+    assert.equal(redraws, 2);
+    assert.equal(ring(), "#d2fcff");
+  }
+});
+
+test("the tabs stay first in a wide window and Back appears only for an open row", async () => {
+  const s = setup();
+  await s.command("prompts");
+  const root = s.resize(1040);
+  assert.ok(!find(root, "back"));
+  const open = await s.activate(find(root, "results").nodes[0].styles.id);
+  const ids = tree(open).map((el) => el.styles?.id).filter(Boolean);
+  assert.ok(ids.indexOf("back") > ids.indexOf("view-recommendations"));
+});
+
+test("limits of the history are muted and explained, and only problems use the warning color", async () => {
+  let limits = {};
+  const s = setup((input, on) => {
+    const page = sample(input, on);
+    if (input.op === "read") return { ...page, ...limits };
+    if (page.coverage) Object.assign(page.coverage, { unordered: 2, titleOnly: 1, stale: input.tool ? 1 : 0 });
+    return page;
+  });
+  const colors = { muted: "#muted", blocked: "#blocked" };
+  Object.assign(globalThis.app, { colors });
+  await tick();
+  const color = (root, label) => tree(root).find((el) => el.nodes?.some((node) => typeof node === "string" && node.includes(label)))?.styles.text_color;
+  const page = () => s.resize(1040);
+  assert.match(text(page()), /30 sessions without replies · 1 session with only a title/);
+  assert.equal(color(page(), "uncertain order"), colors.muted);
+  const list = await s.command("prompts");
+  for (const stale of [false, true]) {
+    limits = { ordered: false, stale };
+    const open = await s.activate(find(list, "results").nodes[0].styles.id);
+    assert.equal(color(open, "Order unknown"), colors.muted);
+    assert.equal(color(open, "Stale history"), stale ? colors.blocked : undefined);
+    s.press("escape");
+  }
+  assert.match(text(await s.activate("status")), /cannot support a recommendation/);
+  s.press("escape");
+  s.view.model.filter(s.cx, { tool: "codex" });
+  await tick();
+  assert.equal(color(page(), "1 session with stale data"), colors.blocked);
+  assert.equal(color(page(), "uncertain order"), colors.muted, "a problem does not turn the limits red");
+});
+
+test("the preview shows what the request leaves out in gray", async () => {
+  const s = await reviewCase({}, 1040);
+  Object.assign(globalThis.app, { colors: { muted: "#muted", blocked: "#blocked" } });
+  const gap = tree(await s.activate("review")).find((el) => el.nodes?.includes("One omitted for size"));
+  assert.equal(gap.styles.text_color, "#muted");
 });
 
 test("an original leading ellipsis never hides the actual match", async () => {
@@ -915,11 +990,11 @@ test("the open window follows the viewport when zoom changes and again when ther
   await tick();
   const small = s.draw();
   assert.deepEqual([small.styles.w, small.styles.h], [484, 684]);
-  Object.assign(screen, { width: 1200, height: 760 });
+  Object.assign(screen, { width: 1200, height: 800 });
   await s.command("sessions");
   const row = find(s.draw(), "results").nodes[0].styles.id;
   await s.activate(row);
-  for (const [zoom, width, height] of [[1, 1040, 720], [2, 584, 364], [1, 1040, 720]]) {
+  for (const [zoom, width, height] of [[1, 1040, 760], [2, 584, 384], [1, 1040, 760]]) {
     const root = s.resize(width, height, zoom);
     assert.deepEqual([root.styles.w, root.styles.h], [width, height]);
     assert.ok(find(root, "back") && find(root, "reader"));
@@ -961,6 +1036,17 @@ test("no recent history, no saved history, no matches and unavailable totals are
   }
   s.press("escape");
   assert.equal(s.app.closed, "window");
+});
+
+test("history without a qualifying rule does not look like a failed search", async () => {
+  const s = setup((input, on) => {
+    const page = sample(input, on);
+    return input.view === "recommendations" ? { ...page, rows: [], next: null, counts: { ...page.counts, patterns: 0 } } : page;
+  });
+  await s.command("recommendations");
+  const shown = text(s.resize(1040));
+  assert.match(shown, /No recommendations yet/);
+  assert.doesNotMatch(shown, /No matches|Select an item/);
 });
 
 test("only controls stop the opening press and Escape dismisses the menu before the window", async () => {

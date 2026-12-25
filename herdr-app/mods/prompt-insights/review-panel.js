@@ -51,7 +51,7 @@ function preview(review) {
       .tooltip(route(p)).flex_none())
     .child(line("Expires at " + expires + " · " + p.inputBytes + " bytes").text_color(ui.t.muted).flex_none());
   if (p.gaps) panel.child(h_flex().flex_none().gap(6).items_center()
-    .child(line(p.gaps).flex_1().text_color(ui.t.blocked))
+    .child(line(p.gaps).flex_1().text_color(ui.t.muted))
     .when(Number.isSafeInteger(p.omittedAt), (el) => el.child(ui.button("omission", "Open omission",
       (cx) => review.showSource(cx, p.omittedAt)))));
   panel.child(reader(review, destination ? disclosure(p) : p.input, destination ? "Destination and usage" : "Exact request"));

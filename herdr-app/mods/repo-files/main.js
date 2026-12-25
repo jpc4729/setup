@@ -3,72 +3,21 @@
 // Apache License 2.0 in LICENSE. Its preview is gone: a file opens in its own tab.
 import { View, div, svg } from "gpui-kit";
 import { Scrollbar, VirtualListScrollHandle, h_flex, v_flex, v_virtual_list } from "gpui-base";
-import { checking, exec, nextCommand, panes, props, settings, spaces, theme, watchFolder, window } from "herdr";
+import { checking, exec, nextCommand, panes, props, settings, spaces, theme, window } from "herdr";
 import { RING, giveKeyboardBack } from "./focus.js";
 import { fileIcon } from "./icons.js";
 import { location } from "./last-terminal.js";
 import { EDITOR, errorMessage, fileKey, keyPath, openFile } from "./open.js";
+import { pause, refreshDue, repoStatus, watchRepo } from "./refresh.js";
 import { compareEntries, sortKey, treeState } from "./tree.js";
 
 /** @import { Color, Context, FocusHandle, KeyEvent } from "gpui-kit" */
+/** @import { Scan } from "./refresh.js" */
 /** @import { Letter } from "./tree.js" */
 /** What a folder has on disk. `target`: the real path of a link to a file. @typedef {{ name: string, key: string, dir: boolean, repo?: boolean, target?: string }} Entry */
 /** One row, ready to draw. `real`: its file's real path. @typedef {{ depth: number, dir: boolean, gone: boolean, path: string, real: string, label: string, state: State | "" }} Row */
 /** A Git letter, or I for a name that Git ignores. @typedef {Letter | "I"} State */
-/** @typedef {{ root: string, pending?: import("herdr").FolderWatch }} Watch */
-/** @typedef {{ key: string, cwd: string, on: string | null, space?: string, dirtyAt: number, watchAt?: number, pollAt?: number, lastStatus?: number, catchUp?: boolean, changed?: Set<string>, watch?: Watch | null }} Visit */
-
-// The panels share data in one VM, but their host tasks belong to separate copies.
-/** @typedef {{ task?: import("gpui-kit").Task, started?: number, status?: import("herdr").ExecResult, error?: unknown, watchAt?: number, pollAt?: number }} Scan */
-/** @type {Map<string, Scan>} */
-const scans = (/** @type {any} */ (globalThis))[Symbol.for("herdr.repoStatus.v2")] ??= new Map();
-
-/**
- * @param {string} root @param {string | null} on
- * @param {{ after: number, visiting: boolean, urgent: boolean, allowInactive: boolean }} request
- * @param {Context} cx @param {() => boolean} current @returns {Promise<Scan | null>}
- */
-async function repoStatus(root, on, { after, visiting, urgent, allowInactive }, cx, current) {
-  const repo = JSON.stringify([on, root]), now = Date.now();
-  for (const [key, scan] of scans) {
-    if (scan.pollAt <= now || (!scan.pollAt && scan.task.is_done())) scans.delete(key);
-  }
-  while (current()) {
-    let scan = scans.get(repo);
-    const pending = scan && !scan.pollAt && !scan.task.is_done();
-    const reusable = scan?.status?.code === 0 && Date.now() < scan.pollAt
-      && (scan.started >= after || (!urgent && Date.now() < scan.watchAt));
-    if (!reusable && (!pending || (visiting && scan.started !== undefined && scan.started < after))) {
-      if (!allowInactive && window()?.active === false) return null;
-      /** @type {Scan} */
-      const next = {};
-      next.task = cx.spawn(async cx => {
-        await cx.sleep(25); // Let both listeners for a watch batch join before starting Git.
-        if (!allowInactive && window()?.active === false) return;
-        next.started = Date.now();
-        try {
-          next.status = await exec("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", "status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all"], { cwd: root, on });
-        } catch (error) {
-          next.error = error;
-        } finally {
-          const finished = Date.now(), duration = finished - next.started;
-          const delay = duration < 500 ? 0 : Math.min(60000, 5 * duration);
-          next.watchAt = finished + delay;
-          next.pollAt = finished + Math.max(10000, delay);
-          if (next.status?.code !== 0 && scans.get(repo) === next) scans.delete(repo);
-        }
-      });
-      scans.set(repo, next);
-      scan = next;
-    }
-    // Resume through our own host task, so another copy's close cannot cancel our follow-up work.
-    while (current() && !scan.pollAt && !scan.task.is_done()) await cx.sleep(50);
-    if (!current()) return null;
-    if (!scan.pollAt) continue; // The scanning copy closed or reloaded.
-    return scan;
-  }
-  return null;
-}
+/** @typedef {import("./refresh.js").Visit & { key: string, cwd: string, space?: string, lastStatus?: number, changed?: Set<string> }} Visit */
 
 /** @param {string} root @param {string} path */
 const within = (root, path) => path === root || path.startsWith(under(root, ""));
@@ -169,6 +118,8 @@ export default class RepoFiles extends View {
     this.scroll = VirtualListScrollHandle.new();
     /** The rows of the last render. @type {Row[]} */
     this.rows = [];
+    /** Its texts. @type {string[]} */
+    this.drawn = [];
     /** The path of the row that the keyboard is on. */
     this.cursor = "";
     this.keyboard = false; // the keyboard moved last, not the pointer: only then its row has a ring
@@ -213,39 +164,15 @@ export default class RepoFiles extends View {
 
   /** @param {Context} cx */
   refreshIfDue(cx) {
-    const active = window()?.active !== false, context = this.context;
-    const refocused = active && this.windowActive === false;
-    this.windowActive = active;
-    if (!context) return;
-    if (refocused && (context.dirtyAt || !context.watch)) context.catchUp = true;
-    if (!active || this.loading) return;
-    const now = Date.now();
-    if (context.catchUp || (context.dirtyAt && now >= context.watchAt) || now >= context.pollAt) this.refresh(cx);
+    if (refreshDue(this, "files")) this.refresh(cx);
   }
 
   /** @param {string} root @param {Visit} context @param {Context} cx */
   watch(root, context, cx) {
-    if (context.on || context.watch?.root === root) return;
-    context.watch?.pending?.cancel();
-    /** @type {Watch} */
-    const watch = { root };
-    context.watch = watch;
-    cx.spawn(async cx => {
-      try {
-        while (this.context === context && context.watch === watch) {
-          watch.pending = watchFolder(root);
-          const paths = await watch.pending;
-          if (paths.length && context.watch === watch && this.current(context)) {
-            context.dirtyAt = Date.now() + 1;
-            // Keep the repositories, not the paths: an inactive window can miss thousands.
-            const changed = this.roots.filter(root => paths.some(path => within(root, path) || within(path, root)));
-            context.changed = new Set([...context.changed ?? [], ...changed]);
-            this.refreshIfDue(cx);
-          }
-        }
-      } catch {
-        if (context.watch === watch) context.watch = null;
-      }
+    watchRepo(this, root, context, cx, paths => {
+      // Keep the repositories, not the paths: an inactive window can miss thousands.
+      const changed = this.roots.filter(root => paths.some(path => within(root, path) || within(path, root)));
+      context.changed = new Set([...context.changed ?? [], ...changed]);
     });
   }
 
@@ -346,11 +273,12 @@ export default class RepoFiles extends View {
     context.pollAt = context.watchAt = now + 10000;
     this.loading = true;
     this.limited = false;
+    let { changed } = context;
+    context.changed = undefined;
     cx.spawn(async cx => {
       try {
         this.watch(cwd, context, cx);
-        const dirtyAtListing = context.dirtyAt, { changed } = context;
-        context.changed = undefined;
+        const dirtyAtListing = context.dirtyAt;
         for (const path of ["", ...this.folders]) {
           if (!this.current(context)) return;
           await this.loadFolder(path, context);
@@ -374,6 +302,7 @@ export default class RepoFiles extends View {
         });
         const [ignored] = await Promise.all([this.findIgnored(roots, ["", ...this.folders], on), ...workers]);
         if (results.includes(null) || !this.current(context)) return;
+        changed = undefined;
         this.ignored = new Set(ignored);
         let covered = dirtyAtListing;
         if (inside) {
@@ -393,9 +322,20 @@ export default class RepoFiles extends View {
         this.error = null;
       } catch (e) { if (this.current(context)) this.error = errorMessage(e); }
       finally {
-        if (this.context === context) this.loading = false;
-        cx.notify();
+        // A refresh that stopped early leaves its changed repositories to the next one.
+        if (changed) context.changed = new Set([...changed, ...context.changed ?? []]);
+        if (this.context === context) { this.loading = false; pause(context); }
+        if (this.changed()) cx.notify();
       }
+    });
+  }
+
+  // Each redraw draws the whole window, and most refreshes find nothing new.
+  changed() {
+    const rows = this.allRows();
+    return this.texts(rows).some((text, i) => text !== this.drawn[i]) || rows.length !== this.rows.length || rows.some((row, i) => {
+      const old = this.rows[i];
+      return row.path !== old.path || row.state !== old.state || row.dir !== old.dir || row.gone !== old.gone || row.real !== old.real;
     });
   }
 
@@ -589,13 +529,27 @@ export default class RepoFiles extends View {
     return out;
   }
 
+  allRows() {
+    return this.tree("", this.reals.get("") ?? this.context.cwd, false, []);
+  }
+
+  /** The folder's name, the message below the rows and the note on the limit. @param {Row[]} rows */
+  texts(rows) {
+    const root = this.context.cwd;
+    return [
+      root?.split(/[\\/]/).pop() ?? "",
+      this.error || (rows.length ? "" : this.loading ? "Loading files…" : root ? "No files" : "No folder"),
+      this.limited || rows.length >= TOTAL ? "File list limited to 500 entries per folder and 5,000 total" : "",
+    ];
+  }
+
   /** @param {Context} cx */
   render(cx) {
     if (this.key() !== this.context?.key) this.refresh(cx);
     else this.refreshIfDue(cx);
     const t = /** @type {Record<string, Color>} */ (theme());
-    const bare = props()?.bare === true, root = this.context.cwd;
-    const rows = this.rows = this.tree("", this.reals.get("") ?? root, false, []);
+    const bare = props()?.bare === true;
+    const rows = this.rows = this.allRows(), [name, message, limit] = this.drawn = this.texts(rows);
     const look = settings().dark ? DARK : LIGHT, shown = this.shownFile(), current = this.cursorRow();
     const ring = this.keyboard && this.focus?.is_focused() ? t.accent : null;
     if (ring) this.watchRing(cx);
@@ -605,7 +559,7 @@ export default class RepoFiles extends View {
         .when(bare, el => el.text_size(12.5))
         .when(!bare, el => el.border_b(1).border_color(t.border))
         .child((bare ? div().font_medium() : div().font_semibold()).child("Files"))
-        .child(div().flex_1().min_w(0).truncate().text_right().text_size(bare ? 12.5 : 12).text_color(t.dim).child(root?.split(/[\\/]/).pop() ?? "")))
+        .child(div().flex_1().min_w(0).truncate().text_right().text_size(bare ? 12.5 : 12).text_color(t.dim).child(name)))
       .when(rows.length > 0, el => el.child(div().id("files-tree").role("tree").accessibility_label("Files").relative().flex_1().min_h(0)
         .when(Boolean(this.focus), el => el.track_focus(this.focus)).tab_index(0)
         .on_key_down((e, cx) => this.keyPressed(e, cx))
@@ -623,7 +577,7 @@ export default class RepoFiles extends View {
             this.activate(row, cx);
           }))
         .child(Scrollbar.vertical("files-rows").viewport_from_layout().absolute().inset_0())))
-      .when(Boolean(this.error) || !rows.length, el => el.child(div().p(8).text_size(12).text_color(t.dim).child(this.error || (this.loading ? "Loading files…" : root ? "No files" : "No folder"))))
-      .when(this.limited || rows.length >= TOTAL, el => el.child(div().flex_none().p(8).text_size(11).text_color(t.dim).child("File list limited to 500 entries per folder and 5,000 total")));
+      .when(Boolean(message), el => el.child(div().p(8).text_size(12).text_color(t.dim).child(message)))
+      .when(Boolean(limit), el => el.child(div().flex_none().p(8).text_size(11).text_color(t.dim).child(limit)));
   }
 }

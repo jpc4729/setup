@@ -4,16 +4,17 @@
 // See the Workbench guides in herdr-app/README.md.
 // The view coordinates row focus, menu actions, dragging and space order.
 // The model discovers repositories and live sessions. SessionHistory tracks
-// saved and recently closed sessions. GitEngine owns Git operations.
+// saved and recently closed sessions. StartData loads pins and profiles.
+// GitEngine owns Git operations.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Popup, ScrollHandle } from "gpui-base";
 import {
-  spaces, machines, panes, run, exec, openOverlay, theme, layout, home, checking, nextCommand, window, shared,
+  spaces, machines, panes, run, openOverlay, theme, layout, home, checking, nextCommand, window, shared,
   setShared, knownAgents, notify, agents, settings, props,
 } from "herdr";
 import {
-  build, reorder, moves, nextWaiting, freshProfiles, pinnedRepos, sessionLabel, ownerHint, revealTarget, hasKid,
+  build, reorder, moves, nextWaiting, freshProfiles, sessionLabel, ownerHint, revealTarget, hasKid,
   toggleHerds, keepShutAfter, startContext, sessionId, placeName, waitingIn, waitingJump, sessionsIn, sessionCounts,
 } from "./model.js";
 import { ROW_HEIGHT, SESSION_HEIGHT, HIT_HEIGHT, SidebarWidth } from "./layout.js";
@@ -27,6 +28,7 @@ import {
 } from "./menus.js";
 import { closedItems, withClosed } from "./closed.js";
 import { IDS_EVERY, SessionHistory, resumeSaved, terminalList } from "./sessions.js";
+import { StartData, pinData } from "./start-data.js";
 import { GitEngine, AUTOFETCH_TICK } from "./git.js";
 import { factsOf } from "./git-io.js";
 import { RowFocus, RING } from "./focus.js";
@@ -73,9 +75,6 @@ const startHere = (path, machine) => run("space.new", { folder: path, machine, a
 // A row's terminal: a shell in `path` on `machine` ("" for this computer).
 /** @param {string} path @param {string} machine */
 const terminalIn = (path, machine = "") => run("space.new", { folder: path, machine });
-
-/** @param {...string} args */
-const pinData = (...args) => exec("zsh", ["-f", `${home()}/.local/bin/workbench-data.zsh`, ...args]);
 
 // Copies `text` and says so, by `what` it is, such as "path".
 /** @param {Context} cx @param {string} what @param {string} text */
@@ -190,8 +189,9 @@ export default class RepoSpaces extends View {
     /** @type {Jump} */
     this.jump = null; // the last jump to a waiting row, as nextWaiting gives it
     this.sessions = new SessionHistory(this.engine.copyId);
+    this.startData = new StartData();
     if (checking()) return;
-    this.preloadProfiles(cx);
+    this.startData.preloadProfiles(cx);
     cx.timer.every(IDS_EVERY, (cx) => this.sessions.resolveIds(cx, true));
     // A batch that lost a sync race is tried again once the app settles.
     cx.timer.every(SETTLE, (cx) => { if (this.asked && this.asked.tries < TRIES && Date.now() - this.asked.at >= SETTLE) cx.notify(); });
@@ -247,51 +247,6 @@ export default class RepoSpaces extends View {
     this.engine.close();
   }
 
-  // Check on first render and after a popup write. A hover also picks up
-  // shell changes, at most once per 30 seconds, even after a failed scan.
-  /** @param {Context} cx @param {boolean} hover @returns {void} */
-  refreshPins(cx, hover = false) {
-    if (checking() || this.loadingPins) return;
-    const stamp = shared("repo-start.pinsChanged");
-    if (this.pinsAt && this.pinStamp === stamp && (!hover || Date.now() - this.pinsAt < 30_000)) return;
-    this.loadingPins = true;
-    cx.spawn(async (cx) => {
-      const read = () => pinData("pins").catch(/** @returns {null} */ () => null);
-      let r = await read();
-      // During installation the sidebar can reload before the new helper is installed.
-      if (!this.pinsAt && r?.code !== 0) {
-        await cx.sleep(2_000);
-        r = await read();
-      }
-      this.loadingPins = false;
-      // A write during discovery invalidates the result. Read again once.
-      if (stamp !== shared("repo-start.pinsChanged")) return this.refreshPins(cx);
-      this.pinStamp = stamp;
-      this.pinsAt = Date.now();
-      if (r?.code !== 0) return;
-      this.pins = pinnedRepos(r.stdout, home());
-      cx.notify();
-    });
-  }
-
-  // Profiles are the same in every local folder. Only the popup parses them.
-  // On a failed preload the popup retries and shows any error there.
-  /** @param {Context} cx */
-  preloadProfiles(cx) {
-    if (this.loadingProfiles || freshProfiles(this.profileCache, Date.now())) return;
-    this.loadingProfiles = true;
-    cx.spawn(async () => {
-      try {
-        const r = await exec(`${home()}/.local/bin/workbench`, ["--list", "profiles"]);
-        if (r.code === 0 && r.stdout.trim()) this.profileCache = { tsv: r.stdout, at: Date.now() };
-      } catch {
-        this.profileCache = null;
-      } finally {
-        this.loadingProfiles = false;
-      }
-    });
-  }
-
   // Moves the spaces of each repo next to each other in the app's order. The list
   // already shows them that way; this makes space.next and space.prev agree.
   // Each move stays inside its machine's block. A move can lose a sync race:
@@ -332,7 +287,7 @@ export default class RepoSpaces extends View {
   /** @param {OpenMenu} menu @param {string} key @param {Context} cx */
   pickWaiting(menu, key, cx) {
     if (this.menu !== menu || !key) return;
-    const { items, shown } = sidebar(spaces(), this.pins);
+    const { items, shown } = sidebar(spaces(), this.startData.pins);
     const scope = items.flatMap(({ group, place }) => group ? [group, ...group.places] : [place])
       .find((row) => row.key === menu.scope && `summary-${row.id}` === menu.id);
     const item = scope && waitingIn(scope).find((item) => item.key === key);
@@ -480,7 +435,7 @@ export default class RepoSpaces extends View {
   // engine, the one that takes the popup's worktree requests.
   /** @param {Start} props */
   openStart(props) {
-    const { items, open } = sidebar(spaces(), this.pins);
+    const { items, open } = sidebar(spaces(), this.startData.pins);
     const { sessions, busy } = startContext(items);
     this.showOverlay({ mod: "repo-start", kind: "popup", ...START_SIZE, props: { ...props, open, sessions, busy, engine: this.engine.copyId } });
   }
@@ -645,7 +600,7 @@ export default class RepoSpaces extends View {
   /** @param {SessionItem} item @param {Context} cx */
   pickSession(item, cx) {
     if (!this.sessionsView || this.results.active || sidebarLayout(this.sidebar.read()).rail) return;
-    const { items, shown } = sidebar(spaces(), this.pins);
+    const { items, shown } = sidebar(spaces(), this.startData.pins);
     const fresh = sessionsIn(items).find((choice) => choice.key === item.key);
     if (!fresh || !this.matchesFilter(fresh) || fresh.state !== item.state || fresh.row.status !== item.row.status ||
       fresh.checkout !== item.checkout || fresh.tool !== item.tool || fresh.since !== item.since) {
@@ -658,7 +613,7 @@ export default class RepoSpaces extends View {
 
   // Each view keeps its keyboard row until the active pane changes.
   focusCommand() {
-    const { shown, items } = sidebar(spaces(), this.pins);
+    const { shown, items } = sidebar(spaces(), this.startData.pins);
     if (sidebarLayout(this.sidebar.read()).rail) return this.focus.focusCommand(shown?.space && `space-${shown.space}`);
     if (this.sessionsView && this.results.active) {
       if (this.focus.overlayKeys !== false) this.query.focus();
@@ -925,7 +880,7 @@ export default class RepoSpaces extends View {
       worktree: { icon: spacesIcon("git-branch-plus"), tip: "New worktree…", start: () => this.openStart({ repo: g.key, path: g.path, step: "branch" }) },
       new: { icon: chromeIcon("plus"), tip: "New session in a checkout…", start: newSession },
     };
-    const pinned = visible && Boolean(this.pins?.some((p) => p.key === g.key));
+    const pinned = visible && Boolean(this.startData.pins?.some((p) => p.key === g.key));
     const closed = this.sessions.history?.records ?? [];
     /** @type {Menu} */
     const menu = {
@@ -963,7 +918,7 @@ export default class RepoSpaces extends View {
         const r = await pinData(action, key);
         if (r.code !== 0) throw new Error(r.stderr.trim() || `workbench exited with ${r.code}`);
         setShared("repo-start.pinsChanged", Date.now());
-        this.refreshPins(cx);
+        this.startData.refreshPins(cx);
       } catch (e) {
         notify({ title: `Couldn't ${action} ${key}`, body: errorText(e), level: "error" });
       }
@@ -1149,7 +1104,7 @@ export default class RepoSpaces extends View {
     return {
       terminal: { icon: terminal, tip: "Terminal here", start: () => terminalIn(x.path) },
       new: { icon: plus, tip: "New session…", start: () => this.openStart({
-        repo, folder: x.path, label, agents: this.agents, profileTsv: freshProfiles(this.profileCache, Date.now()),
+        repo, folder: x.path, label, agents: this.agents, profileTsv: freshProfiles(this.startData.profileCache, Date.now()),
       }) },
     };
   }
@@ -1221,8 +1176,8 @@ export default class RepoSpaces extends View {
         // Another window can reorder or close a row during the drag.
         // Missing rows can be pins still loading or belong to an offline machine.
         /** @type {Iterable<string>} */
-        const keep = !this.pins || machines().some((m) => m.layout !== "ready") ? stored("repos.order") : [];
-        const order = reorder(sidebar(spaces(), this.pins).siblings, this.pressed, id, keep);
+        const keep = !this.startData.pins || machines().some((m) => m.layout !== "ready") ? stored("repos.order") : [];
+        const order = reorder(sidebar(spaces(), this.startData.pins).siblings, this.pressed, id, keep);
         if (order) {
           localStorage.setItem("repos.order", JSON.stringify(order));
           this.asked = null;
@@ -1295,8 +1250,8 @@ export default class RepoSpaces extends View {
     const scroll = finding ? this.searchScroll : live ? this.sessionScroll : this.scroll;
     for (const other of [this.viewport, this.sessionViewport, this.searchViewport]) if (other !== viewport) other.pause();
     const sp = spaces();
-    this.refreshPins(cx);
-    const { items, siblings, order, open, active, shown, waiting, byId, rows, offline, terminals, reports } = sidebar(sp, this.pins);
+    this.startData.refreshPins(cx);
+    const { items, siblings, order, open, active, shown, waiting, byId, rows, offline, terminals, reports } = sidebar(sp, this.startData.pins);
     this.follow(sp.map((s) => s.id), order);
     this.sessions.refresh(items, cx, terminals, reports);
     this.engine.show(collapsed ? [] : open, cx);
@@ -1371,8 +1326,8 @@ export default class RepoSpaces extends View {
       .on_size_change(this.sidebar.measure)
       .on_hover((over, cx) => {
         if (!over || collapsed) return;
-        this.preloadProfiles(cx);
-        this.refreshPins(cx, true);
+        this.startData.preloadProfiles(cx);
+        this.startData.refreshPins(cx, true);
       })
       .on_window_mouse_move((e, cx) => {
         this.windowMouseMove(e, cx);

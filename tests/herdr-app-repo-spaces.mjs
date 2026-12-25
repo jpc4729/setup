@@ -1615,7 +1615,8 @@ registerHooks({
 });
 const { GitEngine } = await import("../herdr-app/mods/repo-spaces/git.js");
 const { SessionHistory } = await import("../herdr-app/mods/repo-spaces/sessions.js");
-const { factsOf } = await import("../herdr-app/mods/repo-spaces/git-io.js");
+const { StartData } = await import("../herdr-app/mods/repo-spaces/start-data.js");
+const { factsOf, gitOf } = await import("../herdr-app/mods/repo-spaces/git-io.js");
 const { default: RepoSpaces } = await import("../herdr-app/mods/repo-spaces/main.js");
 const { default: RepoStart } = await import("../herdr-app/mods/repo-start/main.js");
 
@@ -1727,18 +1728,18 @@ await testAsync("a sidebar reloaded before its pins helper retries startup once 
   app.home = home;
   try {
     for (const installed of [true, false]) {
-      const panel = new RepoSpaces(), cx = context();
+      const data = new StartData(), cx = context();
       let calls = 0;
       cx.sleep = async () => {};
       globalThis.herdrStandIn.exec = async () => ++calls === 1 || !installed
         ? { code: 1, stderr: "unknown data request" }
         : { code: 0, stdout: `demo/atlas\tatlas\t${main}\t1\n` };
-      panel.refreshPins(cx);
+      data.refreshPins(cx);
       await cx.settle();
-      panel.refreshPins(cx);
+      data.refreshPins(cx);
       await cx.settle();
       assert.equal(calls, 2);
-      assert.deepEqual(panel.pins, installed ? [atlasPin] : undefined);
+      assert.deepEqual(data.pins, installed ? [atlasPin] : undefined);
     }
   } finally {
     globalThis.herdrStandIn.exec = exec;
@@ -1746,7 +1747,7 @@ await testAsync("a sidebar reloaded before its pins helper retries startup once 
 });
 
 await testAsync("pin writes refresh the sidebar without overlapping scans, stale results or retries on every render", async () => {
-  const panel = new RepoSpaces(), popup = new RepoStart(), cx = context();
+  const data = new StartData(), popup = new RepoStart(), cx = context();
   const initial = Promise.withResolvers();
   const { exec } = globalThis.herdrStandIn;
   app.home = home;
@@ -1761,11 +1762,11 @@ await testAsync("pin writes refresh the sidebar without overlapping scans, stale
     assert.equal(command, "zsh");
     if (args[2] === "pin") return Promise.resolve({ code: 0, stdout: "demo/atlas\n" });
     assert.deepEqual(args, ["-f", `${home}/.local/bin/workbench-data.zsh`, "pins"]);
-    scans.push(panel.pins);
+    scans.push(data.pins);
     return Promise.resolve(replies.shift());
   };
   try {
-    panel.refreshPins(cx);
+    data.refreshPins(cx);
     const repos = [{ ...atlasPin, label: "atlas", pinned: false }];
     Object.assign(popup, { step: "repos", at: 0, filters: { repos: { value: () => "", focus() {} } }, pendingPins: new Set(), repoOrder: repos, lists: { repos } });
     popup.updateChoices();
@@ -1785,27 +1786,27 @@ await testAsync("pin writes refresh the sidebar without overlapping scans, stale
     popup.onKey({ key: "escape" }, keys);
     await write.settle();
     assert.ok(app.requests["repo-start.pinsChanged"]);
-    panel.refreshPins(cx);
+    data.refreshPins(cx);
     assert.equal(scans.length, 1);
     initial.resolve({ code: 0, stdout: `demo/setup\tsetup\t${setup}\t1\n` });
     await cx.settle();
     assert.deepEqual(scans, [undefined, undefined], "a pin write during discovery discards the stale list before a second scan");
-    assert.deepEqual(panel.pins, [atlasPin, { key: "demo/dotfiles", path: `${home}/.dotfiles` }]);
-    const pins = panel.pins;
-    panel.refreshPins(cx, true);
+    assert.deepEqual(data.pins, [atlasPin, { key: "demo/dotfiles", path: `${home}/.dotfiles` }]);
+    const pins = data.pins;
+    data.refreshPins(cx, true);
     await cx.settle();
     assert.equal(scans.length, 2, "hovering while fresh does not scan again");
-    panel.pinsAt -= 60_000;
-    panel.refreshPins(cx, true);
+    data.pinsAt -= 60_000;
+    data.refreshPins(cx, true);
     await cx.settle();
-    assert.equal(panel.pins, pins, "a failed refresh keeps the last good list");
-    panel.refreshPins(cx, true);
+    assert.equal(data.pins, pins, "a failed refresh keeps the last good list");
+    data.refreshPins(cx, true);
     await cx.settle();
     assert.equal(scans.length, 3);
-    panel.pinsAt -= 60_000;
-    panel.refreshPins(cx, true);
+    data.pinsAt -= 60_000;
+    data.refreshPins(cx, true);
     await cx.settle();
-    assert.deepEqual(panel.pins, [], "a later hover picks up an unpin in the shell");
+    assert.deepEqual(data.pins, [], "a later hover picks up an unpin in the shell");
   } finally {
     globalThis.herdrStandIn.exec = exec;
   }
@@ -1850,7 +1851,7 @@ function* nodes(row) {
 const getRow = (tree, id) => [...nodes(tree)].find((r) => r.id === id);
 const images = (row) => [...nodes(row)].filter((x) => typeof x.file === "string").map((x) => x.file.split("/").at(-1).slice(0, -4));
 const drawPanel = () => Object.assign(panelOf(), {
-  pins: [], folded: new Set(), herds: new Set(), eyes: new Set(), refreshPins() {},
+  startData: { pins: [], refreshPins() {} }, folded: new Set(), herds: new Set(), eyes: new Set(),
   scroll: { scroll_to_item() {}, offset: () => ({ y: 0 }), viewport_size: () => ({ height: 0 }) },
   engine: { git: new Map(), show() {} },
 });
@@ -4551,6 +4552,7 @@ await testAsync("Start, Spaces and the shell share workbench pins in XDG_STATE_H
     const repo = { key: "demo/atlas", label: "atlas", path: join(dir, ".local/src/demo/atlas/main"), pinned: false };
     mkdirSync(repo.path, { recursive: true });
     const cx = context(), panel = new RepoSpaces();
+    panel.startData = new StartData();
     const popup = Object.assign(new RepoStart(), {
       step: "repos", filters: { repos: { focus() {}, value: () => "" } }, pendingPins: new Set(),
       repoOrder: [repo], lists: { repos: [repo] }, rows: [{ repo }], at: 0,
@@ -4561,13 +4563,13 @@ await testAsync("Start, Spaces and the shell share workbench pins in XDG_STATE_H
     assert.equal(popup.rows[0].repo.pinned, true);
     assert.ok(app.requests["repo-start.pinsChanged"]);
     assert.equal(readFileSync(join(state, "workbench/pins"), "utf8"), "demo/atlas\n");
-    panel.refreshPins(cx);
+    panel.startData.refreshPins(cx);
     await cx.settle();
-    assert.deepEqual(panel.pins, [{ key: repo.key, path: repo.path }]);
+    assert.deepEqual(panel.startData.pins, [{ key: repo.key, path: repo.path }]);
     panel.togglePin(repo.key, true, cx);
     await cx.settle();
     assert.deepEqual(app.notes, []);
-    assert.deepEqual(panel.pins, []);
+    assert.deepEqual(panel.startData.pins, []);
     const data = join(dir, ".local/bin/workbench-data.zsh");
     assert.equal(execFileSync("zsh", ["-f", data, "pins"], { env, encoding: "utf8" }), "");
   } finally {
@@ -4580,13 +4582,13 @@ await testAsync("the sidebar retries its first pin read if the helper was not re
   const { exec } = globalThis.herdrStandIn;
   app.home = home;
   try {
-    const panel = new RepoSpaces(), cx = context();
+    const data = new StartData(), cx = context();
     cx.sleep = async () => {};
     const replies = [{ code: 1 }, { code: 0, stdout: `demo/atlas\tatlas\t${main}\t1\n` }];
     globalThis.herdrStandIn.exec = async () => replies.shift();
-    panel.refreshPins(cx);
+    data.refreshPins(cx);
     await cx.settle();
-    assert.deepEqual(panel.pins, [atlasPin]);
+    assert.deepEqual(data.pins, [atlasPin]);
   } finally {
     globalThis.herdrStandIn.exec = exec;
   }
@@ -4848,6 +4850,118 @@ await testAsync("hidden windows defer new checkouts, watch bursts and overdue sc
     }
   }));
 }));
+
+await testAsync("one rev-parse finds both git folders in every kind of checkout, also with line breaks in its path", () => engineRepos(async ({ dir, a, git }) => {
+  const linked = join(dir, "linked"), odd = join(dir, "odd\n", dir, "odd"), oddLinked = join(dir, "odd\nlinked"), link = join(dir, "link");
+  git(a, ["worktree", "add", "-q", "-b", "topic", linked]);
+  git(a, ["-c", "protocol.file.allow=always", "submodule", "add", "-q", join(dir, "remote.git"), "sub"]);
+  mkdirSync(odd, { recursive: true });
+  git(dir, ["clone", "-q", "remote.git", odd]);
+  git(odd, ["worktree", "add", "-q", "-b", "topic", oddLinked]);
+  symlinkSync(linked, link);
+  mkdirSync(join(a, "deep"));
+  mkdirSync(join(dir, "outside"));
+  const { exec } = globalThis.herdrStandIn;
+  let parses = 0;
+  await withStandIn("exec", (cmd, args, opts) => {
+    if (args.includes("rev-parse")) parses++;
+    return exec(cmd, args, opts);
+  }, async () => {
+    for (const [path, common, gitDir = common] of [
+      [a, join(a, ".git")],
+      [join(a, "deep"), join(a, ".git")],
+      [linked, join(a, ".git"), join(a, ".git/worktrees/linked")],
+      [link, join(a, ".git"), join(a, ".git/worktrees/linked")],
+      [join(a, "sub"), join(a, ".git/modules/sub")],
+      [odd, join(odd, ".git")],
+      [oddLinked, join(odd, ".git"), git(oddLinked, ["rev-parse", "--absolute-git-dir"]).replace(/\n$/, "")],
+    ]) {
+      parses = 0;
+      const state = await gitOf(path);
+      assert.deepEqual([state?.common, state?.gitDir, parses], [common, gitDir, 1], JSON.stringify(path));
+    }
+    assert.equal(await gitOf(join(dir, "outside")), null);
+  });
+  const answer = (result) => withStandIn("exec", async (cmd, args, opts) => args.includes("rev-parse") ? result : exec(cmd, args, opts), () => gitOf(a));
+  assert.equal(await answer({ code: 128, stdout: "", stderr: "fatal: detected dubious ownership in repository" }), undefined);
+  assert.equal(await answer({ code: 0, stdout: "/one/.git\n/two/.git\n", stderr: "" }), undefined, "never guess folders");
+}));
+
+await testAsync("the timer converts the layout only when a read, a PR lookup or a config change would start", () => engineRepos(async ({ a, dir, git, engine, cx }) => {
+  const { exec } = globalThis.herdrStandIn, now = Date.now;
+  let time = now(), layouts = 0, hidden = false, visible = true, calls = [];
+  const tick = async (ms = 1_000) => {
+    time += ms;
+    layouts = 0;
+    calls = [];
+    engine.refreshDue(cx);
+    await cx.settle();
+    return layouts;
+  };
+  const ran = (word) => calls.some((args) => args.includes(word));
+  git(a, ["remote", "set-url", "origin", "https://github.com/demo/atlas.git"]);
+  writeFileSync(join(dir, "prs.json"), "[]");
+  Date.now = () => time;
+  try {
+    await withStandIn("layout", () => { layouts++; return { id: "sidebar", hidden }; }, () => withStandIn("window", () => ({ active: true, visible }), () => withStandIn("exec", (cmd, args, opts) => {
+      calls.push([cmd, ...args]);
+      return exec(cmd, args, opts);
+    }, async () => {
+      assert.equal(await tick(61_000), 1, "a read is due");
+      assert.ok(ran("--git-common-dir"));
+      assert.equal(await tick(), 1, "the read found a GitHub remote");
+      assert.ok(ran("gh") && !ran("--git-common-dir"));
+      for (let i = 0; i < 5; i++) assert.equal(await tick(), 0, "nothing is due");
+      assert.deepEqual(calls, []);
+
+      app.requests["repo-git.changed"] = 1;
+      hidden = true;
+      assert.equal(await tick(), 1);
+      assert.deepEqual(calls, [], "a hidden sidebar leaves the config change for later");
+      hidden = false;
+      assert.equal(await tick(), 1);
+      assert.ok(ran("config"));
+      assert.equal(await tick(), 0);
+
+      hidden = true;
+      assert.equal(await tick(61_000), 1);
+      assert.deepEqual(calls, [], "a hidden sidebar starts neither reads nor PR lookups");
+      hidden = false;
+      assert.equal(await tick(), 1);
+      assert.ok(ran("--git-common-dir") && ran("gh"));
+
+      visible = false;
+      engine.reads.queue([a], "scan", cx);
+      assert.equal(await tick(), 0);
+      assert.deepEqual(calls, []);
+      visible = true;
+      assert.equal(await tick(), 1, "a pending read resumes");
+      assert.ok(ran("--git-common-dir"));
+    })));
+  } finally {
+    Date.now = now;
+  }
+}));
+
+await testAsync("a full queue publishes finished reads without converting the layout again", async () => {
+  const engine = new GitEngine(), cx = context(), release = Promise.withResolvers();
+  let layouts = 0, redraws = 0;
+  cx.notify = () => { redraws++; };
+  await withStandIn("layout", () => { layouts++; return { id: "sidebar" }; }, () => withStandIn("exec", async (_cmd, _args, { cwd }) => {
+    if (cwd !== "/quick") await release.promise;
+    return { code: 128, stderr: "not a git repository", stdout: "" };
+  }, async () => {
+    refreshSidebar(engine, ["/quick", "/slow", "/slower", "/last"], cx);
+    for (let i = 0; i < 5; i++) await cx.sleep();
+    assert.deepEqual([layouts, redraws, [...engine.git.keys()]], [1, 0, ["/quick"]]);
+    engine.refreshDue(cx);
+    engine.refreshDue(cx);
+    assert.deepEqual([layouts, redraws], [1, 1], "the path that waits for a slot is not due again");
+    release.resolve();
+    await cx.settle();
+    assert.deepEqual([...engine.git.keys()].sort(), ["/last", "/quick", "/slow", "/slower"]);
+  }));
+});
 
 await testAsync("an auto-fetch refreshes two paths at a time and leaves room for a manual refresh", () => engineRepos(async ({ a, engine, cx }) => {
   const paths = [a, join(a, "one"), join(a, "two"), join(a, "three")];
@@ -7065,7 +7179,7 @@ async function benchmarkSidebar() {
   const panel = new RepoSpaces();
   const intervals = [];
   panel.init({}, { ...cx, spawn() {}, timer: { every: (ms, run) => intervals.push({ ms, run }) } });
-  panel.refreshPins = () => {};
+  panel.startData.refreshPins = () => {};
   for (let i = 0; i < 2; i++) {
     panel.render(cx);
     advance();

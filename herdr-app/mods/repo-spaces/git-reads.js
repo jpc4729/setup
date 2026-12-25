@@ -6,7 +6,7 @@ import { dirtyOf } from "./git-io.js";
 /** @typedef {"scan" | "explicit" | "config"} ReadKind */
 /** @typedef {{next: number, statusAfter: number}} Scan */
 
-const BACKGROUND = 2; // Each checkout starts up to four commands together.
+const BACKGROUND = 2; // Each checkout starts up to three commands together.
 const AT_ONCE = 6; // Leave room for explicit reads after operations.
 const FALLBACK = 60_000; // Recheck refs even if the folder watch missed a change.
 const WATCH_DELAY = 200;
@@ -62,17 +62,29 @@ export class GitReads {
     }
   }
 
-  /** @param {Set<string>} shown @param {boolean} front @param {Context} cx */
-  due(shown, front, cx) {
-    // A busy queue may never empty. Publish completed rows on the next tick.
-    this.flush(cx);
+  // The shown paths to queue now. One already pending a full read is not due.
+  /** @param {Set<string>} shown @param {boolean} front */
+  due(shown, front) {
     const now = Date.now();
     const due = [];
     for (const path of shown) {
-      const scan = this.scans.get(path);
+      const scan = this.scans.get(path), pending = this.pending.get(path);
+      if (pending && pending !== "config") continue;
       if (!scan || (front && !this.active.has(path) && scan.next <= now)) due.push(path);
     }
-    this.queue(due, "scan", cx); // Also resume pending reads when visible again.
+    return due;
+  }
+
+  // Whether a pending read could start now, as when the window shows again.
+  waiting() {
+    const visible = window()?.visible;
+    return [...this.pending].some(([path, kind]) => this.startable(path, kind, visible));
+  }
+
+  /** @param {string} path @param {ReadKind} kind @param {boolean} visible */
+  startable(path, kind, visible) {
+    if (this.active.has(path) || this.active.size >= AT_ONCE) return false;
+    return kind === "explicit" || (visible && this.active.size < BACKGROUND);
   }
 
   /** @param {Context} cx */
@@ -120,8 +132,7 @@ export class GitReads {
     if (!this.pending.size) return;
     const visible = window()?.visible;
     for (const [path, kind] of this.pending) {
-      if (this.active.size >= AT_ONCE) return;
-      if (this.active.has(path) || (kind !== "explicit" && (!visible || this.active.size >= BACKGROUND))) continue;
+      if (!this.startable(path, kind, visible)) continue;
       this.active.add(path);
       cx.spawn(async (cx) => {
         try {

@@ -186,6 +186,18 @@ export function gitError(r, op) {
 // A checkout's git folder, which holds what a pull that stopped left behind.
 // GIT_READS.common is its repo's.
 export const GIT_DIR_ARGS = ["rev-parse", "--absolute-git-dir"];
+// Both folders in one read: the repo's, then the checkout's.
+export const GIT_DIRS_ARGS = [...GIT_READS.common, "--absolute-git-dir"];
+
+// The two folders in the output of GIT_DIRS_ARGS, null when it does not split.
+// A path can hold a line break, so split where the second folder repeats the
+// first: a checkout uses its repo's folder, or worktrees/<id> in it when linked.
+/** @param {string} stdout */
+export function gitDirs(stdout) {
+  const [, common, gitDir] = stdout.match(/^([^]+)\n(\1(?:\/worktrees\/[^/]+)?)\n$/) ?? [];
+  return common ? { common, gitDir } : null;
+}
+
 // The repo's worktrees, the main one first, each line followed by "\0".
 export const MAIN_WORKTREE_ARGS = ["worktree", "list", "--porcelain", "-z"];
 // The main worktree's path in the output of MAIN_WORKTREE_ARGS, "" for none.

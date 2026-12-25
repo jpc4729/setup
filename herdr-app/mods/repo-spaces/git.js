@@ -4,7 +4,7 @@ import { spaces, exec, notify, closeOverlay, home, checking, window, layout, sha
 import { findNode } from "./layout.js";
 import { activeTerminal } from "./last-terminal.js";
 import { reviewFinish, runFinish } from "./finish.js";
-import { openPr, prTarget, refreshPrs } from "./prs.js";
+import { duePrs, openPr, prTarget, refreshPrs } from "./prs.js";
 import { liveAgents, placeAt, shownPlace } from "./model.js";
 import { terminalList } from "./sessions.js";
 import {
@@ -280,19 +280,29 @@ export class GitEngine {
     }
     for (const common of this.fetched.keys()) if (!repos.has(common)) this.fetched.delete(common);
     const { active, visible } = window();
+    if (!visible) return;
+    // A busy queue may never empty. Publish completed rows on the next tick.
+    this.reads.flush(cx);
+    const reads = this.reads.due(this.shown, active), prs = duePrs(this.prs, this.git, active);
+    if (!reads.length && !this.reads.waiting() && !prs.length && !this.configChanged()) return;
     // A hidden column keeps its timers but no longer renders fresh paths.
-    if (!visible || (this.shown.size && findNode(layout(), "sidebar")?.hidden)) return;
-    this.reads.due(this.shown, active, cx);
-    refreshPrs(this.prs, this.git, active, cx);
+    // layout() copies the whole tree, so ask only before work would start.
+    if (this.shown.size && findNode(layout(), "sidebar")?.hidden) return;
+    this.reads.queue(reads, "scan", cx); // Also resume pending reads when visible again.
+    refreshPrs(this.prs, this.git, prs, cx);
     this.followConfigChange(cx);
+  }
+
+  configChanged() {
+    return JSON.stringify(shared("repo-git.changed")) !== JSON.stringify(this.configStamp);
   }
 
   // Only a consecutive repo stamp can narrow a refresh. A global write,
   // missed render or older dialog may have changed every checkout's config.
   /** @param {Context} cx */
   followConfigChange(cx) {
+    if (checking() || !this.configChanged()) return;
     const stamp = shared("repo-git.changed"), last = this.configStamp;
-    if (checking() || JSON.stringify(stamp) === JSON.stringify(last)) return;
     this.configStamp = stamp;
     const previous = last && typeof last === "object" && "at" in last ? last.at : last ?? null;
     const common = stamp && typeof stamp === "object" && "scope" in stamp && stamp.scope === "repo"

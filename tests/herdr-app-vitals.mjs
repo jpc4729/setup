@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
 import { parse, parts, form } from "../herdr-app/mods/vitals/model.js";
 
 // Shortened macOS output for a 12-core, 18 GB Mac.
@@ -72,5 +73,100 @@ test("the line is three bars in the rail below 200 px, short below 260 px and lo
   assert.equal(form(260), "long");
   assert.equal(form(Infinity), "long");
 });
+
+// Draw the line in a fake Herdr that keeps each element's calls.
+const app = globalThis.vitalsApp = { width: 268, visible: true };
+const host = `
+  const app = globalThis.vitalsApp;
+  export class View {}
+  export const div = () => {
+    const calls = {}, el = new Proxy({}, { get: (_, key) => key === "calls" ? calls : (arg, fn) => {
+      if (key === "when") { if (arg) fn(el); } else calls[key] = arg;
+      return el;
+    } });
+    return el;
+  };
+  export const h_flex = div, v_flex = div;
+  export const theme = () => ({ dim: "dim", blocked: "blocked" }), settings = () => ({}), checking = () => false;
+  export const window = () => ({ visible: app.visible }), layout = () => ({ id: "sidebar", size: { px: app.width } });
+  export const exec = (...args) => app.exec(...args);
+`;
+registerHooks({
+  resolve: (name, ctx, next) => ["gpui-kit", "gpui-base", "herdr"].includes(name)
+    ? { url: `data:text/javascript,${encodeURIComponent(host)}`, shortCircuit: true } : next(name, ctx),
+});
+const { default: Vitals } = await import("../herdr-app/mods/vitals/main.js");
+
+let redraws = 0, reads = 0, poll, row, result;
+const cx = {
+  notify() { redraws++; row = view.render().calls; },
+  spawn(fn) { fn(cx); },
+  timer: { every(ms, fn) { assert.equal(ms, 15_000); poll = fn; } },
+};
+app.exec = async (_command, _args, { timeout }) => {
+  assert.equal(timeout, 5000);
+  reads++;
+  return result;
+};
+const view = new Vitals();
+const settled = () => new Promise((resolve) => setImmediate(resolve));
+/** Reads the sample with other numbers, and gives how many redraws that made. */
+async function read({ cpu = "142.3", free = "480781124", code = 0, stderr = "" } = {}) {
+  result = { code, stderr, stdout: SAMPLE.replace("142.3", cpu).replace("480781124", free) };
+  const before = redraws;
+  poll(cx);
+  await settled();
+  return redraws - before;
+}
+const line = () => row.children.map((el) => el.calls.child);
+
+result = { code: 0, stdout: SAMPLE, stderr: "" };
+view.init({}, cx);
+row = view.render().calls;
+await settled();
+assert.deepEqual([redraws, line()], [1, ["CPU 30%", "RAM 15/18 GB", "Disk 492 GB free"]], "the first data shows");
+assert.equal(await read(), 0, "the same data redraws nothing");
+assert.equal(await read({ cpu: "143.3" }), 0, "30.08% still shows as 30%");
+assert.match(row.tooltip, /^CPU 30\.0%/);
+row.on_hover(false, cx);
+assert.equal(redraws, 1, "a pointer that leaves redraws nothing");
+row.on_hover(true, cx);
+assert.match(row.tooltip, /^CPU 30\.1%/, "a pointer that enters gets the last read's numbers");
+row.on_hover(true, cx);
+assert.equal(redraws, 2);
+assert.equal(await read({ cpu: "200" }), 1);
+assert.equal(line()[0], "CPU 35%");
+assert.equal(await read({ cpu: "850.3" }), 1);
+assert.deepEqual([line()[0], row.children[0].calls.text_color], ["CPU 89%", undefined]);
+// 89.6% and 90.1% both show as 90%: only the color differs.
+await read({ cpu: "857.5" });
+assert.deepEqual([line()[0], row.children[0].calls.text_color], ["CPU 90%", undefined]);
+assert.equal(await read({ cpu: "863.5" }), 1);
+assert.deepEqual([line()[0], row.children[0].calls.text_color], ["CPU 90%", "blocked"]);
+
+// The rail compares its bars, and a new width draws the last read.
+await read();
+assert.equal(await read({ cpu: "143.3" }), 0);
+row.on_size_change({ width: 60 }, cx);
+assert.match(row.tooltip, /^CPU 30\.1%/);
+const bars = () => row.children.map((el) => el.calls.child.calls.h);
+assert.deepEqual(bars(), [4, 12, 7]);
+assert.equal(await read({ cpu: "160" }), 0, "31% is a bar of 4 px too");
+assert.equal(await read({ cpu: "400" }), 1);
+assert.deepEqual(bars(), [7, 12, 7]);
+row.on_size_change({ width: 240 }, cx);
+assert.deepEqual(line(), ["CPU 51%", "RAM 15/18G", "Disk 492G"]);
+
+// An error shows once, and the data after it shows again.
+assert.equal(await read({ code: 1, stderr: "no df" }), 1);
+assert.deepEqual([row.child, row.tooltip], ["–", "The vitals command failed: no df"]);
+assert.equal(await read({ code: 1, stderr: "no df" }), 0);
+assert.equal(await read({ code: 1, stderr: "no ps" }), 1);
+assert.equal(await read(), 1);
+app.visible = false;
+reads = 0;
+await read();
+assert.equal(reads, 0, "a hidden window reads nothing");
+cases++;
 
 console.log(`herdr-app vitals: ${cases} cases passed`);

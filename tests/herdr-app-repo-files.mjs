@@ -46,6 +46,7 @@ const host = `
   export const spaces = () => app.spaces, panes = () => app.panes, focused = () => app.focused;
   export const exec = (...args) => app.exec(...args);
   export const watchFolder = () => { const watch = new Promise((resolve) => { app.change = resolve; }); watch.cancel = () => {}; return watch; };
+  export const layout = () => { app.reads++; return app.layout; };
   export const run = (...args) => { app.commands.push(args); };
   export const notify = (note) => { app.notices.push(note); };
   export const shared = (key) => app.shared[key], setShared = (key, value) => { app.shared[key] = value; };
@@ -99,7 +100,7 @@ const FILE_TAB = { pane: "e1", terminal: null, mod: "repo-editor", tab: "t2", cw
 /** One space with a terminal in `cwd`, which has the focus. */
 function reset(cwd, machine = null) {
   Object.assign(app, {
-    dark: true, active: true, stopped: 0, screen: null, tasks: 0, crash: null, redraws: 0, keys: null, commands: [], notices: [], shared: {}, calls: [], exec: (command, args, options) => {
+    dark: true, active: true, layout: null, reads: 0, stopped: 0, screen: null, tasks: 0, crash: null, redraws: 0, keys: null, commands: [], notices: [], shared: {}, calls: [], exec: (command, args, options) => {
       app.calls.push([command, args, options]);
       return shell(command, args, options);
     },
@@ -160,6 +161,61 @@ async function start(cwd, machine) {
   const ui = open();
   await settle();
   return ui;
+}
+
+/** Runs `fn` on a clock that only `pass` moves, with the sleeps, the timers and `app.wait`. Use one for each panel, else the older one runs too. */
+async function onClock(fn) {
+  const { now } = Date, { sleep, timer } = cx, ticks = [];
+  let at = now(), waits = [];
+  Date.now = () => at;
+  cx.sleep = app.wait = (ms) => new Promise((resolve) => waits.push({ at: at + ms, resolve }));
+  cx.timer = { ...timer, every: (ms, fn) => ticks.push({ ms, next: at + ms, fn }) };
+  const pass = async (ms) => {
+    await new Promise(setImmediate);
+    for (const end = at + ms; at < end;) {
+      at += 25;
+      for (const wait of waits) if (wait.at <= at) wait.resolve();
+      waits = waits.filter((wait) => wait.at > at);
+      for (const tick of ticks) if (tick.next <= at) { tick.next += tick.ms; tick.fn(cx); }
+      await new Promise(setImmediate); // the promises that are ready
+    }
+  };
+  try { await fn(pass); } finally { Date.now = now; Object.assign(cx, { sleep, timer }); }
+}
+/** The start and the end of each refresh from now on. */
+function refreshes(view) {
+  const runs = [];
+  let { loading } = view;
+  Object.defineProperty(view, "loading", { get: () => loading, set(value) {
+    if (value && !loading) runs.push({ start: Date.now() });
+    else if (!value && loading && runs.length) runs.at(-1).end = Date.now();
+    loading = value;
+  } });
+  return runs;
+}
+/** The pauses between the refreshes, from an end to the next start. */
+const pauses = (runs) => runs.slice(1).map((run, i) => run.start - runs[i].end);
+/** A change in the folder every 100 ms. */
+async function keepChanging(path, ms, pass) {
+  for (let i = 0; i < ms / 100; i++) { app.change([path]); await pass(100); }
+}
+const panel = (hidden, active) => ({ children: [{ id: "sidebar" }, { id: "panel", hidden, children: [{ id: "panel-body", active, children: [] }] }] });
+/** A panel on /w, whose commands take the ms in `app.took`. `nested`: /w holds the repositories one and two. */
+async function startOnClock(pass, nested) {
+  globalThis[Symbol.for("herdr.repoStatus.v2")].clear();
+  reset("/w");
+  app.took = { list: 100, status: 100 };
+  app.exec = async (command, args, { cwd }) => {
+    const kind = args.includes("status") ? "status" : args.includes("rev-parse") ? "root" : args[1].includes("check-ignore") ? "ignored" : "list";
+    app.calls.push([kind, cwd]);
+    if (app.took[kind]) await app.wait(app.took[kind]);
+    const stdout = { status: "", ignored: "", root: `${cwd}\n`, list: `${args[3]}\n\0${nested && args[3] === "/w" ? "d\0dir\0r\0one\0r\0two\0" : "f\0a\0"}` }[kind];
+    return { code: kind === "root" && nested ? 128 : 0, stdout, stderr: "" };
+  };
+  const ui = open();
+  await pass(5000);
+  assert.deepEqual([ui.view.loading, ui.view.error], [false, null]);
+  return { ui, runs: refreshes(ui.view) };
 }
 
 const TEXT = "#bfbfbf", MODIFIED = "#e5ba7d", ADDED = "#73c991", DELETED = "#f48771";
@@ -719,5 +775,224 @@ await test("messages and limits", async () => {
   assert.match(ui.text(), /No folder/);
   assert.equal(readdirSync(empty).length, 0);
 });
+
+await test("a folder that always changes refreshes 2 s after the last refresh ended", async () => {
+  for (const nested of [false, true]) await onClock(async (pass) => {
+    const { runs } = await startOnClock(pass, nested);
+    app.reads = 0;
+    const from = Date.now();
+    await keepChanging("/w/one/a", 20000, pass);
+    assert.equal(runs[0].start, from, "a lone edit does not wait");
+    assert.ok(runs.length > 7);
+    assert.ok(pauses(runs).every((ms) => ms >= 2000 && ms <= 2100), `${nested}: ${pauses(runs)}`);
+    assert.equal(app.reads, runs.length, "one look at the layout for each refresh");
+  });
+  // The poll is due before a long refresh ends.
+  await onClock(async (pass) => {
+    const { runs } = await startOnClock(pass, false);
+    app.took.ignored = 12000;
+    await pass(60000);
+    assert.ok(runs.length > 2);
+    assert.ok(pauses(runs).every((ms) => ms >= 2000 && ms <= 2500), String(pauses(runs)));
+  });
+});
+
+await test("a refresh redraws only for what it changes in the panel", async () => {
+  for (const nested of [false, true]) await onClock(async (pass) => {
+    const { ui, runs } = await startOnClock(pass, nested);
+    ui.draw();
+    app.redraws = 0;
+    await pass(60000);
+    assert.ok(runs.length > 3);
+    assert.equal(app.redraws, 0, "idle polls");
+  });
+  const root = repository("a", "b", "d/a", "d/b", ".gitignore"), ui = await start(root);
+  symlinkSync("a", join(root, "to"));
+  await ui.click("d");
+  const redraws = async (change) => {
+    ui.draw();
+    app.redraws = 0;
+    change();
+    await ui.refresh();
+    return app.redraws;
+  };
+  await redraws(() => {});
+  const steps = {
+    "a letter": () => writeFileSync(join(root, "d/a"), "changed"),
+    "an ignored name": () => writeFileSync(join(root, ".git/info/exclude"), "new\nto*\na\n?c\n"),
+    "a name": () => write(root, "new"),
+    "the target of a link": () => { rmSync(join(root, "to")); symlinkSync("b", join(root, "to")); },
+    "the name of a link": () => renameSync(join(root, "to"), join(root, "to2")),
+    "a file that left the index": () => git(root, "rm", "-q", "--cached", "a"),
+    "and then the disk": () => rmSync(join(root, "a")),
+    "an ignored file": () => write(root, "!c"),
+    "a folder in its place": () => { rmSync(join(root, "!c")); mkdirSync(join(root, "!c")); },
+    "another place": () => renameSync(join(root, "new"), join(root, "0new")),
+    "a deleted file": () => rmSync(join(root, "b")),
+    "a deleted folder": () => rmSync(join(root, "d"), { recursive: true }),
+  };
+  for (const [name, change] of Object.entries(steps)) {
+    assert.equal(await redraws(change), 1, name);
+    assert.equal(await redraws(() => {}), 0, `idle after ${name}`);
+  }
+  // The rows of an open folder that is gone come from Git.
+  assert.deepEqual([ui.look("d/a"), ui.look("d")], [`${DELETED} D gone`, `${DELETED} dot gone`]);
+  const moved = `${root}-moved`;
+  assert.equal(await redraws(() => renameSync(root, moved)), 1, "an error");
+  assert.match(ui.text(), /Cannot list this folder/);
+  assert.equal(await redraws(() => {}), 0, "the same error");
+  assert.equal(await redraws(() => renameSync(moved, root)), 1, "its end");
+  assert.doesNotMatch(ui.text(), /Cannot list this folder/);
+});
+
+await test("a folder that takes the place of a file with its name redraws", async () => {
+  const root = join(temp, "kind");
+  mkdirSync(root);
+  write(root, "x");
+  const ui = await start(root);
+  ui.draw();
+  app.redraws = 0;
+  rmSync(join(root, "x"));
+  mkdirSync(join(root, "x"));
+  await ui.refresh();
+  assert.equal(app.redraws, 1);
+});
+
+await test("the end of a load that was drawn midway redraws", () => onClock(async (pass) => {
+  const { ui } = await startOnClock(pass, false);
+  const { exec } = app, LIMIT = /limited to 500 entries/;
+  const drawnMidway = async (during, after) => {
+    ui.draw();
+    app.redraws = 0;
+    app.change(["/w/a"]);
+    await pass(25);
+    assert.match(ui.text(), during);
+    assert.equal(app.redraws, 0);
+    await pass(5000);
+    assert.equal(app.redraws, 1);
+    assert.match(ui.text(), after);
+  };
+  let names = [];
+  app.exec = async (command, args, options) => {
+    const result = await exec(command, args, options);
+    return args[3] === "/w" ? { ...result, stdout: `/w\n\0${names.map((name) => `f\0${name}\0`).join("")}` } : result;
+  };
+  await pass(15000);
+  await drawnMidway(/Loading files…/, /No files/);
+  names = Array.from({ length: 501 }, (_, i) => `f${i}`);
+  await pass(15000);
+  assert.match(ui.text(), LIMIT);
+  await drawnMidway(/^(?!.*limited to 500)/, LIMIT);
+}));
+
+await test("a slow scan makes the pause longer, up to a minute", async () => {
+  for (const [status, pause] of [[1000, 5000], [15000, 60000]]) await onClock(async (pass) => {
+    const { runs } = await startOnClock(pass, false);
+    app.took.status = status;
+    await keepChanging("/w/a", 3 * (status + pause), pass);
+    assert.ok(runs.length > 2);
+    assert.ok(pauses(runs).every((ms) => ms >= pause - 100 && ms <= pause + 100), String(pauses(runs)));
+  });
+});
+
+await test("a visit, a return to the window and an opened folder with repositories do not wait", () => onClock(async (pass) => {
+  const { ui, runs } = await startOnClock(pass, true);
+  const justRefreshed = async () => {
+    await pass(5000);
+    app.change(["/w/dir"]);
+    await pass(500);
+    assert.ok(Date.now() - runs.at(-1).end < 500);
+    return runs.length;
+  };
+  let before = await justRefreshed();
+  app.active = false;
+  await pass(500);
+  app.change(["/w/dir"]);
+  await pass(500);
+  assert.equal(runs.length, before);
+  app.active = true;
+  await pass(500);
+  assert.equal(runs.length, before + 1, "the return");
+  before = await justRefreshed();
+  const { exec } = app;
+  app.exec = async (command, args, options) => args[3] === "/w/dir" ? { code: 0, stdout: "/w/dir\n\0r\0three\0", stderr: "" } : exec(command, args, options);
+  ui.list().$on_item_click("dir", cx);
+  await pass(1000);
+  assert.equal(runs.length, before + 1, "the opened folder");
+  assert.ok(app.calls.some(([kind, cwd]) => kind === "status" && cwd === "/w/dir/three"));
+  before = await justRefreshed();
+  app.panes[0].cwd = app.focused.cwd = "/other";
+  ui.draw();
+  assert.equal(runs.at(-1).start, Date.now(), "the visit");
+  assert.equal(runs.length, before + 1);
+}));
+
+await test("a hidden panel waits, and the timer refreshes it when it shows", async () => {
+  for (const hidden of [panel(true, "files"), panel(false, "changes")]) await onClock(async (pass) => {
+    const { runs } = await startOnClock(pass, false);
+    app.reads = 0;
+    app.layout = panel(false, "files");
+    await pass(3000);
+    assert.deepEqual([runs.length, app.reads], [0, 0], "nothing is due");
+    app.layout = hidden;
+    await keepChanging("/w/a", 30000, pass);
+    app.active = false;
+    await pass(500);
+    app.active = true;
+    await pass(1500);
+    assert.equal(runs.length, 0);
+    assert.ok(app.reads > 10 && app.reads <= 17, `${app.reads} looks in 32 s`);
+    app.layout = panel(false, "files");
+    await pass(2500);
+    assert.equal(runs.length, 1, "without a render or a change");
+    // One change while hidden is enough, also before the next poll.
+    app.layout = hidden;
+    await pass(2500);
+    app.change(["/w/a"]);
+    await pass(100);
+    app.layout = panel(false, "files");
+    await pass(2500);
+    assert.equal(runs.length, 2);
+  });
+  for (const layout of [null, { children: [] }, { children: [{ id: "panel" }] }, { children: [{ id: "panel-body", active: "files" }] }]) await onClock(async (pass) => {
+    const { runs } = await startOnClock(pass, false);
+    app.layout = layout;
+    app.change(["/w/a"]);
+    await pass(500);
+    assert.equal(runs.length, 1, "a layout without the nodes shows the panel");
+  });
+});
+
+await test("a change counts while a hidden panel's terminal is in another folder", () => onClock(async (pass) => {
+  const { runs } = await startOnClock(pass, false);
+  app.layout = panel(true, "files");
+  app.panes[0].cwd = app.focused.cwd = "/other";
+  app.change(["/w/a"]);
+  await pass(500);
+  app.panes[0].cwd = app.focused.cwd = "/w";
+  assert.equal(runs.length, 0);
+  app.layout = panel(false, "files");
+  await pass(2100);
+  assert.equal(runs.length, 1);
+}));
+
+await test("a refresh that an inactive window stops keeps its changed repositories", () => onClock(async (pass) => {
+  const { ui, runs } = await startOnClock(pass, true);
+  const scans = () => app.calls.filter(([kind]) => kind === "status").map(([, cwd]) => cwd);
+  await pass(1000);
+  app.calls = [];
+  app.change(["/w/one/a"]);
+  await pass(50);
+  app.active = false;
+  await pass(1000);
+  assert.deepEqual([runs.length, ui.view.loading, scans()], [1, false, []], "stopped before the scan");
+  app.active = true;
+  await pass(1000);
+  assert.deepEqual([runs.length, scans()], [2, ["/w/one"]]);
+  await pass(1500);
+  app.change(["/w/a"]);
+  await pass(1000);
+  assert.deepEqual([runs.length, scans()], [3, ["/w/one"]], "a finished refresh keeps none");
+}));
 
 console.log(`herdr-app repo-files: ${cases} cases passed`);

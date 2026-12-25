@@ -91,6 +91,9 @@ export default class FileEditor extends View {
       if (this.shownPane() && appWindow()?.active) cx.spawn((cx) => this.refresh(cx));
     });
     cx.timer.every(PANE_POLL, (cx) => {
+      // In an inactive window, poll until this pane is neither watched nor
+      // focused: then its return reads the disk and takes the keyboard.
+      if (!appWindow()?.active && !this.watched && !this.focused) return;
       this.keepName();
       this.followPane(cx);
     });

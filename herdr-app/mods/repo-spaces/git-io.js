@@ -1,7 +1,7 @@
 // Shared process and file operations for Git, worktrees and submodules.
 import { exec, home, notify, readTextFile, writeTextFile } from "herdr";
 import {
-  appendLog, CONFLICT_ARGS, GIT_DIR_ARGS, GIT_READS, gitArgv, gitError, gitState, incomingArgs, newestStash,
+  appendLog, CONFLICT_ARGS, GIT_DIRS_ARGS, GIT_READS, gitArgv, gitDirs, gitError, gitState, incomingArgs, newestStash,
   STASH_ARGS, stashMoved, STATUS_ARGS, trackArgs,
 } from "./git-state.js";
 import { errorText, withWarningIcon } from "./menus.js";
@@ -41,17 +41,17 @@ export async function settled(runs) {
 // a cookie in the watched git folder.
 /** @param {string} path */
 export async function gitOf(path) {
-  const [common, dir, head] = await settled([runGit(path, GIT_READS.common), runGit(path, GIT_DIR_ARGS), runGit(path, GIT_READS.head)]);
+  const [read, head] = await settled([runGit(path, GIT_DIRS_ARGS), runGit(path, GIT_READS.head)]);
   // Only git's own "no" is remembered as no repo.
-  if (common.code !== 0) return /not a git repository/i.test(common.stderr) ? null : undefined;
+  if (read.code !== 0) return /not a git repository/i.test(read.stderr) ? null : undefined;
+  const dirs = gitDirs(read.stdout);
   // symbolic-ref exits 1 on a detached HEAD.
-  if (dir.code !== 0 || head.code > 1) return undefined;
+  if (!dirs || head.code > 1) return undefined;
   const ref = head.stdout.trim();
   const track = ref ? await runGit(path, trackArgs(ref)) : null;
   if (track && track.code !== 0) return undefined;
-  const gitDir = dir.stdout.replace(/\n$/, "");
-  const conflict = await conflictIn(path, gitDir);
-  return { ...gitState(ref, track?.stdout ?? ""), common: common.stdout.replace(/\n$/, ""), gitDir, conflict };
+  const conflict = await conflictIn(path, dirs.gitDir);
+  return { ...gitState(ref, track?.stdout ?? ""), ...dirs, conflict };
 }
 
 // Whether the tracked files of the checkout `path` changed. The status read

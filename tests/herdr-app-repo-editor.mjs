@@ -77,7 +77,7 @@ const host = `
   export const notify = (note) => { app.notices.push(note); };
   export const run = (...args) => app.run(...args);
   export const nextCommand = () => new Promise((resolve) => { app.send = resolve; });
-  export const spaces = () => app.spaces, panes = () => app.panes.map((pane) => ({ ...pane }));
+  export const spaces = () => app.spaces, panes = () => { app.paneReads++; return app.panes.map((pane) => ({ ...pane })); };
   export const exec = (...args) => app.exec(...args);
   export const readTextFile = (...args) => app.read(...args);
   export const writeTextFile = (...args) => app.write(...args);
@@ -739,6 +739,63 @@ await test("a tab that shows again and a window that returns read the disk at on
   app.active = true;
   await advance(500);
   assert.equal(ui.field.value(), "in another app");
+});
+
+await test("an inactive window gets one last pane poll without the focus, and an active one keeps names in hidden tabs", async () => {
+  const ui = await start(), [pane] = app.panes;
+  app.focus = null;
+  pane.focused = false;
+  app.active = false;
+  app.paneReads = 0;
+  await advance(500);
+  assert.ok(app.paneReads > 0, "the poll that sees the change");
+  app.paneReads = 0;
+  await advance(1000); // ends before the next disk poll, which looks for the pane too
+  assert.equal(app.paneReads, 0);
+  app.disk.set(PATH, "in another app");
+  app.active = true;
+  await advance(500);
+  assert.equal(ui.field.value(), "in another app");
+  pane.focused = true;
+  await advance(500);
+  assert.equal(app.focus, ui.field);
+  addTab({ mod: "other" }, "x");
+  pane.name = "renamed";
+  await advance(1000);
+  assert.equal(pane.name, fileKey(PATH, null));
+});
+
+await test("the text takes the keyboard when the return to the window shows its tab again", async () => {
+  const ui = await start(), [pane] = app.panes, tabs = app.spaces[0].tabs;
+  await advance(500);
+  app.active = false;
+  await advance(3000);
+  addTab({ mod: "other" }, "x"); // for example from the CLI
+  pane.focused = false;
+  await advance(500);
+  app.focus = null;
+  for (const t of tabs) t.active = t.id === pane.tab;
+  pane.focused = true;
+  app.active = true;
+  await advance(500);
+  assert.equal(app.focus, ui.field);
+});
+
+await test("a first read that ends in an inactive window still lets the return read the disk", async () => {
+  const { read } = app;
+  app.read = async (...args) => { await new Promise((resolve) => after(3000, resolve)); return read(...args); };
+  const ui = await start();
+  app.panes[0].focused = false;
+  app.active = false;
+  await advance(4000);
+  app.paneReads = 0;
+  await advance(1000);
+  assert.equal(app.paneReads, 0);
+  app.read = read;
+  app.disk.set(PATH, "after a slow read");
+  app.active = true;
+  await advance(500);
+  assert.equal(ui.field.value(), "after a slow read");
 });
 
 await test("only Overwrite replaces newer disk text, with the text just read", async () => {

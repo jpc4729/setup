@@ -42,22 +42,29 @@ async function readPrs(repo, cwd) {
   } catch { return null; }
 }
 
-// One list per GitHub repo across all shown worktrees. Late reads write
-// only their own entry, never a replacement after the repo left the sidebar.
-/** @param {PrCache} cache @param {Map<string, {prTarget?: Target}>} git @param {boolean} visible @param {import("gpui-kit").Context} cx */
-export function refreshPrs(cache, git, visible, cx) {
+// Forgets repos no longer shown. Gives each repo whose list is due, and has a
+// free slot, with a checkout to read it in.
+/** @param {PrCache} cache @param {Map<string, {prTarget?: Target}>} git @param {boolean} visible */
+export function duePrs(cache, git, visible) {
   /** @type {Map<string, string>} */
   const shown = new Map();
   for (const [path, state] of git) if (state?.prTarget) shown.set(state.prTarget.repo, path);
   for (const repo of cache.keys()) if (!shown.has(repo)) cache.delete(repo);
-  if (!visible) return;
+  if (!visible) return [];
+  const now = Date.now(), pending = inFlight.get(cache);
+  return [...shown].filter(([repo]) => !pending?.has(repo) && !(cache.get(repo)?.next > now))
+    .slice(0, AT_ONCE - (pending?.size ?? 0));
+}
+
+// One list per GitHub repo across all shown worktrees. Late reads write
+// only their own entry, never a replacement after the repo left the sidebar.
+/** @param {PrCache} cache @param {Map<string, {prTarget?: Target}>} git @param {ReturnType<typeof duePrs>} due @param {import("gpui-kit").Context} cx */
+export function refreshPrs(cache, git, due, cx) {
   const now = Date.now();
   if (!inFlight.has(cache)) inFlight.set(cache, new Set());
   const pending = inFlight.get(cache);
-  for (const [repo, path] of shown) {
-    if (pending.size >= AT_ONCE) break;
+  for (const [repo, path] of due) {
     const entry = cache.get(repo);
-    if (pending.has(repo) || entry?.next > now) continue;
     pending.add(repo);
     const read = { next: now + REFRESH, open: entry?.open ?? null };
     cache.set(repo, read);

@@ -2,8 +2,8 @@
 // 412 GB free`, in the sidebar's small dim text: a value turns to the blocked
 // color at high use, and the tooltip has the exact numbers. Below 260 px the
 // line is short (`RAM 18/36G`, `Disk 412G`), and in the rail it is three bars.
-// One cheap command reads them every 5 s while the window shows; the data is in
-// model.js.
+// One cheap command reads them every 15 s while the window shows, and only a
+// visible change redraws; the data is in model.js.
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
@@ -13,12 +13,18 @@ import { SCRIPT, parse, parts, tip, form } from "./model.js";
 
 /** @import { Color, Context } from "gpui-kit" */
 
-const EVERY = 5000;
+const EVERY = 15_000;
+const TIMEOUT = 5000;
+
+/** @typedef {ReturnType<typeof parts>[number]} Part */
+
+/** @param {Part} p */
+const barHeight = (p) => Math.max(1, Math.round(14 * Math.min(1, p.use)));
 
 // A part's use as a bar 14 px high, for the rail.
-/** @param {ReturnType<typeof parts>[number]} p @param {Record<string, Color>} t */
+/** @param {Part} p @param {Record<string, Color>} t */
 const bar = (p, t) => v_flex().w(4).h(14).flex_none().justify_end().rounded(2).overflow_hidden().bg(t.hover)
-  .child(div().w_full().h(Math.max(1, Math.round(14 * Math.min(1, p.use)))).bg(p.warn ? t.blocked : t.dim));
+  .child(div().w_full().h(barHeight(p)).bg(p.warn ? t.blocked : t.dim));
 
 export default class Vitals extends View {
   sidebar = new SidebarWidth(layout, settings);
@@ -28,9 +34,18 @@ export default class Vitals extends View {
     this.vitals = null;
     this.error = null;
     this.running = false;
+    /** @type {{ shape: ReturnType<typeof form>, look: string, vitals: ReturnType<typeof parse> }} */
+    this.drawn = { shape: form(Infinity), look: "", vitals: this.vitals };
     if (checking()) return;
     this.refresh(cx);
     cx.timer.every(EVERY, (cx) => this.refresh(cx));
+  }
+
+  // What the line shows in a form, to compare with what is drawn.
+  /** @param {ReturnType<typeof form>} shape */
+  look(shape) {
+    if (!this.vitals) return this.error ?? "";
+    return JSON.stringify(parts(this.vitals).map((p) => [shape === "bars" ? barHeight(p) : p[shape], p.warn]));
   }
 
   // Reads the vitals again, unless a read is still running or the window is hidden.
@@ -40,7 +55,7 @@ export default class Vitals extends View {
     this.running = true;
     cx.spawn(async (cx) => {
       try {
-        const r = await exec("/bin/sh", ["-c", SCRIPT], { timeout: EVERY });
+        const r = await exec("/bin/sh", ["-c", SCRIPT], { timeout: TIMEOUT });
         this.vitals = r.code === 0 ? parse(r.stdout) : null;
         this.error = this.vitals ? null : `The vitals command failed: ${r.code === 0 ? "unexpected output" : r.stderr.trim() || `exit ${r.code}`}`;
       } catch (e) {
@@ -50,15 +65,18 @@ export default class Vitals extends View {
       } finally {
         this.running = false;
       }
-      cx.notify();
+      if (this.look(this.drawn.shape) !== this.drawn.look) cx.notify();
     });
   }
 
   render() {
     const t = /** @type {Record<string, Color>} */ (theme());
     const shape = form(this.sidebar.read());
+    this.drawn = { shape, look: this.look(shape), vitals: this.vitals };
     const row = h_flex().id("vitals").size_full().items_center().text_size(11.5).text_color(t.dim)
       .on_size_change(this.sidebar.measure)
+      // The tooltip's exact numbers can be older than the last read.
+      .on_hover((over, cx) => { if (over && this.vitals !== this.drawn.vitals) cx.notify(); })
       .when(shape === "bars", (el) => el.justify_center().gap(3))
       .when(shape !== "bars", (el) => el.px(16).gap(10).border_t(1).border_color(t.border));
     if (!this.vitals) return row.tooltip(this.error ?? "Reading CPU, RAM and disk").child(this.error ? "–" : "");
